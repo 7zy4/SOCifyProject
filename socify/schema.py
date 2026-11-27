@@ -892,6 +892,7 @@ def baseline_schema(connection: sqlite3.Connection) -> None:
     _execute_schema(connection, INDEX_SCHEMA)
     _execute_schema(connection, OPERATIONS_SCHEMA)
     migrate(connection)
+    from .ai_triage import migrate as migrate_ai_triage
     from .api_tokens import migrate as migrate_api_tokens
     from .autopsy_workspace import migrate as migrate_workspace
     from .builtin_rules import seed_builtin_rules
@@ -910,6 +911,7 @@ def baseline_schema(connection: sqlite3.Connection) -> None:
     migrate_intake(connection)
     migrate_team_sla(connection)
     migrate_notifications(connection)
+    migrate_ai_triage(connection)
     seed_builtin_rules(connection)
     protect_existing_recovery_codes(connection)
 

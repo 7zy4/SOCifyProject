@@ -43,6 +43,10 @@ services:
       # Outbound delivery is off until SOCIFY_EGRESS_ENABLED=1 and the egress profile runs (docs/operations.md).
       SOCIFY_EGRESS_ENABLED: ${SOCIFY_EGRESS_ENABLED:-0}
       SOCIFY_OUTBOX_DATABASE: /outbox/outbox.db
+      # AI triage is off unless the operator chooses offline (rules, no model) or local (a model on this network).
+      SOCIFY_AI_PROVIDER: ${SOCIFY_AI_PROVIDER:-off}
+      SOCIFY_AI_ENDPOINT: ${SOCIFY_AI_ENDPOINT:-}
+      SOCIFY_AI_MODEL: ${SOCIFY_AI_MODEL:-}
     networks:
       - socify-internal
     mem_limit: 1g
@@ -94,6 +98,53 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=128m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+  # AI triage runs apart from the case worker, which opens untrusted files and has no network: this one reaches only the
+  # model server. Start it with --profile ai after setting SOCIFY_AI_PROVIDER (docs/operations.md).
+  ai-worker:
+    profiles: ["ai"]
+    depends_on:
+      socify:
+        condition: service_healthy
+    init: true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-m", "scripts.healthcheck", "worker", "--name", "ai-worker", "--max-age", "720"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "scripts.run_ai_worker"]
+    environment:
+      SOCIFY_ENV: production
+      SOCIFY_SECRET_KEY: ${SOCIFY_SECRET_KEY:?Set SOCIFY_SECRET_KEY to a random value of at least 32 bytes}
+      SOCIFY_CREDENTIAL_KEY: ${SOCIFY_CREDENTIAL_KEY:?Set SOCIFY_CREDENTIAL_KEY to a separate random value}
+      SOCIFY_CREDENTIAL_KEY_PREVIOUS: ${SOCIFY_CREDENTIAL_KEY_PREVIOUS:-}
+      SOCIFY_DATABASE: /data/socify.db
+      SOCIFY_AI_PROVIDER: ${SOCIFY_AI_PROVIDER:-off}
+      SOCIFY_AI_ENDPOINT: ${SOCIFY_AI_ENDPOINT:-}
+      SOCIFY_AI_MODEL: ${SOCIFY_AI_MODEL:-}
+      SOCIFY_AI_API_KEY: ${SOCIFY_AI_API_KEY:-}
+      SOCIFY_AI_TIMEOUT_SECONDS: ${SOCIFY_AI_TIMEOUT_SECONDS:-90}
+      SOCIFY_AI_ALLOW_REMOTE: ${SOCIFY_AI_ALLOW_REMOTE:-0}
+    networks:
+      - ai
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 32
+    volumes:
+      - socify-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -257,5 +308,7 @@ volumes:
 networks:
   ingress:
   egress:
+  # Attach the model server (for example an Ollama container) to this network; nothing else of SOCify is on it.
+  ai:
   socify-internal:
     internal: true

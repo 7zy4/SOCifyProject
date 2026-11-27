@@ -377,6 +377,7 @@ def get_quick_report(case_id: int):
             "case_id": case_id,
             "questions": QUICK_REPORT_QUESTIONS,
             "default_answers": DEFAULT_ANSWERS,
+            "ai_suggested_answers": _ai_suggestions(case_id),
             "report": _report_view(row),
             "auto_summary": _collect_case_auto_summary(case),
             "can_acknowledge_as_manager": _is_manager_user() and has_permission(current_user(), "cases.update") and case["status"] != "closed",
@@ -385,6 +386,12 @@ def get_quick_report(case_id: int):
             "print_url": f"/cases/{case_id}/quick-report/print",
         }
     )
+
+
+def _ai_suggestions(case_id: int) -> dict[str, str]:
+    from .ai_triage import suggested_quick_report
+
+    return suggested_quick_report(case_id)
 
 
 @quick_reports_api.put("/api/cases/<int:case_id>/quick-report")

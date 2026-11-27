@@ -14,7 +14,7 @@ from .timeutils import iso_now, parse_timestamp, utc_now
 from .version import VERSION
 
 HEARTBEAT_SECONDS = 30
-WORKER_NAMES = ("import-worker", "autopsy-worker", "backup", "egress")
+WORKER_NAMES = ("import-worker", "autopsy-worker", "backup", "egress", "ai-worker")
 
 # The job tables a worker leases, keyed by worker name: (table, state column).
 LEASED_JOBS = {"import-worker": ("ingestion_jobs", "status"), "autopsy-worker": ("autopsy_jobs", "state")}

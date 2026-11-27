@@ -177,7 +177,9 @@ const autopsyReportSignature = report => JSON.stringify([report.state, report.jo
 
 async function autopsyQuickDropdownReportPanel(caseId) {
   const data = await api(`/api/cases/${caseId}/quick-report`);
-  const savedAnswers = data.report?.answers || data.default_answers || {};
+  // Without a saved review, answers from the case's accepted AI triage are offered as defaults; the analyst still saves them.
+  const suggested = !data.report && Object.keys(data.ai_suggested_answers || {}).length ? data.ai_suggested_answers : null;
+  const savedAnswers = data.report?.answers || { ...(data.default_answers || {}), ...(suggested || {}) };
   const selects = Object.create(null);
   const label = autopsyQuickChoiceLabel;
   const grid = node("form", { class: "form-grid", "aria-label": SOCifyLocale.text("قرارات التحقيق") });

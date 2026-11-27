@@ -238,6 +238,30 @@ details > summary:hover { color: var(--text); }
 .intake-view .monitoring-toolbar label { flex-basis: 170px; }
 .intake-view .monitoring-toolbar > label:first-child { flex-basis: 240px; }
 @media (max-width: 1000px) { .intake-detail { grid-template-columns: minmax(0, 1fr); } }
+.intake-side { display: grid; gap: 12px; min-width: 0; align-content: start; }
+/* AI triage: verdict first, then the cited assessment, then the decision. */
+.ai-panel { display: grid; gap: 10px; min-width: 0; }
+.intake-side .ai-panel { padding: 16px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-head h4 { margin: 0; font-size: 14px; }
+.ai-head > p { margin: 0; }
+.ai-result { display: grid; gap: 8px; min-width: 0; }
+.ai-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-verdict .badge { inline-size: auto; min-inline-size: 72px; padding-inline: 10px; }
+.ai-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--faint); font-size: 12px; }
+.ai-measures { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
+.ai-confidence { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ai-summary, .ai-hypothesis { margin: 0; overflow-wrap: anywhere; }
+.ai-findings { display: grid; gap: 6px; margin: 0; padding-inline-start: 18px; }
+.ai-findings li { overflow-wrap: anywhere; }
+.ai-citations { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
+.ai-citation { height: 20px; padding-inline: 6px; font-size: 11px; cursor: help; }
+.ai-evidence dl { display: grid; grid-template-columns: minmax(80px, auto) minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; font-size: 13px; }
+.ai-evidence dt { color: var(--muted); }
+.ai-evidence dd { margin: 0; overflow-wrap: anywhere; }
+.ai-progress { margin: 0; color: var(--muted); }
+.ai-decision { display: grid; gap: 8px; margin: 0; }
+p.ai-decision { color: var(--muted); font-size: 13px; }
 .intake-entities { display: grid; gap: 4px 0; margin: 0; }
 .intake-entities dt { color: var(--muted); font-size: 13px; }
 .intake-entities dd { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
@@ -701,6 +725,20 @@ details.performance-data { margin-block-start: 8px; }
   .assignment-table td { padding: 0; border: 0; }
   .assignment-cell-label { display: block; color: var(--faint); font-size: 12px; }
   .auth-card { padding: 20px; }
+  /* Alert lists become one card per alert: the name first, each field with its label, the details below. */
+  .table-wrap > .monitoring-table, .monitoring-table { min-width: 0; width: 100%; }
+  .monitoring-table, .monitoring-table > tbody, .monitoring-table > tbody > tr, .monitoring-table > tbody > tr > td { display: block; }
+  .monitoring-table > thead { display: none; }
+  .monitoring-table > tbody > tr[hidden] { display: none; }
+  .monitoring-table > tbody > tr:not([id]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 14px 16px; border-block-end: 1px solid var(--line-soft); }
+  .monitoring-table > tbody > tr > td { padding: 0 !important; border: 0; min-width: 0; }
+  .monitoring-table > tbody > tr:not([id]) > td:first-child { display: none; }
+  .monitoring-table > tbody > tr:not([id]) > td:nth-child(4) { grid-column: 1 / -1; order: -1; }
+  .monitoring-table > tbody > tr:not([id]) > td[data-label]:not(:nth-child(4))::before { content: attr(data-label); display: block; margin-block-end: 2px; color: var(--faint); font-size: 12px; }
+  .monitoring-table .rule-cell { min-width: 0; max-width: none; }
+  .alert-detail-cell { padding: 16px !important; }
+  .monitoring-table > tbody > tr[id] > td { width: auto; min-width: 0; }
+  .alert-detail-cell table { min-width: 0; }
 }
 @media (pointer: coarse) {
   .button, .icon-button, .row-expand, .choice-toggle, input, select { min-height: 44px; }

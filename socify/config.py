@@ -82,6 +82,33 @@ def build_config() -> dict[str, object]:
         "INTAKE_GROUP_SECONDS": min(max(_integer("SOCIFY_INTAKE_GROUP_SECONDS", 3600), 0), 86400),
         "OUTBOX_DATABASE": os.environ.get("SOCIFY_OUTBOX_DATABASE", str(Path(database).with_name("outbox.db"))),
         "REAUTH_REVOKE_SESSION": _boolean("SOCIFY_REAUTH_REVOKE_SESSION", True),
+        **ai_settings(),
+    }
+
+
+def ai_settings() -> dict[str, object]:
+    """AI triage provider set by the operator (never by users): off, the offline rule-based assistant, or a local model.
+
+    A local model is an OpenAI-compatible server (Ollama, vLLM) on the customer's network; a remote endpoint is refused
+    unless SOCIFY_AI_ALLOW_REMOTE=1 is set on purpose, because case data would leave the network.
+    """
+    provider = os.environ.get("SOCIFY_AI_PROVIDER", "off").strip().lower()
+    if provider not in {"off", "offline", "local"}:
+        raise RuntimeError("SOCIFY_AI_PROVIDER must be off, offline or local")
+    endpoint = os.environ.get("SOCIFY_AI_ENDPOINT", "").strip()
+    model = os.environ.get("SOCIFY_AI_MODEL", "").strip()
+    if provider == "local" and (not endpoint or not model):
+        raise RuntimeError("SOCIFY_AI_ENDPOINT and SOCIFY_AI_MODEL are required when SOCIFY_AI_PROVIDER=local")
+    timeout = _integer("SOCIFY_AI_TIMEOUT_SECONDS", 90)
+    if not 5 <= timeout <= 600:
+        raise RuntimeError("SOCIFY_AI_TIMEOUT_SECONDS must be between 5 and 600")
+    return {
+        "AI_PROVIDER": provider,
+        "AI_ENDPOINT": endpoint,
+        "AI_MODEL": model[:120],
+        "AI_API_KEY": os.environ.get("SOCIFY_AI_API_KEY") or None,
+        "AI_TIMEOUT_SECONDS": timeout,
+        "AI_ALLOW_REMOTE": _boolean("SOCIFY_AI_ALLOW_REMOTE", False),
     }
 
 

@@ -318,6 +318,18 @@ window.SOCifyInsights = (() => {
     ].flatMap(([title,value]) => [node("dt", {text:title}),node("dd", {text:n(value)})])));
     return panel(t("عبء العمل الحالي", "Current workload"),body,true);
   }
+  // AI triage for the period: how much ran, how fast, how often people accepted it, and the time it saved by the team's own estimate.
+  function aiPanel(ai) {
+    const percent = value => value == null ? "—" : `${n(Math.round(value * 100))}%`;
+    const body = node("div", {class:"panel-body"}, node("dl", {class:"performance-attention ai-measures"}, [
+      [t("فرز مكتمل", "Completed triage"), n(ai.completed)],
+      [t("الوسيط الزمني", "Median time"), ai.median_seconds == null ? "—" : `${n(ai.median_seconds)} ${t("ث", "s")}`],
+      [t("نسبة الاعتماد", "Acceptance rate"), percent(ai.acceptance_rate)],
+      [t("ساعات موفرة تقديرًا", "Estimated hours saved"), n(ai.estimated_hours_saved)],
+    ].flatMap(([title,value]) => [node("dt", {text:title}),node("dd", {text:value})])));
+    body.append(node("p", {class:"panel-caption", text:t(`التقدير = النتائج المعتمدة × ${ai.manual_minutes} دقيقة للفرز اليدوي، كما حددها الفريق`, `Estimate = accepted results × ${ai.manual_minutes} minutes of manual triage, as set by the team`)}));
+    return panel(t("الفرز الذكي", "AI triage"), body, true);
+  }
   async function performance() {
     begin("performance");
     try {
@@ -340,6 +352,7 @@ window.SOCifyInsights = (() => {
       // Main chart beside the live workload, then the three single measures in one row.
       root.append(node("div", {class:"performance-overview"}, [activityChart(data),severityChart(data)]));
       root.append(node("div", {class:"performance-operations"}, [completionChart(data),speedChart(data),durationChart(data)]));
+      if (data.ai_triage && data.ai_triage.runs) root.append(aiPanel(data.ai_triage));
       if(data.members.length) {
         const members = panel(t("الفريق والإنجاز", "Team delivery"),table([{label:t("المحلل", "Analyst"),value:r=>data.can_manage?node("a",{class:"badge badge-person",href:queueURL({member:r.id,page:1}),title:r.name,text:r.name}):personChip(r.name)},{label:t("الدور", "Role"),value:r=>r.role === "instructor" ? t("مدرب", "Instructor") : label(r.role)},{label:t("نشطة", "Active"),value:r=>n(r.open)},{label:t("مغلقة خلال الفترة", "Closed in period"),value:r=>n(r.closed)},{label:t("مهام أنجزها", "Tasks completed"),value:r=>n(r.tasks_completed)}],data.members),true);
         members.classList.add("performance-members");root.append(members);

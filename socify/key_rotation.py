@@ -22,6 +22,7 @@ ENCRYPTED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("autopsy_capsule_archives", "ciphertext"),
     ("intake_integrations", "hmac_secret_ciphertext"),
     ("intake_alerts", "raw_ciphertext"),
+    ("ai_triage_runs", "pack_ciphertext"),
 )
 
 
