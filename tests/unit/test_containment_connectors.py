@@ -206,7 +206,8 @@ def test_the_catalog_and_credentials_are_read_strictly():
     }
     with pytest.raises(RuntimeError, match="SOCIFY_CONNECTOR_WAZUH_LAB_PASSWORD"):
         connectors.configs(environment)
-    environment.update({"SOCIFY_CONNECTOR_WAZUH_LAB_PASSWORD": "pw", "SOCIFY_CONNECTOR_WAZUH_LAB_BLOCK_INDICATOR_COMMAND": "firewall-drop"})
+    environment["SOCIFY_CONNECTOR_WAZUH_LAB_PASSWORD"] = "pw"  # noqa: S105  # pragma: allowlist secret - synthetic
+    environment["SOCIFY_CONNECTOR_WAZUH_LAB_BLOCK_INDICATOR_COMMAND"] = "firewall-drop"
     config = connectors.configs(environment)["wazuh-lab"]
     assert config.commands == {"block_indicator": "firewall-drop"} and "pw" not in repr(config)
     assert connectors.supported("wazuh", environment, "wazuh-lab") == ["block_indicator"]
