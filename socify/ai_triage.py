@@ -318,7 +318,18 @@ def case_pack(case: sqlite3.Row) -> dict[str, Any]:
             "K",
             record["kind"],
             f"{record['kind']} {record['id']}",
-            " | ".join(str(part) for part in (value, payload.get("type"), payload.get("assessment"), payload.get("criticality")) if part),
+            " | ".join(
+                str(part)
+                for part in (
+                    value,
+                    payload.get("type"),
+                    payload.get("role"),
+                    payload.get("assessment"),
+                    payload.get("importance"),
+                    payload.get("classification"),
+                )
+                if part
+            ),
         )
         entity_values.append(str(value))
     evidence = get_db().execute("SELECT id, evidence_type, title FROM case_evidence WHERE case_id = ? ORDER BY id DESC LIMIT 30", (case["id"],)).fetchall()

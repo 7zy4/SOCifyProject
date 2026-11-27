@@ -125,14 +125,64 @@ def send_email(settings: EgressSettings, message, payload: dict) -> int:
     return 250
 
 
+def connector_transport(settings: EgressSettings, config):
+    """HTTPS for a containment connector: allowlisted hosts, private addresses only for a connector marked internal."""
+
+    def transport(method: str, url: str, headers: dict[str, str], body: bytes | None):
+        try:
+            response = send_https(
+                method,
+                url,
+                allowed_hosts=set(settings.allowlist),
+                headers={"User-Agent": "SOCify-egress", "Accept": "application/json", **headers},
+                body=body,
+                limit=256 * 1024,
+                timeout=20.0,
+                private_hosts=frozenset(config.hosts) if config.internal else frozenset(),
+                cafile=config.cafile,
+            )
+        except ResolutionError:
+            raise
+        except ValidationError as error:
+            raise PermanentFailure(error.public_message) from error
+        parsed = None
+        if response.body and "json" in response.content_type:
+            try:
+                parsed = json.loads(response.body)
+            except ValueError:
+                parsed = None
+        return response.status, parsed
+
+    return transport
+
+
+def send_containment(settings: EgressSettings, message, payload: dict) -> tuple[int, dict]:
+    from socify.containment.connectors import ConnectorFailure, run
+
+    config = settings.connectors.get(message["target"])
+    if config is None:
+        raise PermanentFailure("containment connector is not configured in the egress service")
+    try:
+        result = run(config, connector_transport(settings, config), payload)
+    except ConnectorFailure as failure:
+        if failure.retry:
+            raise ConnectionError(failure.code) from failure
+        raise PermanentFailure(failure.code) from failure
+    return 200, result
+
+
 def deliver_one(connection, settings: EgressSettings) -> bool:
     """Deliver the next due message, if any; returns whether one was handled."""
     message = claim(connection)
     if message is None:
         return False
     payload = json.loads(message["payload"])
+    detail = None
     try:
-        status = send_webhook(settings, message, payload) if message["kind"] == "webhook" else send_email(settings, message, payload)
+        if message["kind"] == "containment":
+            status, detail = send_containment(settings, message, payload)
+        else:
+            status = send_webhook(settings, message, payload) if message["kind"] == "webhook" else send_email(settings, message, payload)
     except PermanentFailure as error:
         outcome = finish(connection, message, sent=False, max_attempts=int(message["attempts"]), error=str(error))
     except ResolutionError as error:
@@ -143,7 +193,7 @@ def deliver_one(connection, settings: EgressSettings) -> bool:
     except (OSError, smtplib.SMTPException, ValidationError, ConnectionError, TimeoutError) as error:
         outcome = finish(connection, message, sent=False, max_attempts=settings.max_attempts, error=type(error).__name__ + ": " + str(error)[:200])
     else:
-        outcome = finish(connection, message, sent=True, max_attempts=settings.max_attempts, status_code=status)
+        outcome = finish(connection, message, sent=True, max_attempts=settings.max_attempts, status_code=status, detail=detail)
     log.info("egress_delivery id=%s kind=%s outcome=%s attempt=%s", message["id"], message["kind"], outcome, message["attempts"])
     return True
 

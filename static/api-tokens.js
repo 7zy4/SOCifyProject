@@ -28,7 +28,7 @@ window.SOCifyApiTokens = (() => {
     const form = SOCifyDrafts.track(node("form", { class: "form-grid" }, [
       field(t("اسم الرمز"), name),
       field(t("مدة الصلاحية"), expiry),
-      node("fieldset", { class: "span-2 check-grid token-scopes" }, [node("legend", { text: t("النطاقات") }), ...boxes.map((box) => field(scopeLabel(box.value), box))]),
+      node("fieldset", { class: "span-2 check-grid token-scopes" }, [node("legend", { text: t("نطاقات الصلاحية") }), ...boxes.map((box) => field(scopeLabel(box.value), box))]),
       errors,
       node("div", { class: "action-row span-2" }, submit),
     ]));
@@ -59,7 +59,7 @@ window.SOCifyApiTokens = (() => {
     holder.replaceChildren(data.items.length ? stackedTable([
       { label: t("الاسم"), value: (item) => node("span", { "data-user-content": "true", text: item.name }) },
       { label: t("البادئة"), value: (item) => node("bdi", { class: "mono", dir: "ltr", text: `${item.display_prefix}…` }) },
-      { label: t("النطاقات"), value: (item) => node("div", { class: "tag-list" }, item.scopes.map((scope) => node("span", { class: "badge", text: scopeLabel(scope) }))) },
+      { label: t("نطاقات الصلاحية"), value: (item) => node("div", { class: "tag-list" }, item.scopes.map((scope) => node("span", { class: "badge", text: scopeLabel(scope) }))) },
       { label: t("ينتهي"), value: (item) => formatTime(item.expires_at) },
       { label: t("آخر استخدام"), value: (item) => (item.last_used_at ? formatTime(item.last_used_at) : t("لم يُستخدم")) },
       { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: status(item) }) },

@@ -1,0 +1,241 @@
+"use strict";
+
+// Containment on the case's response tab: request an action on an asset or indicator, approve or reject it (managers,
+// never the requester), see the dry-run result or the real one, and roll it back. The Integrations page lists the
+// connectors the server declared, for the manager to switch on and take out of simulation; the case list shows a
+// manager what waits for approval.
+window.SOCifyContainment = (() => {
+  const t = (value) => SOCifyLocale.text(value);
+  const actionLabels = {
+    isolate_host: () => t("عزل جهاز"),
+    disable_user_and_revoke_sessions: () => t("تعطيل حساب وإلغاء جلساته"),
+    block_indicator: () => t("حظر مؤشر"),
+    quarantine_artifact: () => t("حجر ملف"),
+  };
+  const stateLabels = {
+    pending_approval: () => t("بانتظار الاعتماد"), rejected: () => t("مرفوض"), cancelled: () => t("ملغى"), approved: () => t("معتمد"),
+    executing: () => t("قيد التنفيذ"), succeeded: () => t("نُفذ"), failed: () => t("فشل التنفيذ"), rolling_back: () => t("قيد التراجع"),
+    rolled_back: () => t("تم التراجع"), rollback_failed: () => t("فشل التراجع"),
+  };
+  const stateTone = { pending_approval: "medium", failed: "critical", rollback_failed: "critical", succeeded: "low", rolled_back: "low" };
+  const targetLabels = {
+    host: () => t("جهاز"), user: () => t("حساب"), ip: () => t("عنوان IP"), domain: () => t("نطاق"), url: () => t("رابط"), sha256: () => t("بصمة SHA-256"), sha1: () => t("بصمة SHA-1"),
+  };
+  const kindLabels = { wazuh: "Wazuh", microsoft: "Microsoft Defender + Entra", webhook: () => t("Webhook موقّع") };
+  const kindLabel = (kind) => (typeof kindLabels[kind] === "function" ? kindLabels[kind]() : kindLabels[kind] || kind);
+  const indicatorTarget = { ip: "ip", domain: "domain", url: "url", sha256: "sha256", sha1: "sha1", hostname: "host" };
+
+  // Values already recorded in the case, offered for each target type so the analyst rarely types one.
+  async function suggestions(caseId) {
+    const [assets, indicators] = await Promise.all([
+      api(`/api/cases/${caseId}/records?kind=asset&limit=100`).catch(() => ({ items: [] })),
+      api(`/api/cases/${caseId}/records?kind=indicator&limit=100`).catch(() => ({ items: [] })),
+    ]);
+    const byType = {};
+    for (const record of assets.items) if (record.payload?.name) (byType.host ||= []).push({ value: record.payload.name, record: record.id });
+    for (const record of indicators.items) {
+      const type = indicatorTarget[record.payload?.type];
+      if (type && record.payload?.value) (byType[type] ||= []).push({ value: record.payload.value, record: record.id });
+    }
+    return byType;
+  }
+
+  function requestForm(caseId, data, known, refresh) {
+    const usable = data.connectors.filter((connector) => connector.enabled && connector.actions.length);
+    // The order a responder thinks in, not the order the server's JSON happens to use.
+    const actions = Object.keys(actionLabels).filter((action) => data.actions[action] && usable.some((connector) => connector.actions.includes(action)));
+    if (!actions.length) return null;
+    const action = node("select", { name: "action" }, actions.map((value) => node("option", { value, text: `${actionLabels[value]()} | ${data.actions[value].d3fend.id}` })));
+    const connector = node("select", { name: "connector" });
+    const targetType = node("select", { name: "target_type" });
+    const choice = node("select", { name: "target_choice" });
+    const custom = node("input", { name: "target_value", maxlength: 2000, autocomplete: "off", dir: "ltr" });
+    const host = node("input", { name: "host", maxlength: 253, autocomplete: "off", dir: "ltr" });
+    const reason = node("textarea", { name: "reason", required: true, minlength: 10, maxlength: 1000, rows: 3 });
+    const hostField = field(t("الجهاز الذي يحمل الملف"), host);
+    const customField = field(t("القيمة"), custom);
+    const simulation = node("p", { class: "field-hint span-2", role: "note" });
+    const sync = () => {
+      const options = usable.filter((entry) => entry.actions.includes(action.value));
+      connector.replaceChildren(...options.map((entry) => node("option", { value: entry.name, text: `${entry.name} | ${kindLabel(entry.kind)}` })));
+      targetType.replaceChildren(...data.actions[action.value].targets.map((value) => node("option", { value, text: targetLabels[value]() })));
+      hostField.hidden = action.value !== "quarantine_artifact";
+      host.required = !hostField.hidden;
+      syncTargets();
+    };
+    const syncTargets = () => {
+      const values = known[targetType.value] || [];
+      choice.replaceChildren(...values.map((entry) => node("option", { value: `${entry.record}`, text: entry.value })), node("option", { value: "", text: t("قيمة أخرى") }));
+      customField.hidden = values.length > 0 && choice.value !== "";
+      custom.required = !customField.hidden;
+      const selected = usable.find((entry) => entry.name === connector.value);
+      simulation.textContent = selected?.dry_run ? t("هذا الموصل في وضع المحاكاة: يُسجل ما كان سيُرسل دون تنفيذه.") : t("هذا الموصل ينفذ فعليًا بعد الاعتماد.");
+    };
+    action.addEventListener("change", sync);
+    targetType.addEventListener("change", syncTargets);
+    connector.addEventListener("change", syncTargets);
+    choice.addEventListener("change", () => { customField.hidden = choice.value !== ""; custom.required = !customField.hidden; });
+    const errors = node("p", { class: "notice span-2", role: "alert", hidden: true });
+    const submit = node("button", { type: "submit", class: "button primary", text: t("طلب الإجراء") });
+    const form = SOCifyDrafts.track(node("form", { class: "form-grid", "aria-label": t("طلب احتواء") }, [
+      field(t("الإجراء"), action), field(t("الموصل"), connector), field(t("نوع الهدف"), targetType), field(t("الهدف"), choice),
+      customField, hostField, field(t("السبب"), reason, true), simulation, errors, node("div", { class: "action-row span-2" }, submit),
+    ]));
+    sync();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errors.hidden = true;
+      const picked = (known[targetType.value] || []).find((entry) => `${entry.record}` === choice.value);
+      const body = { action: action.value, connector: connector.value, target_type: targetType.value, target_value: picked ? picked.value : custom.value.trim(), reason: reason.value.trim() };
+      if (picked) body.record_id = picked.record;
+      if (!hostField.hidden) body.host = host.value.trim();
+      submit.disabled = true;
+      try { await api(`/api/cases/${caseId}/containment`, { method: "POST", body }); SOCifyDrafts.saved(form); await refresh(); }
+      catch (error) { errors.textContent = error.message; errors.hidden = false; }
+      finally { submit.disabled = false; }
+    });
+    return form;
+  }
+
+  function decisionControls(item, data, refresh) {
+    const holder = node("div", { class: "containment-decision" });
+    const errors = node("p", { class: "notice", role: "alert", hidden: true });
+    const call = (path, body, control) => async (event) => {
+      event?.preventDefault();
+      control.disabled = true;
+      errors.hidden = true;
+      try { await api(`/api/containment/${item.id}/${path}`, { method: "POST", body }); await refresh(); }
+      catch (error) { errors.textContent = error.message; errors.hidden = false; control.disabled = false; }
+    };
+    const mine = item.requested_by === state.user?.id;
+    const buttons = [];
+    const slot = node("div", { class: "intake-action-form" });
+    if (item.state === "pending_approval" && data.can_approve && !mine) {
+      const password = node("input", { type: "password", name: "current_password", autocomplete: "current-password", required: true });
+      const approveSubmit = node("button", { type: "submit", class: "button primary", text: t("اعتماد وتنفيذ") });
+      const approveForm = node("form", { class: "inline-action" }, [item.criticality === "high" || item.criticality === "critical" ? field(t("كلمة مرورك لأصل عالي الأهمية"), password) : null, approveSubmit]);
+      approveForm.addEventListener("submit", (event) => call("decision", { decision: "approve", ...(approveForm.contains(password) ? { current_password: password.value } : {}) }, approveSubmit)(event));
+      const reason = node("input", { name: "reason", required: true, minlength: 3, maxlength: 1000, autocomplete: "off" });
+      const rejectSubmit = node("button", { type: "submit", class: "button", text: t("تأكيد الرفض") });
+      const rejectForm = node("form", { class: "inline-action" }, [field(t("سبب الرفض"), reason), rejectSubmit]);
+      rejectForm.addEventListener("submit", (event) => call("decision", { decision: "reject", reason: reason.value.trim() }, rejectSubmit)(event));
+      buttons.push(button(t("اعتماد الطلب"), () => slot.replaceChildren(approveForm), "primary"), button(t("رفض الطلب"), () => { slot.replaceChildren(rejectForm); reason.focus(); }));
+    }
+    if (item.state === "pending_approval" && (mine || data.can_approve)) {
+      const cancel = button(t("إلغاء الطلب"), null);
+      cancel.addEventListener("click", call("cancel", {}, cancel));
+      buttons.push(cancel);
+    }
+    if (item.state === "succeeded" && data.can_approve) {
+      const reason = node("input", { name: "reason", required: true, minlength: 5, maxlength: 1000, autocomplete: "off" });
+      const rollbackSubmit = node("button", { type: "submit", class: "button", text: t("تنفيذ التراجع") });
+      const rollbackForm = node("form", { class: "inline-action" }, [field(t("سبب التراجع"), reason), rollbackSubmit]);
+      rollbackForm.addEventListener("submit", (event) => call("rollback", { reason: reason.value.trim() }, rollbackSubmit)(event));
+      buttons.push(button(t("تراجع"), () => { slot.replaceChildren(rollbackForm); reason.focus(); }));
+    }
+    if (!buttons.length) return null;
+    holder.append(node("div", { class: "action-row" }, buttons), slot, errors);
+    return holder;
+  }
+
+  function actionCard(item, data, refresh) {
+    const radius = item.blast_radius;
+    const facts = [
+      [t("الهدف"), node("bdi", { dir: "ltr", "data-user-content": "true", text: item.target_value })],
+      [t("نوع الهدف"), targetLabels[item.target_type]()],
+      [t("الموصل"), `${item.connector}${item.dry_run ? " | " + t("محاكاة") : ""}`],
+      [t("أهمية الأصل"), item.criticality === "unknown" ? t("غير مسجلة") : autopsyLabel(item.criticality)],
+      [t("قضايا مفتوحة أخرى تذكره"), String(radius.other_open_cases)],
+      [t("طلبه"), `${item.requested_by_name} | ${formatTime(item.requested_at)}`],
+    ];
+    if (item.host) facts.splice(1, 0, [t("الجهاز"), node("bdi", { dir: "ltr", text: item.host })]);
+    if (item.decided_by_name) facts.push([item.state === "rejected" ? t("رفضه") : t("اعتمده"), `${item.decided_by_name} | ${formatTime(item.decided_at)}`]);
+    if (item.decision_reason) facts.push([t("السبب"), item.decision_reason]);
+    if (item.error_code) facts.push([t("الخطأ"), node("bdi", { dir: "ltr", text: item.error_code })]);
+    if (item.reference?.simulated) {
+      // What a live run would have asked the connector to do, in words; nothing left SOCify.
+      const sent = item.reference.would_send || {};
+      const operation = sent.operation === "rollback" ? t("التراجع عن") : "";
+      facts.push([t("نتيجة المحاكاة"), node("span", {}, [
+        t("لم يُرسل شيء؛ كان سيُطلب") + ": ", [operation, actionLabels[sent.action] ? actionLabels[sent.action]() : sent.action].filter(Boolean).join(" "), " ",
+        node("bdi", { dir: "ltr", text: sent.target_value }), sent.host ? [" @ ", node("bdi", { dir: "ltr", text: sent.host })] : null,
+      ].flat().filter((part) => part !== null))]);
+    }
+    return node("li", { class: "containment-item", "data-containment-id": item.id }, [
+      node("div", { class: "containment-head" }, [
+        node("strong", { text: actionLabels[item.action]() }),
+        node("span", { class: "badge", dir: "ltr", title: item.d3fend.name, text: item.d3fend.id }),
+        node("span", { class: `badge badge-severity ${stateTone[item.state] || ""}`.trim(), text: stateLabels[item.state]() }),
+      ]),
+      node("p", { class: "containment-reason", "data-user-content": "true", text: item.reason }),
+      node("dl", { class: "containment-facts" }, facts.flatMap(([label, value]) => [node("dt", { text: label }), node("dd", {}, value)])),
+      node("details", {}, [node("summary", { text: t("خطة التراجع") }), node("p", { text: item.rollback_plan })]),
+      decisionControls(item, data, refresh),
+    ]);
+  }
+
+  async function panelFor(caseId, current) {
+    const body = node("div", { class: "panel-body containment" });
+    const refresh = async () => {
+      const [data, known] = await Promise.all([api(`/api/cases/${caseId}/containment`), suggestions(caseId)]);
+      const parts = [];
+      if (!data.connectors.length && !data.items.length) {
+        parts.push(node("p", { class: "panel-caption", text: t("لا توجد موصلات احتواء معرّفة في إعدادات الخادم.") }));
+      } else {
+        if (data.can_request && current.status !== "closed") {
+          const form = requestForm(caseId, data, known, refresh);
+          parts.push(form ? node("details", { class: "containment-request", open: !data.items.length }, [node("summary", { text: t("طلب إجراء احتواء") }), form])
+            : node("p", { class: "panel-caption", text: t("لم يفعّل مدير الفريق موصلًا للاحتواء بعد.") }));
+        }
+        parts.push(data.items.length ? node("ul", { class: "containment-list" }, data.items.map((item) => actionCard(item, data, refresh))) : node("p", { class: "panel-caption", text: t("لا توجد إجراءات احتواء في هذه القضية") }));
+      }
+      body.replaceChildren(...parts);
+    };
+    try { await refresh(); } catch (error) { body.replaceChildren(node("p", { class: "notice", role: "alert", text: error.message })); }
+    const section = panel(t("الاحتواء"), body, true);
+    section.id = "containment";
+    return section;
+  }
+
+  // Integrations page: the connectors the operator declared, for the manager to enable and take out of simulation.
+  async function connectorsPanel() {
+    const data = await api("/api/containment/catalog");
+    const body = node("div", { class: "panel-body" });
+    if (!data.connectors.length) {
+      body.append(node("p", { class: "panel-caption", text: t("لا توجد موصلات احتواء معرّفة؛ يعرّفها مسؤول الخادم في بيئة خدمة الإرسال.") }));
+      return panel(t("موصلات الاحتواء"), body, true);
+    }
+    if (!data.egress_enabled) body.append(node("p", { class: "panel-caption", text: t("الإرسال الخارجي معطّل؛ تعمل الموصلات في المحاكاة فقط.") }));
+    body.append(stackedTable([
+      { label: t("الموصل"), value: (item) => node("span", {}, [node("bdi", { dir: "ltr", text: item.name }), " | ", kindLabel(item.kind)]) },
+      { label: t("الإجراءات"), value: (item) => node("div", { class: "tag-list" }, item.actions.map((action) => node("span", { class: "badge", text: actionLabels[action]() }))) },
+      { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: item.enabled ? (item.dry_run ? t("مفعّل في المحاكاة") : t("مفعّل للتنفيذ")) : t("موقوف") }) },
+      { label: t("إجراء"), value: (item) => {
+        if (!data.can_manage) return "—";
+        const enabled = node("input", { type: "checkbox", name: `enabled-${item.name}`, checked: item.enabled });
+        const dryRun = node("input", { type: "checkbox", name: `dry-${item.name}`, checked: item.dry_run });
+        const save = button(t("حفظ"), async () => {
+          if (!dryRun.checked && !window.confirm(t("سيُنفذ هذا الموصل الإجراءات المعتمدة فعليًا على الأنظمة. هل تريد المتابعة؟"))) return;
+          try { await api(`/api/containment/connectors/${encodeURIComponent(item.name)}`, { method: "PUT", body: { enabled: enabled.checked, dry_run: dryRun.checked } }); showMessage(t("حُفظ الموصل"), "success"); }
+          catch (error) { handleError(error); }
+        });
+        return node("div", { class: "containment-toggles" }, [field(t("مفعّل"), enabled), field(t("محاكاة"), dryRun), save]);
+      } },
+    ], data.connectors));
+    return panel(t("موصلات الاحتواء"), body, true);
+  }
+
+  // Case list: what waits for this manager's approval.
+  async function pendingPanel() {
+    if (!permission("cases.assign") || !["soc_manager", "admin"].includes(state.user?.role)) return null;
+    const data = await api("/api/containment/pending").catch(() => ({ items: [] }));
+    if (!data.items.length) return null;
+    const list = node("ul", { class: "containment-pending" }, data.items.map((item) => node("li", {}, [
+      node("a", { href: `/cases/${item.case_id}?tab=response#containment`, text: `${actionLabels[item.action]()} | ${item.target_value}`, dir: "auto" }),
+      node("span", { class: "cell-meta", "data-user-content": "true", text: `${item.case_reference} | ${item.requested_by_name} | ${formatTime(item.requested_at)}` }),
+    ])));
+    return panel(SOCifyLocale.template`احتواء بانتظار اعتمادك (${data.items.length})`, node("div", { class: "panel-body" }, list), true);
+  }
+
+  return Object.freeze({ panel: panelFor, connectorsPanel, pendingPanel });
+})();

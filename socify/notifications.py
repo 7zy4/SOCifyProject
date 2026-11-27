@@ -34,6 +34,9 @@ KINDS = (
     "sla_warning",
     "sla_breached",
     "intake_alert",
+    "containment_requested",
+    "containment_decided",
+    "containment_completed",
 )
 MANAGER_ROLES = {"soc_manager", "admin"}
 RETENTION_DAYS = 90

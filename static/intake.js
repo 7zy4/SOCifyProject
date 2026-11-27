@@ -279,14 +279,16 @@ window.SOCifyIntake = (() => {
       return;
     }
     const root = node("div", { class: "integrations-view" }, pageHead(t("التكاملات"), null));
-    const [intake, tokens, assistant] = await Promise.all([
+    const [intake, tokens, assistant, containment] = await Promise.all([
       integrationsPanel(),
       window.SOCifyApiTokens ? window.SOCifyApiTokens.panel() : Promise.resolve(null),
       window.SOCifyAI ? window.SOCifyAI.settingsPanel() : Promise.resolve(null),
+      window.SOCifyContainment ? window.SOCifyContainment.connectorsPanel() : Promise.resolve(null),
     ]);
     root.append(intake);
     if (tokens) root.append(tokens);
     if (assistant) root.append(assistant);
+    if (containment) root.append(containment);
     finish(root);
   }
 
