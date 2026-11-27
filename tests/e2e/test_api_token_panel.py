@@ -55,6 +55,8 @@ def test_manager_creates_uses_and_revokes_a_token(app, language):
             assert value.startswith("socify_pat_")
             assert_accessible(page)
             dialog.get_by_role("button", name=text("إغلاق", "Close"), exact=True).click()
+            # The dialog leaves the page on its close event; only then is the token gone from the document.
+            expect(page.get_by_role("dialog")).to_have_count(0)
             expect(tokens.locator("tbody tr")).to_have_count(1)
             assert value not in page.content()
             used = page.request.get(base + "/api/cases", headers={"Authorization": f"Bearer {value}"})

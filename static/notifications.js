@@ -50,11 +50,18 @@ window.SOCifyNotifications = (() => {
     }
   }
 
+  // A quiet background check: it never extends the session or redirects. When the session has ended it stops;
+  // telling the person and taking them to sign in is the session monitor's work.
+  let polling = true;
   async function refresh() {
+    if (!polling) return;
     try {
-      unread = (await api("/api/notifications/unread", { background: true })).unread;
+      const response = await fetch("/api/notifications/unread", { credentials: "same-origin", headers: { Accept: "application/json", "X-SOCify-Activity": "background" } });
+      if (response.status === 401) { polling = false; return; }
+      if (!response.ok) return;
+      unread = (await response.json()).unread;
       paint();
-    } catch (_) { /* The next poll tries again; a signed-out session is handled by the page itself. */ }
+    } catch (_) { /* The next check tries again. */ }
   }
 
   function close() {
