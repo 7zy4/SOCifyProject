@@ -561,7 +561,12 @@ def alert_detail(alert_id: int):
     row = _alert(alert_id)
     if row is None:
         return error_response("INTAKE_ALERT_NOT_FOUND", "التنبيه الوارد غير موجود", 404)
-    return jsonify(_alert_view(row, raw=has_permission(current_user(), "intake.triage")))
+    from ..playbook_pack import alert_signals, recommend
+
+    # Published playbooks whose match rules fit the alert, to follow once it becomes a case.
+    texts, techniques = alert_signals(row["title"], row["normalized"])
+    playbooks = recommend(get_db(), int(row["workspace_id"]), texts, techniques)
+    return jsonify({**_alert_view(row, raw=has_permission(current_user(), "intake.triage")), "playbooks": playbooks})
 
 
 def _attach(case_id: int, row: sqlite3.Row, *, detection: bool) -> int:

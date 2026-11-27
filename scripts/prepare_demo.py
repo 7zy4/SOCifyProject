@@ -433,9 +433,8 @@ def provision(directory: Path):
     call(f"/api/incidents/{cases[0]}/tasks", "POST", {"title": "التحقق من الاحتواء وإرفاق القرار", "assignee": users[2]["id"], "required": True})
     call("/api/autopsy/procedures/seed", "POST", {})
     templates = call("/api/autopsy/procedures")["items"]
-    if templates:
-        call(f"/api/autopsy/procedures/{templates[0]['id']}/publish", "POST", {})
-        call(base + "/procedures", "POST", {"template_id": templates[0]["id"]})
+    phishing = next(item for item in templates if item.get("pack_key") == "phishing_bec" and item["state"] == "published")
+    call(base + "/procedures", "POST", {"template_id": phishing["id"]})
     sample = call(base + "/samples", "POST", data={"file": (io.BytesIO(MARKER), "invoice-marker.txt")})
     job = call(base + f"/samples/{sample['id']}/analyze", "POST", {"yara_pack_id": yara["id"]})
     with app.app_context():

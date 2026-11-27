@@ -77,9 +77,10 @@ def test_manager_procedure_library_and_report_worker_browser(app):
             page.locator("button[type=submit]").click()
             page.wait_for_url("**/cases")
             page.get_by_role("link", name="الكتيبات", exact=True).click()
-            page.get_by_role("button", name="إضافة القوالب الإرشادية للمراجعة").click()
-            page.get_by_role("button", name="اعتماد ونشر هذا الإصدار").first.wait_for()
-            page.get_by_role("button", name="اعتماد ونشر هذا الإصدار").first.click()
+            page.get_by_role("button", name="إضافة كتيبات SOCify").click()
+            # The pack is added published; its cards replace the empty library.
+            page.get_by_role("button", name="التحقق من تحديث كتيبات SOCify").wait_for()
+            assert page.locator("article.procedure-card").count() == 8
             page.locator("#primary-nav [data-section=cases]").click()
             page.get_by_role("button", name="إنشاء قضية", exact=True).click()
             dialog = page.get_by_role("dialog")

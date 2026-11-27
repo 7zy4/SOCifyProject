@@ -2,10 +2,13 @@ import json
 
 from flask import Blueprint, jsonify, request
 
+from . import playbook_pack
 from .autopsy_api import insert_record, manager, record_view
 from .autopsy_domain import canonical, custody, text_value, touch_case
 from .cases import _case_row
+from .containment.connectors import ACTIONS as CONTAINMENT_ACTIONS
 from .db import get_db, inserted_id, transaction
+from .playbook_pack import TECHNIQUE
 from .security import actor_id, current_user, error_response, require_permission, workspace_id
 from .timeutils import iso_now
 from .validation import ValidationError, public_error_message
@@ -15,13 +18,57 @@ PHASES = {"triage", "analysis", "containment", "eradication", "recovery", "valid
 STEP_ROLES = {"any", "l1", "l2", "investigator", "reviewer", "manager"}
 
 
+STEP_FIELDS = {"title", "title_en", "description", "description_en", "phase", "role", "required", "approval_required", "evidence", "containment"}
+
+
+def _evidence(value):
+    """An evidence checklist: up to 10 items, each Arabic text with an optional English text."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 10:
+        raise ValidationError("قائمة الأدلة من 10 عناصر على الأكثر")
+    items = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {"ar", "en"}:
+            raise ValidationError("عنصر الأدلة نص عربي ونص إنجليزي اختياري")
+        items.append({"ar": text_value(item.get("ar"), 300, True), "en": text_value(item.get("en", ""), 300)})
+    return items
+
+
+def validate_details(value):
+    """Template details: a summary, escalation criteria and match rules, all optional and bounded."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {"summary", "escalate", "match"}:
+        raise ValidationError("تفاصيل القالب غير معروفة")
+    summary = value.get("summary") or {}
+    escalate = value.get("escalate") or []
+    match = value.get("match") or {}
+    if not isinstance(summary, dict) or set(summary) - {"ar", "en"} or not isinstance(escalate, list) or len(escalate) > 10:
+        raise ValidationError("ملخص القالب ومعايير التصعيد غير صالحة")
+    if not isinstance(match, dict) or set(match) - {"techniques", "keywords"}:
+        raise ValidationError("قواعد المطابقة غير صالحة")
+    techniques, keywords = match.get("techniques") or [], match.get("keywords") or []
+    if not isinstance(techniques, list) or len(techniques) > 20 or not all(isinstance(item, str) and TECHNIQUE.fullmatch(item) for item in techniques):
+        raise ValidationError("تقنيات المطابقة معرّفات ATT&CK فقط")
+    if not isinstance(keywords, list) or len(keywords) > 20 or not all(isinstance(item, str) and 2 <= len(item.strip()) <= 60 for item in keywords):
+        raise ValidationError("كلمات المطابقة من 2 إلى 60 محرفًا")
+    return {
+        "summary": {"ar": text_value(summary.get("ar", ""), 1000), "en": text_value(summary.get("en", ""), 1000)},
+        "escalate": _evidence(escalate),
+        "match": {"techniques": techniques, "keywords": [item.strip() for item in keywords]},
+    }
+
+
 def validate_steps(value):
     if not isinstance(value, list) or not 1 <= len(value) <= 30:
         raise ValidationError("يتطلب القالب من خطوة إلى 30 خطوة")
     steps = []
     for entry in value:
-        if not isinstance(entry, dict) or set(entry) - {"title", "description", "phase", "role", "required", "approval_required"}:
+        if not isinstance(entry, dict) or set(entry) - STEP_FIELDS:
             raise ValidationError("حقول الخطوة غير معروفة")
+        if entry.get("containment") is not None and entry.get("containment") not in CONTAINMENT_ACTIONS:
+            raise ValidationError("إجراء الاحتواء المرتبط غير معروف")
         if (
             not isinstance(entry.get("phase", "analysis"), str)
             or not isinstance(entry.get("role", "any"), str)
@@ -34,7 +81,11 @@ def validate_steps(value):
         steps.append(
             {
                 "title": text_value(entry.get("title"), 255, True),
+                "title_en": text_value(entry.get("title_en", ""), 255),
                 "description": text_value(entry.get("description", ""), 2000),
+                "description_en": text_value(entry.get("description_en", ""), 2000),
+                "evidence": _evidence(entry.get("evidence")),
+                "containment": entry.get("containment"),
                 "phase": entry.get("phase", "analysis"),
                 "role": entry.get("role", "any"),
                 "required": entry.get("required", True),
@@ -51,7 +102,13 @@ def templates_list():
     rows = (
         get_db().execute(f"SELECT * FROM autopsy_templates WHERE workspace_id = ?{scope} ORDER BY name, version DESC LIMIT 200", (workspace_id(),)).fetchall()
     )
-    return jsonify({"items": [{**dict(row), "steps": json.loads(row["steps"])} for row in rows], "can_manage": manager()})
+    return jsonify(
+        {
+            "items": [{**dict(row), "steps": json.loads(row["steps"]), "details": json.loads(row["details"]) if row["details"] else None} for row in rows],
+            "can_manage": manager(),
+            "pack": {"version": playbook_pack.PACK_VERSION, "installed": playbook_pack.installed(get_db(), workspace_id())},
+        }
+    )
 
 
 @autopsy_procedures_api.post("/api/autopsy/procedures")
@@ -59,9 +116,10 @@ def templates_list():
 def template_create():
     data = request.get_json(silent=True)
     try:
-        if not isinstance(data, dict) or set(data) != {"name", "steps"}:
+        if not isinstance(data, dict) or not {"name", "steps"} <= set(data) or set(data) - {"name", "name_en", "steps", "details"}:
             raise ValidationError("أرسل اسم القالب وخطواته فقط")
         name, steps = text_value(data["name"], 160, True), validate_steps(data["steps"])
+        name_en, extra = text_value(data.get("name_en", ""), 160) or None, validate_details(data.get("details"))
     except (ValueError, TypeError) as exc:
         return error_response("INVALID_PROCEDURE", public_error_message(exc, "قالب الإجراءات غير صالح"), 422)
     with transaction():
@@ -72,8 +130,8 @@ def template_create():
         )
         identifier = inserted_id(
             get_db().execute(
-                "INSERT INTO autopsy_templates(workspace_id, name, version, steps, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (workspace_id(), name, version, canonical(steps), actor_id(), iso_now()),
+                "INSERT INTO autopsy_templates(workspace_id, name, name_en, version, steps, details, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (workspace_id(), name, name_en, version, canonical(steps), canonical(extra) if extra else None, actor_id(), iso_now()),
             )
         )
     return jsonify({"id": identifier, "version": version, "state": "draft"}), 201
@@ -101,32 +159,35 @@ def template_publish(template_id: int):
 @autopsy_procedures_api.post("/api/autopsy/procedures/seed")
 @require_permission("playbooks.manage")
 def seed_templates():
-    names = [
-        "مراجعة حساب مخترق",
-        "التحقيق في التصيد",
-        "فحص نشاط مالوير",
-        "التحقيق في هجوم تطبيق ويب",
-        "فحص اتصال شبكي مشبوه",
-        "التحقيق في تسرب بيانات مشتبه به",
-    ]
-    steps = validate_steps(
-        [
-            {"title": "حفظ الأصل والتحقق من البصمة", "phase": "triage"},
-            {"title": "ربط المؤشرات وتحديد نطاق الأثر", "phase": "analysis"},
-            {"title": "توثيق قرار الاحتواء ونتيجته أو سبب عدم انطباقه", "phase": "containment", "approval_required": True},
-            {"title": "التحقق من النتيجة وتوثيق التقرير", "phase": "validation"},
-        ]
-    )
-    added = 0
+    """Add the SOCify playbook pack: new playbooks published, changed pack playbooks as drafts for review."""
+    if not manager():
+        return error_response("PERMISSION_DENIED", "إضافة كتيبات SOCify لمدير الفريق", 403)
     with transaction():
-        for name in names:
-            if not get_db().execute("SELECT 1 FROM autopsy_templates WHERE workspace_id = ? AND name = ?", (workspace_id(), name)).fetchone():
-                get_db().execute(
-                    "INSERT INTO autopsy_templates(workspace_id, name, version, steps, created_by, created_at) VALUES (?, ?, 1, ?, ?, ?)",
-                    (workspace_id(), name, canonical(steps), actor_id(), iso_now()),
-                )
-                added += 1
-    return jsonify({"added": added, "state": "draft", "review_required": True})
+        result = playbook_pack.install(get_db(), workspace_id(), actor_id())
+        from .audit import record_audit
+
+        record_audit(get_db(), "install", "playbook_pack", None, details={"pack_version": playbook_pack.PACK_VERSION, **result})
+    return jsonify({**result, "pack_version": playbook_pack.PACK_VERSION})
+
+
+@autopsy_procedures_api.get("/api/cases/<int:case_id>/procedures/recommendations")
+@require_permission("cases.read")
+def case_recommendations(case_id: int):
+    """Published playbooks whose match rules fit this case, with the reasons; those already on the case are left out."""
+    if not _case_row(case_id):
+        return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+    # A playbook already on the case (any version of the same template name) is not suggested again.
+    names = {
+        row[0]
+        for row in get_db().execute(
+            "SELECT t.name FROM autopsy_records r JOIN autopsy_templates t ON t.id = json_extract(r.payload, '$.template_id') "
+            "WHERE r.case_id = ? AND r.kind = 'playbook' AND t.workspace_id = ?",
+            (case_id, workspace_id()),
+        )
+    }
+    texts, techniques = playbook_pack.case_signals(get_db(), case_id)
+    items = [item for item in playbook_pack.recommend(get_db(), workspace_id(), texts, techniques) if item["name"] not in names]
+    return jsonify({"items": items})
 
 
 @autopsy_procedures_api.post("/api/cases/<int:case_id>/procedures")
@@ -157,10 +218,14 @@ def apply_template(case_id: int):
         )
         if prior:
             return jsonify({**record_view(prior), "duplicate": True})
+        extra = json.loads(row["details"]) if row["details"] else {}
         payload = {
             "template_id": row["id"],
             "template_name": row["name"],
+            "template_name_en": row["name_en"],
             "template_version": row["version"],
+            "summary": extra.get("summary"),
+            "escalate": extra.get("escalate") or [],
             "execution_mode": "documentation_only",
             "steps": [{**step, "status": "pending", "evidence_id": None, "notes": ""} for step in json.loads(row["steps"])],
         }

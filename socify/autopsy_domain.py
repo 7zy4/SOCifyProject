@@ -64,7 +64,7 @@ KINDS: dict[str, dict[str, dict[str, Any]]] = {
         "details": {"max": 2000},
     },
     "indicator": {
-        "type": {"required": True, "choices": ["ip", "domain", "url", "email", "hostname", "file_path", "md5", "sha1", "sha256"]},
+        "type": {"required": True, "choices": ["ip", "domain", "url", "email", "hostname", "file_path", "md5", "sha1", "sha256", "cve"]},
         "value": {"required": True, "max": 2048},
         "classification": {"required": True, "choices": ["observable", "ioc"]},
         "status": {"choices": ["active", "expired", "revoked", "undetermined"]},
@@ -390,6 +390,11 @@ def normalize_indicator(kind: str, value: str) -> str:
         parsed = urlsplit(value)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
             raise ValidationError("عنوان URL غير صالح")
+    if kind == "cve":
+        # A vulnerability the case relies on; matched against the team's copy of the CISA KEV catalogue.
+        if not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,7}", value.strip(), re.IGNORECASE):
+            raise ValidationError("رقم CVE غير صالح")
+        return value.strip().upper()
     if kind == "email":
         local, separator, domain = value.partition("@")
         host, dot, suffix = domain.rpartition(".")

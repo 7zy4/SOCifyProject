@@ -237,5 +237,24 @@ window.SOCifyContainment = (() => {
     return panel(SOCifyLocale.template`احتواء بانتظار اعتمادك (${data.items.length})`, node("div", { class: "panel-body" }, list), true);
   }
 
-  return Object.freeze({ panel: panelFor, connectorsPanel, pendingPanel });
+  // A playbook step that names an action opens the request form with that action chosen; without the form (no enabled
+  // connector, or no right to request) it brings the panel, which says why, into view.
+  function focus(actionName) {
+    const section = document.getElementById("containment");
+    if (!section) return;
+    const request = section.querySelector(".containment-request");
+    const select = request?.querySelector("select[name=action]");
+    if (request && select && [...select.options].some((option) => option.value === actionName)) {
+      request.open = true;
+      select.value = actionName;
+      select.dispatchEvent(new Event("change"));
+      section.scrollIntoView({ block: "start" });
+      select.focus();
+      return;
+    }
+    section.scrollIntoView({ block: "start" });
+    if (request && select) showMessage(t("لا يوجد موصل مفعّل يدعم هذا الإجراء؛ اطلب من مدير الفريق تفعيله."));
+  }
+
+  return Object.freeze({ panel: panelFor, connectorsPanel, pendingPanel, focus });
 })();

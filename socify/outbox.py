@@ -25,7 +25,7 @@ from .timeutils import iso_now, utc_now
 
 outbox_api = Blueprint("outbox", __name__)
 
-KINDS = ("webhook", "email", "containment")
+KINDS = ("webhook", "email", "containment", "enrichment")
 MANAGER_ROLES = {"soc_manager", "admin"}
 MAX_PAYLOAD_BYTES = 256 * 1024
 WEBHOOK_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
@@ -35,7 +35,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS outbox_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('webhook', 'email', 'containment')),
+    kind TEXT NOT NULL CHECK (kind IN ('webhook', 'email', 'containment', 'enrichment')),
     target TEXT NOT NULL,
     payload TEXT NOT NULL CHECK (json_valid(payload)),
     status TEXT NOT NULL CHECK (status IN ('pending', 'sending', 'sent', 'failed')),
@@ -90,12 +90,12 @@ def connect_outbox(path: str) -> sqlite3.Connection:
 
 
 def _upgrade(connection: sqlite3.Connection) -> None:
-    """Outbox databases from before containment: widen the kind check (a table rebuild in SQLite) and add result detail."""
+    """Older outbox databases: widen the kind check to every current kind (a table rebuild in SQLite) and add result detail."""
     table = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outbox_messages'").fetchone()[0]
-    if "'containment'" not in table:
+    if any(f"'{kind}'" not in table for kind in KINDS):
         connection.execute("BEGIN IMMEDIATE")
         try:
-            connection.execute("ALTER TABLE outbox_messages RENAME TO outbox_messages_before_containment")
+            connection.execute("ALTER TABLE outbox_messages RENAME TO outbox_messages_before_upgrade")
             # The indexes moved with the renamed table; they are dropped with it and created again on the new one.
             for statement in SCHEMA.split(";"):
                 if "CREATE TABLE IF NOT EXISTS outbox_messages" in statement:
@@ -103,9 +103,9 @@ def _upgrade(connection: sqlite3.Connection) -> None:
             connection.execute(
                 "INSERT INTO outbox_messages (id, workspace_id, kind, target, payload, status, attempts, next_attempt_at, lease_expires_at, last_error, created_at, updated_at) "
                 "SELECT id, workspace_id, kind, target, payload, status, attempts, next_attempt_at, lease_expires_at, last_error, created_at, updated_at "
-                "FROM outbox_messages_before_containment"
+                "FROM outbox_messages_before_upgrade"
             )
-            connection.execute("DROP TABLE outbox_messages_before_containment")
+            connection.execute("DROP TABLE outbox_messages_before_upgrade")
             connection.execute("COMMIT")
         except BaseException:
             connection.execute("ROLLBACK")
@@ -141,6 +141,21 @@ def validate_message(kind: str, target: str, payload: dict[str, Any]) -> str:
             or type(payload.get("action_id")) is not int
         ):
             raise ValueError("a containment message needs a valid operation, action, target and comment")
+    if kind == "enrichment":
+        from .enrichment.providers import PROVIDERS, sendable
+
+        if target == "cisa_kev":
+            if payload != {"operation": "kev_sync"}:
+                raise ValueError("a KEV message asks for a sync and nothing else")
+        elif (
+            target not in PROVIDERS
+            or set(payload) != {"provider", "indicator_type", "indicator_value"}
+            or payload["provider"] != target
+            or payload["indicator_type"] not in PROVIDERS[target]["types"]
+            or not isinstance(payload["indicator_value"], str)
+            or not sendable(payload["indicator_type"], payload["indicator_value"])
+        ):
+            raise ValueError("an enrichment message names a provider and one public indicator it answers")
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode()) > MAX_PAYLOAD_BYTES:
         raise ValueError("outbox message is too large")

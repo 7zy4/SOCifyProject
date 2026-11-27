@@ -468,11 +468,12 @@ function autopsyRecordCard(record) {
   if (record.kind === "analysis" && (/^(email_static_triage|eml_static_v1|v[0-9]+_email_static_triage)$/.test(record.payload.method))) {
     return node("article", { class: "card record-card email-record" }, [node("h3", { text: record.payload.title }), autopsyEmailView(record.payload), node("p", { text: formatTime(record.updated_at) })]);
   }
-  const heading = record.payload.title || record.payload.name || autopsyLabel(record.kind);
+  // An indicator is named by its value; other records by their title or name, else by their kind.
+  const heading = record.payload.title || record.payload.name || (record.kind === "indicator" && record.payload.value) || autopsyLabel(record.kind);
   const rows = node("tbody");
   const values = node("table", { class: "alert-property-table", "aria-label": heading }, rows);
   Object.entries(record.payload).forEach(([key, value]) => {
-    if (value === null || value === "" || ((key === "title" || key === "name") && value === heading)) return;
+    if (value === null || value === "" || ((key === "title" || key === "name" || key === "value") && value === heading)) return;
     const spec = autopsy.catalog.record_schemas[record.kind]?.[key];
     let display = Array.isArray(value) ? value.map((item, index) => {
       if (typeof item !== "object" || item === null) return item;

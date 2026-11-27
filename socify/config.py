@@ -85,7 +85,41 @@ def build_config() -> dict[str, object]:
         "REAUTH_REVOKE_SESSION": _boolean("SOCIFY_REAUTH_REVOKE_SESSION", True),
         **ai_settings(),
         "CONTAINMENT_CONNECTORS": containment_catalog(),
+        "ENRICHMENT_PROVIDERS": enrichment_providers(),
+        "ENRICHMENT_TTL_HOURS": _bounded("SOCIFY_ENRICHMENT_TTL_HOURS", 24, 1, 720),
     }
+
+
+def _bounded(name: str, default: int, low: int, high: int) -> int:
+    value = _integer(name, default)
+    if not low <= value <= high:
+        raise RuntimeError(f"{name} must be between {low} and {high}")
+    return value
+
+
+def enrichment_providers() -> list[str]:
+    """Enrichment providers the operator offers teams (``SOCIFY_ENRICHMENT_PROVIDERS``); their keys reach egress only."""
+    from .enrichment.providers import PROVIDERS
+
+    names = [item.strip().lower() for item in os.environ.get("SOCIFY_ENRICHMENT_PROVIDERS", "").split(",") if item.strip()]
+    unknown = [name for name in names if name not in PROVIDERS]
+    if unknown:
+        raise RuntimeError("SOCIFY_ENRICHMENT_PROVIDERS lists only " + ", ".join(PROVIDERS))
+    return list(dict.fromkeys(names))
+
+
+def enrichment_keys() -> dict[str, str]:
+    """API keys for the declared providers, for the egress service; a declared provider without its key stops start-up."""
+    from .enrichment.providers import PROVIDERS
+
+    keys: dict[str, str] = {}
+    for name in enrichment_providers():
+        variable = f"SOCIFY_ENRICH_{PROVIDERS[name]['key']}_KEY"
+        value = os.environ.get(variable, "").strip()
+        if not value:
+            raise RuntimeError(f"{variable} is required for the {name} enrichment provider")
+        keys[name] = value
+    return keys
 
 
 def containment_catalog() -> dict[str, dict[str, Any]]:
@@ -173,6 +207,7 @@ class EgressSettings:
     relay_token: str | None
     relay_port: int
     connectors: dict[str, Any] = field(default_factory=dict)
+    enrichment_keys: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 def egress_settings() -> EgressSettings:
@@ -216,4 +251,5 @@ def egress_settings() -> EgressSettings:
         relay_token=relay_token,
         relay_port=_integer("SOCIFY_EGRESS_RELAY_PORT", 8081),
         connectors=connector_configs(),
+        enrichment_keys=enrichment_keys(),
     )
