@@ -787,6 +787,8 @@ async function autopsyCase(caseId, { refresh = false, savedForm = null } = {}) {
   root.append(node("nav", { class: "case-tabs", "aria-label": SOCifyLocale.text("أقسام القضية") }, tabs.map(([id, label]) => node("a", { class: "button ghost", href: autopsyCaseURL(caseId, { tab: id }), "aria-current": selected === id ? "page" : null, text: label }))));
   const content = node("div", { class: "case-content" });
   if (selected === "summary") {
+    const assistant = !restricted && window.SOCifyAI ? await window.SOCifyAI.panel("case", caseId, { canRun: current.can_update && current.status !== "closed", heading: false }) : null;
+    if (assistant) content.append(panel(SOCifyLocale.text("الفرز الذكي"), node("div", { class: "panel-body" }, assistant), true));
     const relationship = window.SOCifyWorkspace?.relationship(current);
     if (relationship) relationship.querySelector("form").dataset.caseForm = "relationship";
     if (relationship) content.append(relationship);

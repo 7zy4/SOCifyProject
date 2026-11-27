@@ -175,7 +175,10 @@ window.SOCifyIntake = (() => {
           try {
             const full = await api(`/api/intake/alerts/${item.id}`);
             const open = ["new", "triaging"].includes(full.status);
-            content.replaceChildren(facts(full), open && data.can_triage ? triage(full, reload) : outcome(full) || node("div"));
+            const side = node("div", { class: "intake-side" }, [open && data.can_triage ? triage(full, reload) : outcome(full)]);
+            content.replaceChildren(facts(full), side);
+            const assistant = window.SOCifyAI ? await window.SOCifyAI.panel("intake_alert", full.id, { canRun: data.can_triage }) : null;
+            if (assistant) side.append(assistant);
             loaded = true;
           } catch (error) { content.replaceChildren(node("p", { class: "notice", role: "alert", text: error.message })); }
           finally { expand.disabled = false; }
@@ -255,7 +258,7 @@ window.SOCifyIntake = (() => {
           finally { submit.disabled = false; }
         });
       };
-      holder.replaceChildren(data.items.length ? table([
+      holder.replaceChildren(data.items.length ? stackedTable([
         { label: t("الاسم"), value: (item) => node("span", { "data-user-content": "true", text: item.name }) },
         { label: t("النوع"), value: (item) => kindLabel(item.kind) },
         { label: t("المصادقة"), value: (item) => (item.auth_mode === "hmac" ? "HMAC" : t("رمز API")) },
@@ -276,9 +279,14 @@ window.SOCifyIntake = (() => {
       return;
     }
     const root = node("div", { class: "integrations-view" }, pageHead(t("التكاملات"), null));
-    const [intake, tokens] = await Promise.all([integrationsPanel(), window.SOCifyApiTokens ? window.SOCifyApiTokens.panel() : Promise.resolve(null)]);
+    const [intake, tokens, assistant] = await Promise.all([
+      integrationsPanel(),
+      window.SOCifyApiTokens ? window.SOCifyApiTokens.panel() : Promise.resolve(null),
+      window.SOCifyAI ? window.SOCifyAI.settingsPanel() : Promise.resolve(null),
+    ]);
     root.append(intake);
     if (tokens) root.append(tokens);
+    if (assistant) root.append(assistant);
     finish(root);
   }
 

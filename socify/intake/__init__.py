@@ -23,7 +23,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 from ..api_tokens import accepts_token
 from ..audit import record_audit
 from ..db import get_db, inserted_id, transaction
-from ..security import current_user, decrypt_secret, encrypt_secret, error_response, has_permission, require_permission
+from ..security import actor_id, current_user, decrypt_secret, encrypt_secret, error_response, has_permission, require_permission
 from ..timeutils import iso_now, parse_timestamp, utc_now
 from ..validation import ValidationError, public_error_message
 from . import elastic, generic, sentinel, splunk, wazuh
@@ -354,6 +354,9 @@ def receive_alerts(integration_id: int):
         )
     _apply_auto_case(integration, [item["id"] for item in results if item["status"] == "created"])
     _notify_severe(integration, [item["id"] for item in results if item["status"] == "created"])
+    from ..ai_triage import auto_queue
+
+    auto_queue(integration, [item["id"] for item in results if item["status"] == "created"])
     return jsonify({"accepted": len(results), "items": results}), 202
 
 
@@ -652,6 +655,9 @@ def create_case_from_alert(row: sqlite3.Row, *, title: str | None = None, assign
     def link(case_id: int) -> None:
         _close_alert(row["id"], "UPDATE intake_alerts SET status = 'linked', case_id = ?, updated_at = ? WHERE id = ?", (case_id, iso_now(), row["id"]))
         _attach(case_id, detailed, detection=True)
+        from ..ai_triage import carry_to_case
+
+        carry_to_case(row["id"], case_id, actor_id())
         record_audit(get_db(), "case_from_intake", "case", case_id, details={"intake_alert_id": row["id"], "integration_id": row["integration_id"]})
 
     try:

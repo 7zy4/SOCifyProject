@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from socify import create_app
+from socify.ai_triage import run_once as run_ai_triage_once
 from socify.autopsy_worker import run_autopsy_worker_once
 from socify.db import get_db
 from socify.import_worker import run_import_worker_once
@@ -19,7 +20,12 @@ def worker_loop(configuration: dict[str, Any], stop, parent: int, kind: str) -> 
     with application.app_context():
         while not stop.is_set() and os.getppid() == parent:
             try:
-                job = run_import_worker_once(get_db(), identity, 120) if kind == "import" else run_autopsy_worker_once(identity)
+                if kind == "import":
+                    job = run_import_worker_once(get_db(), identity, 120)
+                elif kind == "ai":
+                    job = run_ai_triage_once(identity)
+                else:
+                    job = run_autopsy_worker_once(identity)
             except Exception as exc:
                 logging.getLogger("socify.worker").error("local_worker_failure kind=%s error_type=%s", kind, type(exc).__name__)
                 job = None
@@ -48,9 +54,17 @@ def local_worker_services(configuration):
             "TRUSTED_HOSTS",
             "REQUIRE_CASE_APPROVAL",
             "REQUIRE_INVESTIGATION_SELECTION",
+            "AI_PROVIDER",
+            "AI_ENDPOINT",
+            "AI_MODEL",
+            "AI_API_KEY",
+            "AI_TIMEOUT_SECONDS",
+            "AI_ALLOW_REMOTE",
         )
+        if key in configuration
     }
-    workers = [context.Process(target=worker_loop, args=(selected, stop, os.getpid(), kind), name=f"socify-local-{kind}") for kind in ("import", "autopsy")]
+    kinds = ("import", "autopsy", "ai") if configuration.get("AI_PROVIDER", "off") != "off" else ("import", "autopsy")
+    workers = [context.Process(target=worker_loop, args=(selected, stop, os.getpid(), kind), name=f"socify-local-{kind}") for kind in kinds]
     for worker in workers:
         worker.start()
     try:

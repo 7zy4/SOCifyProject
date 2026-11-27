@@ -25,8 +25,21 @@ function displayText(value) {
   return text.replace(/[\u202a-\u202e\u2066-\u2069]/gu, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
+// Chrome draws a number field's digits in the page's language, so an Arabic page shows Arabic-Indic digits whatever the
+// field's own lang. The interface uses Western digits everywhere: numeric fields are text fields with a numeric keypad,
+// and digits typed on an Arabic keyboard are converted. The server validates every number.
+const arabicDigits = /[٠-٩۰-۹]/g;
+function westernDigits(value) {
+  return String(value).replace(arabicDigits, (digit) => String(digit.charCodeAt(0) & 0xf)).replace(/٫/g, ".").replace(/٬/g, "");
+}
+
 function node(tag, attributes = {}, children = []) {
+  if (tag === "input" && attributes.type === "number") {
+    const decimal = String(attributes.step ?? "").includes(".");
+    attributes = { ...attributes, type: "text", inputmode: decimal ? "decimal" : "numeric", pattern: decimal ? "[0-9]+([.][0-9]+)?" : "[0-9]+", dir: attributes.dir ?? "ltr", autocomplete: attributes.autocomplete ?? "off", "data-numeric": "" };
+  }
   const element = document.createElement(tag);
+  if (attributes["data-numeric"] !== undefined) element.addEventListener("input", () => { const value = westernDigits(element.value); if (value !== element.value) element.value = value; });
   Object.entries(attributes).forEach(([key, value]) => {
     if (key === "class") element.className = value;
     else if (key === "text") element.textContent = displayText(value);
@@ -47,8 +60,6 @@ function node(tag, attributes = {}, children = []) {
     element.addEventListener("change", follow);
     queueMicrotask(() => element.form?.addEventListener("reset", () => setTimeout(follow)));
   } else if (!element.hasAttribute("dir") && element.hasAttribute("data-user-content")) element.setAttribute("dir", "auto");
-  // Number fields follow the page language for their digits; the interface shows Western digits in both languages.
-  if (tag === "input" && attributes.type === "number" && !element.hasAttribute("lang")) element.setAttribute("lang", "en");
   return element;
 }
 

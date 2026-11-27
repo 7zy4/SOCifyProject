@@ -396,8 +396,16 @@ def performance():
                 for task in pending[:50]
             ],
             "task_total": len(pending),
+            "ai_triage": _ai_measures(cutoff, now) if member_id is None else None,
         }
     )
+
+
+def _ai_measures(cutoff, now):
+    from .ai_triage import measures
+
+    start = cutoff.isoformat().replace("+00:00", "Z") if cutoff else "0000"
+    return measures(workspace_id(), start, (now + timedelta(seconds=1)).isoformat().replace("+00:00", "Z"))
 
 
 @soc_insights_api.get("/api/cases/<int:case_id>/alerts/<int:alert_id>/dossier")

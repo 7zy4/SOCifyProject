@@ -56,7 +56,7 @@ window.SOCifyApiTokens = (() => {
   async function render(holder, create) {
     const data = await api("/api/tokens");
     create.onclick = () => createDialog(data.scopes, () => render(holder, create));
-    holder.replaceChildren(data.items.length ? table([
+    holder.replaceChildren(data.items.length ? stackedTable([
       { label: t("الاسم"), value: (item) => node("span", { "data-user-content": "true", text: item.name }) },
       { label: t("البادئة"), value: (item) => node("bdi", { class: "mono", dir: "ltr", text: `${item.display_prefix}…` }) },
       { label: t("النطاقات"), value: (item) => node("div", { class: "tag-list" }, item.scopes.map((scope) => node("span", { class: "badge", text: scopeLabel(scope) }))) },
