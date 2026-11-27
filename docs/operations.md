@@ -162,6 +162,43 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 - لا يُطبق شيء دون قرار محلل: الاعتماد (أو التعديل ثم الاعتماد) يضيف التقنيات وملاحظة للقضية ويقترح إجابات التقرير السريع، والاستبعاد يحتاج سببًا، وكل قرار في سجل التدقيق.
 - لوحة الأداء تعرض الفرز المكتمل والوسيط الزمني ونسبة الاعتماد، و«الساعات الموفرة» تقدير = النتائج المعتمدة × مدة الفرز اليدوي التي حددها الفريق، لا قياس.
 
+## الاحتواء المحكوم
+
+يطلب المحلل إجراء احتواء على أصل أو مؤشر في قضية، ويعتمده مدير آخر، وتنفذه خدمة `egress` عبر موصل يعرّفه مسؤول الخادم. لا يُنفذ شيء دون اعتماد، وكل موصل يبدأ في وضع المحاكاة.
+
+| الإجراء | الهدف | تقنية MITRE D3FEND |
+|---|---|---|
+| `isolate_host` عزل جهاز | اسم الجهاز | D3-NI Network Isolation |
+| `disable_user_and_revoke_sessions` تعطيل حساب وإلغاء جلساته | اسم المستخدم | D3-AL Account Locking |
+| `block_indicator` حظر مؤشر | IP أو نطاق أو رابط أو SHA-256 أو SHA-1 | D3-ITF Inbound Traffic Filtering |
+| `quarantine_artifact` عزل ملف | SHA-1 أو SHA-256 مع اسم الجهاز | D3-FR File Removal، وهي الأقرب لأن D3FEND لا يعرّف تقنية لعزل ملف |
+
+### تعريف الموصلات
+
+- `SOCIFY_CONTAINMENT_CONNECTORS` في `.env`: قائمة `name:kind[:action+action]` مفصولة بفواصل، والنوع `wazuh` أو `microsoft` أو `webhook`، مثل `edge-fw:webhook,defender:microsoft,wazuh-lab:wazuh:block_indicator+isolate_host`. القائمة بلا أسرار؛ يقرؤها التطبيق ليعرض الموصلات على الفرق، وتحدد الإجراءات المسموحة لكل موصل إن ذُكرت.
+- بيانات الاعتماد في ملف `connectors.env` بجوار `docker-compose.yml`. تقرؤه خدمة `egress` وحدها، والملف في `.gitignore`. كل متغير يبدأ بـ`SOCIFY_CONNECTOR_<NAME>_`، والاسم بأحرف كبيرة والشرطة فيه `_`:
+
+| النوع | المتغيرات |
+|---|---|
+| `wazuh` | `URL` لواجهة Wazuh API بـhttps (مثل `https://wazuh.lab:55000`)، و`USER` و`PASSWORD`، و`<ACTION>_COMMAND` لكل إجراء مدعوم (أمر Active Response مثل `firewall-drop`)، و`<ACTION>_ROLLBACK_COMMAND` للتراجع اختياريًا، و`<ACTION>_AGENTS` (`all` أو أرقام وكلاء مفصولة بفواصل) للإجراءات التي لا تسمي جهازًا |
+| `microsoft` | `TENANT` و`CLIENT_ID` و`CLIENT_SECRET` لتطبيق Entra بصلاحيات تطبيق. أقل ما يلزم: في Defender `Machine.Read.All` و`Machine.Isolate` و`Machine.StopAndQuarantine` و`Ti.ReadWrite.All`، وفي Graph `User.Read.All` و`User.EnableDisableAccount.All` و`User.RevokeSessions.All`، وتشترط Microsoft لتعطيل حساب بلا مستخدم مسجل أن يُسند إلى التطبيق دور إداري في Entra يملك ذلك. امنح ما تحتاجه الإجراءات التي ستستخدمها فقط |
+| `webhook` | `URL` بـhttps و`SECRET`. كل طلب موقّع بـHMAC-SHA256 على `<timestamp>.<body>` في `X-SOCify-Signature: sha256=<hex>` مع `X-SOCify-Timestamp`. الرد 2xx نجاح، وحقل `reference` في رد JSON يُحفظ ويُرسل مع طلب التراجع |
+
+- لكل موصل Wazuh أو Webhook: `CA_FILE` مسار شهادة سلطة داخلية لخادم بشهادة خاصة، و`INTERNAL=1` يسمح بعنوان شبكة خاصة لمضيف هذا الموصل وحده. عناوين الحلقة المحلية وlink-local مرفوضة دائمًا.
+- أضف مضيف كل موصل إلى `SOCIFY_EGRESS_ALLOWLIST`: مضيف `URL` لـWazuh وWebhook، و`login.microsoftonline.com` و`api.security.microsoft.com` و`graph.microsoft.com` لموصل Microsoft.
+- الإعداد الخاطئ (نوع غير معروف، أو رابط بغير https، أو متغير مطلوب ناقص) يوقف بدء الخدمة برسالة تسمي المتغير.
+
+### دورة الطلب
+
+1. يفعّل المدير الموصل لفريقه من صفحة «التكاملات»، ويبدأ في المحاكاة. التنفيذ الفعلي يحتاج `SOCIFY_EGRESS_ENABLED=1`، وإلا يُرفض الاعتماد بـ`EGRESS_DISABLED`.
+2. يطلب المحلل الإجراء من تبويب «الاستجابة» في القضية: الإجراء والموصل والهدف والسبب. يربط SOCify الهدف بالأصل أو المؤشر المطابق في القضية، ويحسب نطاق الأثر (أهمية الأصل ونوعه ودوره ومالكه، وعدد القضايا المفتوحة الأخرى التي تذكره)، ويكتب خطة التراجع.
+3. يعتمد مدير آخر أو يرفض بسبب؛ صاحب الطلب لا يعتمد طلبه. يُقرأ الموصل لحظة القرار: الموصل الموقوف يرفض الاعتماد بـ`CONTAINMENT_CONNECTOR_DISABLED`، والموصل المعاد إلى المحاكاة يحاكي الطلب القديم. الأصل عالي الأهمية أو الحرج يحتاج كلمة مرور المدير مرة أخرى، وتُقرأ الأهمية من جديد لحظة القرار.
+4. في المحاكاة لا يخرج شيء، ويُسجل ما كان سيُطلب. في التنفيذ الفعلي تذهب رسالة واحدة إلى صندوق الإرسال، وتنفذها `egress` وتعيد الحالة ومرجع النظام البعيد وبصمة الرد.
+5. التراجع متاح لإجراء نجح: يُفك عزل الجهاز، ويُعاد تفعيل الحساب، ويُحذف المؤشر في Defender، ويُرسل أمر التراجع المعرّف في Wazuh. ما لا يُتراجع عنه آليًا، مثل استعادة ملف معزول، يُسجل بـ`CONTAINMENT_ROLLBACK_MANUAL` ويُنفذ يدويًا.
+
+- كل خطوة في سلسلة عهدة القضية وسجل التدقيق مع بصمة الطلب والرد والطالب والمعتمد والوقت، ويُشعر الطالب والمعتمد. الطلبات المنتظرة تظهر للمدير أعلى صفحة القضايا.
+- المسارات: `GET /api/containment/catalog`، و`PUT /api/containment/connectors/<name>`، و`GET|POST /api/cases/<id>/containment`، و`POST /api/containment/<id>/decision|cancel|rollback`، و`GET /api/containment/pending`.
+
 ## العمال المستقلون
 
 - Compose يشغّل العمال؛ الأوامر التالية لمسؤول ينشر الخدمات منفردة.

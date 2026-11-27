@@ -47,6 +47,8 @@ services:
       SOCIFY_AI_PROVIDER: ${SOCIFY_AI_PROVIDER:-off}
       SOCIFY_AI_ENDPOINT: ${SOCIFY_AI_ENDPOINT:-}
       SOCIFY_AI_MODEL: ${SOCIFY_AI_MODEL:-}
+      # Containment connectors offered to teams: name:kind[:action+action], no credentials (those reach egress only).
+      SOCIFY_CONTAINMENT_CONNECTORS: ${SOCIFY_CONTAINMENT_CONNECTORS:-}
     networks:
       - socify-internal
     mem_limit: 1g
@@ -282,6 +284,11 @@ services:
       SOCIFY_SMTP_USERNAME: ${SOCIFY_SMTP_USERNAME:-}
       SOCIFY_SMTP_PASSWORD: ${SOCIFY_SMTP_PASSWORD:-}
       SOCIFY_SMTP_FROM: ${SOCIFY_SMTP_FROM:-}
+      SOCIFY_CONTAINMENT_CONNECTORS: ${SOCIFY_CONTAINMENT_CONNECTORS:-}
+    # Connector credentials (SOCIFY_CONNECTOR_<NAME>_*) live in connectors.env beside this file; only egress reads it.
+    env_file:
+      - path: connectors.env
+        required: false
     networks:
       - socify-internal
       - egress

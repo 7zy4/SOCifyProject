@@ -34,3 +34,4 @@ weasyprint-*/
 # Private generated demo credentials, including custom demo directories.
 **/accounts.json
 **/.accounts-*
+connectors.env

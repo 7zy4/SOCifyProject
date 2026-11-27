@@ -28,6 +28,9 @@ window.SOCifyNotifications = (() => {
       case "sla_warning": return SOCifyLocale.template`اقتربت مهلة القضية ${ref} من نهايتها`;
       case "sla_breached": return SOCifyLocale.template`تجاوزت القضية ${ref} مهلة الاستجابة`;
       case "intake_alert": return SOCifyLocale.template`تنبيه وارد بخطورة ${autopsyLabel(item.alert?.severity)}`;
+      case "containment_requested": return SOCifyLocale.template`طلب احتواء في ${ref} بانتظار اعتمادك`;
+      case "containment_decided": return SOCifyLocale.template`قُرر في طلب الاحتواء في ${ref}`;
+      case "containment_completed": return SOCifyLocale.template`انتهى تنفيذ احتواء في ${ref}`;
       default: return t("إشعار");
     }
   }
@@ -38,6 +41,7 @@ window.SOCifyNotifications = (() => {
     const base = `/cases/${item.case.id}`;
     if (["review_requested", "report_approved", "escalated", "escalation_decided"].includes(item.kind)) return `${base}?tab=reports`;
     if (["sla_warning", "sla_breached"].includes(item.kind)) return `${base}?tab=response`;
+    if (item.kind.startsWith("containment_")) return `${base}?tab=response#containment`;
     return base;
   }
 

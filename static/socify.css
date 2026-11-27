@@ -262,6 +262,24 @@ details > summary:hover { color: var(--text); }
 .ai-progress { margin: 0; color: var(--muted); }
 .ai-decision { display: grid; gap: 8px; margin: 0; }
 p.ai-decision { color: var(--muted); font-size: 13px; }
+/* Containment: one card per request, its facts in two columns, the decision under them. */
+.containment { display: grid; gap: 16px; }
+.containment-request summary { cursor: pointer; font-weight: 600; }
+.containment-request[open] summary { margin-block-end: 12px; }
+.containment-list, .containment-pending { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.containment-item { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.containment-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.containment-head .badge { inline-size: auto; padding-inline: 10px; }
+.containment-reason { margin: 0; overflow-wrap: anywhere; }
+.containment-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 8px 16px; margin: 0; }
+.containment-facts dt { color: var(--faint); font-size: 12px; }
+.containment-facts dd { margin: 0; overflow-wrap: anywhere; }
+.containment-facts > dt, .containment-facts > dd { min-width: 0; }
+.containment-facts { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
+.containment-decision { display: grid; gap: 8px; }
+.containment-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.containment-pending li { display: grid; gap: 2px; }
+@media (max-width: 700px) { .containment-facts { grid-template-columns: max-content minmax(0, 1fr); } }
 .intake-entities { display: grid; gap: 4px 0; margin: 0; }
 .intake-entities dt { color: var(--muted); font-size: 13px; }
 .intake-entities dd { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }

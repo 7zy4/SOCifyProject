@@ -4,6 +4,7 @@ import http.client
 import io
 import ipaddress
 import socket
+import ssl
 import time
 from dataclasses import dataclass
 from typing import Any, cast
@@ -58,7 +59,13 @@ class _DeadlineReader(io.RawIOBase):
             super().close()
 
 
-def resolve_external_target(endpoint: str, allowed_hosts: set[str]) -> ExternalTarget:
+def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_hosts: frozenset[str] = frozenset()) -> ExternalTarget:
+    """Check an HTTPS endpoint against the allowlist and DNS; returns the addresses to pin the connection to.
+
+    Every address must be public, except for hosts the operator listed in ``private_hosts`` (internal containment
+    connectors such as a Wazuh manager), which may resolve to private ranges; loopback, link-local (including cloud
+    metadata), multicast, reserved and unspecified addresses are refused for every host.
+    """
     try:
         if not isinstance(endpoint, str) or any(character.isspace() or ord(character) < 32 for character in endpoint):
             raise ValueError("invalid URL characters")
@@ -84,7 +91,8 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str]) -> ExternalT
             ip = ipaddress.ip_address(address[0])
         except ValueError as exc:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة") from exc
-        if family not in {socket.AF_INET, socket.AF_INET6} or not ip.is_global or ip.is_multicast or ip.is_reserved:
+        internal = hostname in private_hosts and ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
+        if family not in {socket.AF_INET, socket.AF_INET6} or not (ip.is_global or internal) or ip.is_multicast or ip.is_reserved:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة")
     path = parsed.path or "/"
     if parsed.query:
@@ -93,8 +101,8 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str]) -> ExternalT
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    def __init__(self, target: ExternalTarget, deadline: float):
-        super().__init__(target.hostname, port=target.port, timeout=5)
+    def __init__(self, target: ExternalTarget, deadline: float, context: ssl.SSLContext | None = None):
+        super().__init__(target.hostname, port=target.port, timeout=5, context=context)
         self.target = target
         self.deadline = deadline
         self.transport_socket: socket.socket | None = None
@@ -191,6 +199,8 @@ def send_https(
     body: bytes | None = None,
     limit: int = 1024 * 1024,
     timeout: float = 10.0,
+    private_hosts: frozenset[str] = frozenset(),
+    cafile: str | None = None,
 ) -> OutboundResponse:
     """One HTTPS request with the same guarantees as source pulls, for the egress service.
 
@@ -198,10 +208,12 @@ def send_https(
     the certificate and host name, redirects are refused, one deadline covers the whole exchange, and the response is
     capped at `limit` bytes. Any non-redirect status is returned for the caller to judge.
     """
-    if method not in {"GET", "POST"}:
+    if method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
         raise ValueError("unsupported outbound method")
-    target = resolve_external_target(endpoint, allowed_hosts)
-    connection = _PinnedHTTPSConnection(target, time.monotonic() + timeout)
+    target = resolve_external_target(endpoint, allowed_hosts, private_hosts=private_hosts)
+    # A connector with an internal certificate authority names its CA file; verification and host checks stay on.
+    context = ssl.create_default_context(cafile=cafile) if cafile else None
+    connection = _PinnedHTTPSConnection(target, time.monotonic() + timeout, context)
     try:
         connection.request(method, target.path, body=body, headers={"Connection": "close", **(headers or {})})
         connection.limit_read_time()

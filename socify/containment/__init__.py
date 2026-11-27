@@ -1,0 +1,628 @@
+"""Governed containment: an analyst asks for an action on a case's asset or indicator, a manager approves it, and the
+egress service carries it out through an operator-declared connector (or simulates it).
+
+States: pending_approval -> approved (dry run: simulated at once) -> executing -> succeeded | failed;
+pending_approval -> rejected | cancelled; succeeded -> rolling_back -> rolled_back | rollback_failed.
+
+Rules that hold everywhere:
+- The requester never approves their own request. Approving an action on a high or critical asset needs the
+  manager's password again (the same limited re-check as other sensitive actions).
+- A team runs a connector only after its manager enabled it; each connector starts in dry-run, where nothing leaves
+  SOCify and the result records exactly what would have been sent.
+- Real execution needs SOCIFY_EGRESS_ENABLED=1: the request goes to the outbox, the egress service (the only one with
+  network and connector credentials) executes it, and the result is read back. One outbox message per decision.
+- Every step is in the case custody chain and the audit log with the request hash, response hash, requester, approver
+  and time; the requester and approver are notified.
+"""
+
+import hashlib
+import json
+import sqlite3
+from typing import Any
+
+from flask import Blueprint, current_app, jsonify, request
+
+from ..audit import record_audit
+from ..db import get_db, inserted_id, transaction
+from ..security import actor_id, current_user, error_response, has_permission, login_required, require_permission, workspace_id
+from ..timeutils import iso_now
+from ..validation import ValidationError
+from . import connectors
+
+containment_api = Blueprint("containment", __name__)
+
+MANAGER_ROLES = {"soc_manager", "admin"}
+CRITICAL = {"high", "critical"}
+STATES = ("pending_approval", "rejected", "cancelled", "approved", "executing", "succeeded", "failed", "rolling_back", "rolled_back", "rollback_failed")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS containment_settings (
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    connector TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    dry_run INTEGER NOT NULL DEFAULT 1 CHECK (dry_run IN (0, 1)),
+    updated_by INTEGER REFERENCES users(id),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, connector)
+);
+CREATE TABLE IF NOT EXISTS containment_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    case_id INTEGER NOT NULL REFERENCES incident_cases(id),
+    connector TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('isolate_host', 'disable_user_and_revoke_sessions', 'block_indicator', 'quarantine_artifact')),
+    target_type TEXT NOT NULL,
+    target_value TEXT NOT NULL,
+    host TEXT,
+    record_id INTEGER,
+    criticality TEXT NOT NULL CHECK (criticality IN ('unknown', 'low', 'medium', 'high', 'critical')),
+    blast_radius TEXT NOT NULL CHECK (json_valid(blast_radius)),
+    reason TEXT NOT NULL,
+    rollback_plan TEXT NOT NULL,
+    dry_run INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
+    state TEXT NOT NULL,
+    requested_by INTEGER NOT NULL REFERENCES users(id),
+    requested_at TEXT NOT NULL,
+    decided_by INTEGER REFERENCES users(id),
+    decided_at TEXT,
+    decision_reason TEXT,
+    outbox_id INTEGER,
+    request_sha256 TEXT,
+    response_sha256 TEXT,
+    reference TEXT CHECK (reference IS NULL OR json_valid(reference)),
+    error_code TEXT,
+    executed_at TEXT,
+    rollback_by INTEGER REFERENCES users(id),
+    rollback_reason TEXT,
+    rollback_outbox_id INTEGER,
+    rolled_back_at TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_containment_case ON containment_actions(case_id, id);
+CREATE INDEX IF NOT EXISTS idx_containment_pending ON containment_actions(workspace_id, state)
+"""
+
+
+def migrate(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA.split(";"):
+        if statement.strip():
+            connection.execute(statement)
+
+
+def _text(value: object, limit: int, minimum: int = 0, message: str = "النص أطول أو أقصر من المسموح") -> str:
+    text = str(value).strip() if isinstance(value, str) else ""
+    if len(text) < minimum or len(text) > limit:
+        raise ValidationError(message)
+    return text
+
+
+def _manager(user: dict[str, Any]) -> bool:
+    return user.get("role") in MANAGER_ROLES and has_permission(user, "cases.assign")
+
+
+# Connectors available to the team -------------------------------------------------------------------------------
+
+
+def team_connectors(workspace: int) -> list[dict[str, Any]]:
+    settings = {row["connector"]: row for row in get_db().execute("SELECT * FROM containment_settings WHERE workspace_id = ?", (workspace,))}
+    entries = []
+    for name, declared in (current_app.config.get("CONTAINMENT_CONNECTORS") or {}).items():
+        row = settings.get(name)
+        entries.append(
+            {
+                "name": name,
+                "kind": declared["kind"],
+                "actions": list(declared["actions"]),
+                "enabled": bool(row["enabled"]) if row else False,
+                "dry_run": bool(row["dry_run"]) if row else True,
+            }
+        )
+    return entries
+
+
+def _catalog_view(workspace: int) -> dict[str, Any]:
+    return {
+        "connectors": team_connectors(workspace),
+        "actions": {
+            name: {"targets": list(spec["targets"]), "d3fend": {"id": spec["d3fend"][0], "name": spec["d3fend"][1]}}
+            for name, spec in connectors.ACTIONS.items()
+        },
+        "egress_enabled": bool(current_app.config.get("EGRESS_ENABLED")),
+    }
+
+
+@containment_api.get("/api/containment/catalog")
+@require_permission("cases.read")
+def catalog_view():
+    user = current_user() or {}
+    return jsonify({**_catalog_view(workspace_id()), "can_manage": _manager(user)})
+
+
+@containment_api.put("/api/containment/connectors/<name>")
+@require_permission("cases.assign")
+def configure_connector(name: str):
+    user = current_user() or {}
+    if not _manager(user):
+        return error_response("PERMISSION_DENIED", "تفعيل موصلات الاحتواء لمدير الفريق", 403)
+    if name not in (current_app.config.get("CONTAINMENT_CONNECTORS") or {}):
+        return error_response("CONNECTOR_NOT_FOUND", "الموصل غير معرّف في إعدادات الخادم", 404)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"enabled", "dry_run"} or type(data["enabled"]) is not bool or type(data["dry_run"]) is not bool:
+        return error_response("INVALID_CONNECTOR_SETTINGS", "حدد التفعيل ووضع المحاكاة", 422)
+    with transaction():
+        get_db().execute(
+            """INSERT INTO containment_settings(workspace_id, connector, enabled, dry_run, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(workspace_id, connector) DO UPDATE SET enabled = excluded.enabled, dry_run = excluded.dry_run,
+            updated_by = excluded.updated_by, updated_at = excluded.updated_at""",
+            (workspace_id(), name, int(data["enabled"]), int(data["dry_run"]), actor_id(), iso_now()),
+        )
+        record_audit(get_db(), "configure", "containment_connector", name, details=data)
+    return jsonify(_catalog_view(workspace_id()))
+
+
+# Requests -------------------------------------------------------------------------------------------------------
+
+
+IMPORTANCE_RANK = {"unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _matching_record(case_id: int, value: str) -> sqlite3.Row | None:
+    """The case's asset or indicator that is this target, by name or value; the most important one when several match."""
+    rows = (
+        get_db()
+        .execute(
+            """SELECT id, payload FROM autopsy_records WHERE case_id = ? AND kind IN ('asset', 'indicator')
+        AND (lower(json_extract(payload, '$.name')) = lower(?) OR lower(json_extract(payload, '$.value')) = lower(?))""",
+            (case_id, value, value),
+        )
+        .fetchall()
+    )
+    return max(rows, key=lambda row: IMPORTANCE_RANK.get(str(json.loads(row["payload"]).get("importance")), 0), default=None)
+
+
+def _blast_radius(case_id: int, workspace: int, target_type: str, value: str, record: sqlite3.Row | None) -> tuple[str, dict[str, Any]]:
+    """What the approver should weigh: the asset's recorded criticality and role, and other open cases that name the target."""
+    payload = json.loads(record["payload"]) if record else {}
+    # Assets record their importance (socify.autopsy_domain); indicators carry none, so their importance is unknown.
+    criticality = str(payload["importance"]) if payload.get("importance") in {"low", "medium", "high", "critical"} else "unknown"
+    others = (
+        get_db()
+        .execute(
+            """SELECT COUNT(DISTINCT r.case_id) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id
+        WHERE c.workspace_id = ? AND c.status NOT IN ('closed', 'cancelled') AND r.case_id != ? AND r.kind IN ('asset', 'indicator')
+        AND (lower(json_extract(r.payload, '$.value')) = lower(?) OR lower(json_extract(r.payload, '$.name')) = lower(?))""",
+            (workspace, case_id, value, value),
+        )
+        .fetchone()[0]
+    )
+    radius = {
+        "target_type": target_type,
+        "target": value,
+        "asset_type": payload.get("type"),
+        "asset_role": payload.get("role"),
+        "assessment": payload.get("assessment"),
+        "owner": payload.get("owner"),
+        "criticality": criticality,
+        "other_open_cases": int(others),
+    }
+    return criticality, radius
+
+
+def _rollback_plan(action: str, connector_kind: str) -> str:
+    plans = {
+        "isolate_host": "Release the host from isolation (unisolate) once eradication is verified.",
+        "disable_user_and_revoke_sessions": "Re-enable the account after a password reset and MFA re-registration; sessions stay revoked.",
+        "block_indicator": "Remove the block indicator once the threat is closed or if it causes false positives.",
+        "quarantine_artifact": "Restore the file from quarantine by hand on the endpoint console if it proves benign.",
+    }
+    manual = connector_kind == "microsoft" and action == "quarantine_artifact"
+    return plans[action] + (" Rollback is manual for this action." if manual else "")
+
+
+def _view(row: sqlite3.Row) -> dict[str, Any]:
+    names = {
+        key: get_db().execute("SELECT socify_user_name(name, name_ar, name_en) FROM users WHERE id = ?", (row[key],)).fetchone()[0] if row[key] else None
+        for key in ("requested_by", "decided_by", "rollback_by")
+    }
+    spec = connectors.ACTIONS[row["action"]]
+    return {
+        **{key: value for key, value in dict(row).items() if key not in {"blast_radius", "reference"}},
+        "dry_run": bool(row["dry_run"]),
+        "blast_radius": json.loads(row["blast_radius"]),
+        "reference": json.loads(row["reference"]) if row["reference"] else None,
+        "d3fend": {"id": spec["d3fend"][0], "name": spec["d3fend"][1]},
+        "requested_by_name": names["requested_by"],
+        "decided_by_name": names["decided_by"],
+        "rollback_by_name": names["rollback_by"],
+    }
+
+
+def _case(case_id: int):
+    from ..cases import _case_row
+    from ..notifications import _sees_case
+
+    case = _case_row(case_id)
+    return case if case is not None and _sees_case(current_user() or {}, case_id) else None
+
+
+@containment_api.get("/api/cases/<int:case_id>/containment")
+@require_permission("cases.read")
+def case_actions(case_id: int):
+    if _case(case_id) is None:
+        return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+    sync_results()
+    rows = get_db().execute("SELECT * FROM containment_actions WHERE case_id = ? ORDER BY id DESC", (case_id,)).fetchall()
+    user = current_user() or {}
+    return jsonify(
+        {
+            "items": [_view(row) for row in rows],
+            **_catalog_view(workspace_id()),
+            "can_request": has_permission(user, "cases.update"),
+            "can_approve": _manager(user),
+        }
+    )
+
+
+@containment_api.post("/api/cases/<int:case_id>/containment")
+@require_permission("cases.update")
+def request_action(case_id: int):
+    case = _case(case_id)
+    if case is None:
+        return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+    if case["status"] in {"closed", "cancelled"}:
+        return error_response("CASE_CLOSED", "القضية مغلقة", 409)
+    data = request.get_json(silent=True)
+    allowed = {"action", "connector", "target_type", "target_value", "host", "record_id", "reason"}
+    try:
+        if not isinstance(data, dict) or set(data) - allowed:
+            raise ValidationError("حقول غير معروفة في طلب الاحتواء")
+        action, connector_name, target_type = data.get("action"), data.get("connector"), data.get("target_type")
+        if action not in connectors.ACTIONS or target_type not in connectors.ACTIONS[action]["targets"]:
+            raise ValidationError("الإجراء أو نوع الهدف غير مدعوم")
+        target_value = _text(data.get("target_value"), 2000, 1, "اكتب قيمة الهدف (حتى 2000 محرف)")
+        if not connectors.valid_target(target_type, target_value):
+            raise ValidationError("قيمة الهدف لا تطابق نوعه")
+        host = data.get("host")
+        if action == "quarantine_artifact":
+            host = _text(host, 253, 1, "اسم الجهاز غير صالح")
+            if not connectors.valid_target("host", host):
+                raise ValidationError("اسم الجهاز غير صالح")
+        elif host is not None:
+            raise ValidationError("اسم الجهاز لا يُطلب إلا للحجر")
+        reason = _text(data.get("reason"), 1000, 10, "اكتب سبب الطلب (10 محارف على الأقل)")
+    except ValidationError as exc:
+        return error_response("INVALID_CONTAINMENT_REQUEST", exc.public_message, 422)
+    connector = next((entry for entry in team_connectors(workspace_id()) if entry["name"] == connector_name), None)
+    if connector is None or not connector["enabled"] or action not in connector["actions"]:
+        return error_response("CONNECTOR_UNAVAILABLE", "الموصل غير مفعّل للفريق أو لا يدعم هذا الإجراء", 409)
+    record = _matching_record(case_id, target_value)
+    if data.get("record_id") is not None:
+        # A chosen record must be the target itself, so a low-importance record cannot stand in for a critical asset.
+        chosen = (
+            get_db()
+            .execute("SELECT id, payload FROM autopsy_records WHERE id = ? AND case_id = ? AND kind IN ('asset', 'indicator')", (data["record_id"], case_id))
+            .fetchone()
+        )
+        if chosen is None or type(data["record_id"]) is not int:
+            return error_response("RECORD_NOT_FOUND", "الأصل أو المؤشر غير موجود في القضية", 404)
+        payload = json.loads(chosen["payload"])
+        if str(payload.get("name") or payload.get("value") or "").lower() != target_value.lower():
+            return error_response("INVALID_CONTAINMENT_REQUEST", "السجل المختار لا يطابق الهدف", 422)
+    duplicate = (
+        get_db()
+        .execute(
+            "SELECT id FROM containment_actions WHERE case_id = ? AND action = ? AND lower(target_value) = lower(?) AND state IN ('pending_approval', 'approved', 'executing')",
+            (case_id, action, target_value),
+        )
+        .fetchone()
+    )
+    if duplicate:
+        return error_response("CONTAINMENT_DUPLICATE", "يوجد طلب مفتوح للإجراء نفسه على الهدف نفسه", 409, {"action_id": duplicate["id"]})
+    criticality, radius = _blast_radius(case_id, workspace_id(), str(target_type), target_value, record)
+    now = iso_now()
+    with transaction():
+        action_id = inserted_id(
+            get_db().execute(
+                """INSERT INTO containment_actions(workspace_id, case_id, connector, action, target_type, target_value, host, record_id, criticality,
+                blast_radius, reason, rollback_plan, dry_run, state, requested_by, requested_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_approval', ?, ?, ?)""",
+                (
+                    workspace_id(),
+                    case_id,
+                    connector_name,
+                    action,
+                    target_type,
+                    target_value,
+                    host,
+                    record["id"] if record else None,
+                    criticality,
+                    json.dumps(radius, ensure_ascii=False),
+                    reason,
+                    _rollback_plan(action, connector["kind"]),
+                    int(connector["dry_run"]),
+                    actor_id(),
+                    now,
+                    now,
+                ),
+            )
+        )
+        _trail(
+            case_id,
+            action_id,
+            "containment_requested",
+            {"action": action, "target": target_value, "connector": connector_name, "dry_run": connector["dry_run"]},
+        )
+        from ..notifications import managers, notify
+
+        notify(managers(workspace_id()), "containment_requested", workspace=workspace_id(), case_id=case_id, actor=actor_id())
+    return jsonify({"action": _view(_row(action_id))}), 201
+
+
+def _row(action_id: int) -> sqlite3.Row:
+    row = get_db().execute("SELECT * FROM containment_actions WHERE id = ?", (action_id,)).fetchone()
+    if row is None:
+        raise LookupError(action_id)
+    return row
+
+
+def _trail(case_id: int, action_id: int, event: str, details: dict[str, Any], result: str = "success") -> None:
+    from ..autopsy_domain import custody
+
+    custody(case_id, event, {"containment_action_id": action_id, **details})
+    record_audit(get_db(), event, "containment_action", action_id, result, {"case_id": case_id, **details})
+
+
+def _owned(action_id: int):
+    row = get_db().execute("SELECT * FROM containment_actions WHERE id = ? AND workspace_id = ?", (action_id, workspace_id())).fetchone()
+    if row is None or _case(int(row["case_id"])) is None:
+        return None
+    return row
+
+
+@containment_api.post("/api/containment/<int:action_id>/cancel")
+@require_permission("cases.update")
+def cancel_action(action_id: int):
+    row = _owned(action_id)
+    if row is None:
+        return error_response("CONTAINMENT_NOT_FOUND", "طلب الاحتواء غير موجود", 404)
+    if row["requested_by"] != actor_id() and not _manager(current_user() or {}):
+        return error_response("PERMISSION_DENIED", "يلغي الطلب صاحبه أو المدير", 403)
+    with transaction():
+        changed = (
+            get_db()
+            .execute("UPDATE containment_actions SET state = 'cancelled', updated_at = ? WHERE id = ? AND state = 'pending_approval'", (iso_now(), action_id))
+            .rowcount
+        )
+        if changed != 1:
+            return error_response("CONTAINMENT_STATE_CONFLICT", "تغيرت حالة الطلب", 409)
+        _trail(int(row["case_id"]), action_id, "containment_cancelled", {})
+    return jsonify({"action": _view(_row(action_id))})
+
+
+@containment_api.post("/api/containment/<int:action_id>/decision")
+@login_required
+def decide(action_id: int):
+    """Approve (and start) or reject a request. Never by its requester; a password re-check for high or critical assets."""
+    from ..auth import _password_matches, _reauthentication_blocked, _reauthentication_failed, _reauthentication_limited, _record_reauthentication
+
+    user = current_user() or {}
+    row = _owned(action_id)
+    if row is None:
+        return error_response("CONTAINMENT_NOT_FOUND", "طلب الاحتواء غير موجود", 404)
+    if not _manager(user):
+        return error_response("PERMISSION_DENIED", "اعتماد الاحتواء لمدير الفريق", 403)
+    if row["requested_by"] == user["id"]:
+        return error_response("CONTAINMENT_SELF_APPROVAL", "لا يعتمد صاحب الطلب طلبه؛ يلزم مدير آخر", 403)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) - {"decision", "reason", "current_password"} or data.get("decision") not in {"approve", "reject"}:
+        return error_response("INVALID_CONTAINMENT_DECISION", "اختر الاعتماد أو الرفض", 422)
+    try:
+        reason = _text(data.get("reason"), 1000, 3 if data["decision"] == "reject" else 0)
+    except ValidationError:
+        return error_response("INVALID_CONTAINMENT_DECISION", "اكتب سبب الرفض", 422)
+    # Importance as recorded now: an asset raised to critical after the request still needs the password.
+    current_record = _matching_record(int(row["case_id"]), row["target_value"])
+    current = _blast_radius(int(row["case_id"]), int(row["workspace_id"]), row["target_type"], row["target_value"], current_record)[0]
+    importance = max(row["criticality"], current, key=lambda value: IMPORTANCE_RANK.get(value, 0))
+    if data["decision"] == "approve" and importance in CRITICAL:
+        if _reauthentication_blocked(user["id"]):
+            return _reauthentication_limited(user["id"])
+        stored = get_db().execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not _password_matches(data.get("current_password"), stored["password_hash"] if stored else None):
+            return _reauthentication_failed(user["id"], "REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
+        _record_reauthentication(user["id"], True)
+    # The connector as the team has it now: a connector switched off or back to simulation after the request was
+    # filed must not run live on an old approval.
+    connector = next((item for item in team_connectors(int(row["workspace_id"])) if item["name"] == row["connector"]), None)
+    if data["decision"] == "approve" and (connector is None or not connector["enabled"] or row["action"] not in connector["actions"]):
+        return error_response("CONTAINMENT_CONNECTOR_DISABLED", "الموصل غير مفعّل للفريق الآن؛ لا يمكن اعتماد الطلب", 409)
+    dry_run = int(bool(row["dry_run"]) or bool(connector and connector["dry_run"]))
+    if data["decision"] == "approve" and not dry_run and not current_app.config.get("EGRESS_ENABLED"):
+        return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ لا يمكن تنفيذ إجراء حقيقي. فعّل المحاكاة أو اطلب من مسؤول الخادم تفعيل الإرسال", 409)
+    now = iso_now()
+    with transaction():
+        target = "approved" if data["decision"] == "approve" else "rejected"
+        changed = (
+            get_db()
+            .execute(
+                "UPDATE containment_actions SET state = ?, decided_by = ?, decided_at = ?, decision_reason = ?, dry_run = ?, updated_at = ? WHERE id = ? AND state = 'pending_approval'",
+                (target, user["id"], now, reason or None, dry_run, now, action_id),
+            )
+            .rowcount
+        )
+        if changed != 1:
+            return error_response("CONTAINMENT_STATE_CONFLICT", "تغيرت حالة الطلب", 409)
+        _trail(int(row["case_id"]), action_id, f"containment_{target}", {"reason": reason, "criticality": row["criticality"]})
+        from ..notifications import notify
+
+        notify([row["requested_by"]], "containment_decided", workspace=workspace_id(), case_id=int(row["case_id"]), actor=user["id"])
+        if target == "approved":
+            _start(_row(action_id), "execute")
+    return jsonify({"action": _view(_row(action_id))})
+
+
+@containment_api.post("/api/containment/<int:action_id>/rollback")
+@require_permission("cases.update")
+def rollback(action_id: int):
+    user = current_user() or {}
+    row = _owned(action_id)
+    if row is None:
+        return error_response("CONTAINMENT_NOT_FOUND", "طلب الاحتواء غير موجود", 404)
+    if not _manager(user):
+        return error_response("PERMISSION_DENIED", "التراجع عن الاحتواء لمدير الفريق", 403)
+    data = request.get_json(silent=True)
+    try:
+        if not isinstance(data, dict) or set(data) != {"reason"}:
+            raise ValidationError("اكتب سبب التراجع")
+        reason = _text(data["reason"], 1000, 5)
+    except ValidationError:
+        return error_response("INVALID_CONTAINMENT_ROLLBACK", "اكتب سبب التراجع (5 محارف على الأقل)", 422)
+    if row["connector"] not in (current_app.config.get("CONTAINMENT_CONNECTORS") or {}):
+        return error_response("CONTAINMENT_CONNECTOR_DISABLED", "الموصل لم يعد معرّفًا في الخادم؛ نفّذ التراجع يدويًا", 409)
+    if not row["dry_run"] and not current_app.config.get("EGRESS_ENABLED"):
+        return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ لا يمكن تنفيذ التراجع", 409)
+    with transaction():
+        changed = (
+            get_db()
+            .execute(
+                "UPDATE containment_actions SET state = 'rolling_back', rollback_by = ?, rollback_reason = ?, updated_at = ? WHERE id = ? AND state = 'succeeded'",
+                (user["id"], reason, iso_now(), action_id),
+            )
+            .rowcount
+        )
+        if changed != 1:
+            return error_response("CONTAINMENT_STATE_CONFLICT", "التراجع متاح لإجراء نُفذ بنجاح فقط", 409)
+        _trail(int(row["case_id"]), action_id, "containment_rollback_requested", {"reason": reason})
+        _start(_row(action_id), "rollback")
+    return jsonify({"action": _view(_row(action_id))})
+
+
+# Execution ------------------------------------------------------------------------------------------------------
+
+
+def _request_body(row: sqlite3.Row, operation: str) -> dict[str, Any]:
+    case = get_db().execute("SELECT reference FROM incident_cases WHERE id = ?", (row["case_id"],)).fetchone()
+    return {
+        "action_id": row["id"],
+        "operation": operation,
+        "action": row["action"],
+        "target_type": row["target_type"],
+        "target_value": row["target_value"],
+        "host": row["host"],
+        "comment": f"SOCify {case['reference']}: {row['reason']}"[:1000],
+        "case_reference": case["reference"],
+        "reference": json.loads(row["reference"]) if row["reference"] else None,
+    }
+
+
+def _start(row: sqlite3.Row, operation: str) -> None:
+    """Inside the decision's transaction: simulate a dry run at once, or hand a real one to the egress service."""
+    body = _request_body(row, operation)
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    now = iso_now()
+    if row["dry_run"]:
+        done = "rolled_back" if operation == "rollback" else "succeeded"
+        reference = json.dumps({"simulated": True, "would_send": {key: body[key] for key in ("operation", "action", "target_type", "target_value", "host")}})
+        if operation == "rollback":
+            get_db().execute("UPDATE containment_actions SET state = ?, rolled_back_at = ?, updated_at = ? WHERE id = ?", (done, now, now, row["id"]))
+        else:
+            get_db().execute(
+                "UPDATE containment_actions SET state = ?, request_sha256 = ?, reference = ?, executed_at = ?, updated_at = ? WHERE id = ?",
+                (done, digest, reference, now, now, row["id"]),
+            )
+        _trail(int(row["case_id"]), int(row["id"]), f"containment_{done}", {"dry_run": True, "request_sha256": digest})
+        return
+    from ..outbox import enqueue
+
+    message = enqueue(int(row["workspace_id"]), "containment", row["connector"], body)
+    if message is None:
+        raise ValidationError("الإرسال الخارجي معطّل")
+    column, state = ("rollback_outbox_id", "rolling_back") if operation == "rollback" else ("outbox_id", "executing")
+    get_db().execute(
+        f"UPDATE containment_actions SET state = ?, {column} = ?, request_sha256 = COALESCE(?, request_sha256), updated_at = ? WHERE id = ?",  # nosec B608 - fixed column names
+        (state, message, digest if operation == "execute" else None, now, row["id"]),
+    )
+    _trail(int(row["case_id"]), int(row["id"]), f"containment_{operation}_queued", {"outbox_id": message, "request_sha256": digest})
+
+
+def sync_results() -> int:
+    """Read finished containment messages back from the outbox; returns how many actions changed."""
+    if not current_app.config.get("EGRESS_ENABLED"):
+        return 0
+    from ..outbox import connect_outbox
+
+    pending = (
+        get_db().execute("SELECT * FROM containment_actions WHERE workspace_id = ? AND state IN ('executing', 'rolling_back')", (workspace_id(),)).fetchall()
+    )
+    if not pending:
+        return 0
+    connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))
+    changed = 0
+    try:
+        for row in pending:
+            message_id = row["rollback_outbox_id"] if row["state"] == "rolling_back" else row["outbox_id"]
+            message = connection.execute("SELECT status, last_error FROM outbox_messages WHERE id = ?", (message_id,)).fetchone()
+            if message is None or message["status"] not in {"sent", "failed"}:
+                continue
+            result = connection.execute("SELECT detail FROM outbox_results WHERE message_id = ? ORDER BY id DESC LIMIT 1", (message_id,)).fetchone()
+            detail = json.loads(result["detail"]) if result and result["detail"] else {}
+            ok = message["status"] == "sent"
+            now = iso_now()
+            with transaction():
+                if row["state"] == "executing":
+                    state = "succeeded" if ok else "failed"
+                    get_db().execute(
+                        """UPDATE containment_actions SET state = ?, response_sha256 = ?, reference = ?, error_code = ?, executed_at = ?, updated_at = ?
+                        WHERE id = ? AND state = 'executing'""",
+                        (
+                            state,
+                            detail.get("response_sha256"),
+                            json.dumps(detail.get("reference") or {}),
+                            None if ok else (message["last_error"] or "CONTAINMENT_FAILED")[:80],
+                            now,
+                            now,
+                            row["id"],
+                        ),
+                    )
+                else:
+                    state = "rolled_back" if ok else "rollback_failed"
+                    get_db().execute(
+                        "UPDATE containment_actions SET state = ?, error_code = ?, rolled_back_at = ?, updated_at = ? WHERE id = ? AND state = 'rolling_back'",
+                        (state, None if ok else (message["last_error"] or "CONTAINMENT_FAILED")[:80], now if ok else None, now, row["id"]),
+                    )
+                _trail(
+                    int(row["case_id"]),
+                    int(row["id"]),
+                    f"containment_{state}",
+                    {"response_sha256": detail.get("response_sha256")},
+                    "success" if ok else "failure",
+                )
+                from ..notifications import notify
+
+                notify([row["requested_by"], row["decided_by"]], "containment_completed", workspace=int(row["workspace_id"]), case_id=int(row["case_id"]))
+            changed += 1
+    finally:
+        connection.close()
+    return changed
+
+
+@containment_api.get("/api/containment/pending")
+@require_permission("cases.assign")
+def pending_inbox():
+    """Requests waiting for this manager across the team's cases they can see, oldest first."""
+    from ..notifications import _sees_case
+
+    user = current_user() or {}
+    if not _manager(user):
+        return error_response("PERMISSION_DENIED", "قائمة الاعتماد لمدير الفريق", 403)
+    rows = (
+        get_db()
+        .execute(
+            """SELECT a.*, c.reference AS case_reference, socify_case_title(c.title, c.title_en) AS case_title FROM containment_actions a
+        JOIN incident_cases c ON c.id = a.case_id WHERE a.workspace_id = ? AND a.state = 'pending_approval' ORDER BY a.id LIMIT 100""",
+            (workspace_id(),),
+        )
+        .fetchall()
+    )
+    items = [{**_view(row), "case_reference": row["case_reference"], "case_title": row["case_title"]} for row in rows if _sees_case(user, int(row["case_id"]))]
+    return jsonify({"items": items})

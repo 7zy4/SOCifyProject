@@ -25,7 +25,7 @@ from .timeutils import iso_now, utc_now
 
 outbox_api = Blueprint("outbox", __name__)
 
-KINDS = ("webhook", "email")
+KINDS = ("webhook", "email", "containment")
 MANAGER_ROLES = {"soc_manager", "admin"}
 MAX_PAYLOAD_BYTES = 256 * 1024
 WEBHOOK_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
@@ -35,7 +35,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS outbox_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('webhook', 'email')),
+    kind TEXT NOT NULL CHECK (kind IN ('webhook', 'email', 'containment')),
     target TEXT NOT NULL,
     payload TEXT NOT NULL CHECK (json_valid(payload)),
     status TEXT NOT NULL CHECK (status IN ('pending', 'sending', 'sent', 'failed')),
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS outbox_results (
     attempted_at TEXT NOT NULL,
     outcome TEXT NOT NULL CHECK (outcome IN ('sent', 'retry', 'failed')),
     status_code INTEGER,
-    error TEXT
+    error TEXT,
+    detail TEXT CHECK (detail IS NULL OR json_valid(detail))
 );
 CREATE TABLE IF NOT EXISTS worker_heartbeats (
     name TEXT PRIMARY KEY,
@@ -84,7 +85,34 @@ def connect_outbox(path: str) -> sqlite3.Connection:
         if not database_is_busy(error):
             raise
     connection.executescript(SCHEMA)
+    _upgrade(connection)
     return connection
+
+
+def _upgrade(connection: sqlite3.Connection) -> None:
+    """Outbox databases from before containment: widen the kind check (a table rebuild in SQLite) and add result detail."""
+    table = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outbox_messages'").fetchone()[0]
+    if "'containment'" not in table:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute("ALTER TABLE outbox_messages RENAME TO outbox_messages_before_containment")
+            # The indexes moved with the renamed table; they are dropped with it and created again on the new one.
+            for statement in SCHEMA.split(";"):
+                if "CREATE TABLE IF NOT EXISTS outbox_messages" in statement:
+                    connection.execute(statement)
+            connection.execute(
+                "INSERT INTO outbox_messages (id, workspace_id, kind, target, payload, status, attempts, next_attempt_at, lease_expires_at, last_error, created_at, updated_at) "
+                "SELECT id, workspace_id, kind, target, payload, status, attempts, next_attempt_at, lease_expires_at, last_error, created_at, updated_at "
+                "FROM outbox_messages_before_containment"
+            )
+            connection.execute("DROP TABLE outbox_messages_before_containment")
+            connection.execute("COMMIT")
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+        connection.executescript(SCHEMA)
+    if "detail" not in {row[1] for row in connection.execute("PRAGMA table_info(outbox_results)")}:
+        connection.execute("ALTER TABLE outbox_results ADD COLUMN detail TEXT CHECK (detail IS NULL OR json_valid(detail))")
 
 
 def validate_message(kind: str, target: str, payload: dict[str, Any]) -> str:
@@ -99,6 +127,20 @@ def validate_message(kind: str, target: str, payload: dict[str, Any]) -> str:
         raise ValueError("an email message needs a subject and a text body")
     if kind == "email" and (any(char in payload["subject"] for char in "\r\n") or not 1 <= len(payload["subject"]) <= 200):
         raise ValueError("an email subject is one line of at most 200 characters")
+    if kind == "containment":
+        from .containment.connectors import ACTIONS, valid_target
+
+        if not (isinstance(target, str) and WEBHOOK_NAME.fullmatch(target)):
+            raise ValueError("a containment message names a configured connector")
+        if (
+            payload.get("operation") not in {"execute", "rollback"}
+            or payload.get("action") not in ACTIONS
+            or payload.get("target_type") not in ACTIONS[payload["action"]]["targets"]
+            or not valid_target(payload["target_type"], payload.get("target_value"))
+            or not isinstance(payload.get("comment"), str)
+            or type(payload.get("action_id")) is not int
+        ):
+            raise ValueError("a containment message needs a valid operation, action, target and comment")
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode()) > MAX_PAYLOAD_BYTES:
         raise ValueError("outbox message is too large")
@@ -150,7 +192,14 @@ def backoff_seconds(attempts: int) -> int:
 
 
 def finish(
-    connection: sqlite3.Connection, message: sqlite3.Row, *, sent: bool, max_attempts: int, status_code: int | None = None, error: str | None = None
+    connection: sqlite3.Connection,
+    message: sqlite3.Row,
+    *,
+    sent: bool,
+    max_attempts: int,
+    status_code: int | None = None,
+    error: str | None = None,
+    detail: dict[str, Any] | None = None,
 ) -> str:
     """Record one delivery attempt and decide what happens next; returns the outcome."""
     now = utc_now()
@@ -167,8 +216,15 @@ def finish(
             (status, next_at, None if sent else (error or "delivery failed")[:300], _stamp(now), message["id"]),
         )
         connection.execute(
-            "INSERT INTO outbox_results (message_id, attempted_at, outcome, status_code, error) VALUES (?, ?, ?, ?, ?)",
-            (message["id"], _stamp(now), outcome, status_code, None if sent else (error or "delivery failed")[:300]),
+            "INSERT INTO outbox_results (message_id, attempted_at, outcome, status_code, error, detail) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                message["id"],
+                _stamp(now),
+                outcome,
+                status_code,
+                None if sent else (error or "delivery failed")[:300],
+                json.dumps(detail) if detail is not None else None,
+            ),
         )
         connection.execute("COMMIT")
     except BaseException:

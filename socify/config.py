@@ -1,7 +1,8 @@
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 def _boolean(name: str, default: bool = False) -> bool:
@@ -83,7 +84,21 @@ def build_config() -> dict[str, object]:
         "OUTBOX_DATABASE": os.environ.get("SOCIFY_OUTBOX_DATABASE", str(Path(database).with_name("outbox.db"))),
         "REAUTH_REVOKE_SESSION": _boolean("SOCIFY_REAUTH_REVOKE_SESSION", True),
         **ai_settings(),
+        "CONTAINMENT_CONNECTORS": containment_catalog(),
     }
+
+
+def containment_catalog() -> dict[str, dict[str, Any]]:
+    """Connectors the operator declared (names, kinds and the actions each can run); never their credentials."""
+    from .containment.connectors import catalog, supported
+
+    return {name: {"kind": kind, "actions": supported(kind, name=name)} for name, kind in catalog().items()}
+
+
+def connector_configs() -> dict[str, Any]:
+    from .containment.connectors import configs
+
+    return dict(configs())
 
 
 def ai_settings() -> dict[str, object]:
@@ -157,6 +172,7 @@ class EgressSettings:
     smtp: dict[str, object]
     relay_token: str | None
     relay_port: int
+    connectors: dict[str, Any] = field(default_factory=dict)
 
 
 def egress_settings() -> EgressSettings:
@@ -199,4 +215,5 @@ def egress_settings() -> EgressSettings:
         smtp=smtp,
         relay_token=relay_token,
         relay_port=_integer("SOCIFY_EGRESS_RELAY_PORT", 8081),
+        connectors=connector_configs(),
     )
