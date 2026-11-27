@@ -28,6 +28,9 @@
   <script src="{{ url_for('static', filename='ai-triage.js') }}" defer></script>
   <script src="{{ url_for('static', filename='containment.js') }}" defer></script>
   <script src="{{ url_for('static', filename='enrichment.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='compliance.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='mssp.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='branding.js') }}" defer></script>
   <script src="{{ url_for('static', filename='soc-workbench.js') }}" defer></script>
   <script src="{{ url_for('static', filename='soc-insights.js') }}" defer></script>
   <script src="{{ url_for('static', filename='autopsy.js') }}" defer></script><script src="{{ url_for('static', filename='autopsy_data.js') }}" defer></script><script src="{{ url_for('static', filename='autopsy_procedures.js') }}" defer></script><script src="{{ url_for('static', filename='autopsy_reports.js') }}" defer></script><script src="{{ url_for('static', filename='autopsy_analysis.js') }}" defer></script>
@@ -61,6 +64,7 @@
       <a data-section="team" data-nav-permission="cases.read" href="/team" data-ui-copy>{{ nav_icon("team") }}الفريق</a>
       <span class="nav-group-label" data-nav-group="admin" data-ui-copy>الإدارة</span>
       <a data-section="integrations" data-nav-permission="integrations.manage" href="/integrations" data-ui-copy>{{ nav_icon("integrations") }}التكاملات</a>
+      <a data-section="mssp" href="/mssp" hidden data-ui-copy>{{ nav_icon("team") }}العملاء</a>
       <a data-section="audit" data-nav-permission="audit.read" href="/audit" data-ui-copy>{{ nav_icon("audit") }}التدقيق</a>
       <a data-section="admin" data-nav-permission="users.read" href="/admin" data-ui-copy>{{ nav_icon("admin") }}الصلاحيات</a>
     </nav>

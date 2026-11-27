@@ -16,6 +16,10 @@ Containment actions are labelled with MITRE D3FEND technique identifiers and nam
 
 The eight playbooks in `socify/playbook_pack.py` are SOCify's own text. Their phases follow the incident response life cycle described in NIST SP 800-61 Rev. 3 (a work of the United States government), and they reference MITRE ATT&CK technique identifiers. No text from other playbook collections is included.
 
+## NCA and SAMA control references
+
+`socify/compliance_data/` holds the domain and subdomain names and the text of selected controls of the NCA Essential Cybersecurity Controls (ECC-2:2024) and Cloud Cybersecurity Controls (CCC-2:2024), public documents (TLP: White) of the National Cybersecurity Authority (`https://nca.gov.sa/`); NCA states that the Arabic text is binding. The SAMA Cyber Security Framework entries are SOCify's summaries of control 3.3.15 with a link to the SAMA Rulebook (`https://rulebook.sama.gov.sa/`), which holds the binding text. Arabic text marked as translated is SOCify's.
+
 ## CISA Known Exploited Vulnerabilities catalog
 
 SOCify reads the catalog that a team syncs or uploads; it does not ship a copy. CISA publishes the catalog at `https://www.cisa.gov/known-exploited-vulnerabilities-catalog` and states that the data is licensed under CC0 (`https://github.com/cisagov/kev-data`).

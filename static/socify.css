@@ -817,3 +817,45 @@ html[data-theme-switching] *:not(.theme-switch, .theme-switch *)::after { transi
 /* Step buttons carry long action names; they wrap inside the card instead of running past it on a phone. */
 .procedure-step .action-row .button { max-inline-size: 100%; height: auto; min-height: var(--control-height, 36px); padding-block: 6px; white-space: normal; text-align: start; }
 .enrichment-time { display: block; font-size: 12px; }
+/* Regulatory compliance: countdown badges, deadlines, recorded steps and impacted controls. */
+.compliance-badges { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.compliance-badge { inline-size: auto; padding-inline: 8px; white-space: nowrap; }
+.compliance-badge time { font-variant-numeric: tabular-nums; }
+.compliance { display: grid; gap: 12px; }
+.compliance h3 { margin: 8px 0 0; font-size: 14px; }
+.compliance-clock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.compliance-clock > span { color: var(--muted); font-size: 13px; }
+.compliance-deadlines, .compliance-gates, .compliance-list, .compliance-controls ul, .compliance-suggested ul, .compliance-history { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.compliance-deadlines li, .compliance-gate { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.compliance-deadline-head, .compliance-gate-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.compliance-gate-form { margin-block-start: 8px; }
+.compliance-controls { display: grid; gap: 12px; }
+.compliance-controls h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.compliance-controls li { display: grid; gap: 4px; padding-block: 8px; border-block-end: 1px solid var(--line-soft); }
+.compliance-control-text { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.compliance-suggested li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.compliance-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.compliance-deadline-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 16px; }
+.case-context-bar .compliance-badges { margin-inline-start: auto; }
+.report-create-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 16px; }
+/* A badge holds a label and a live countdown: keep them on one line with a visible gap, and let it size to its text. */
+.compliance-badge { display: inline-flex; gap: 0.35em; inline-size: max-content; max-inline-size: 100%; height: auto; min-height: 22px; align-self: start; }
+.case-selection-grid .compliance-badge { margin-block-end: 6px; }
+/* MSSP: the acting banner, client cards with the counts that need attention. */
+.mssp-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-block-end: 16px; padding: 10px 16px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--panel); font-weight: 600; }
+.mssp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.mssp-tenant { display: grid; gap: 10px; }
+.mssp-tenant-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mssp-tenant-head h3 { margin: 0; }
+.mssp-tenant h4 { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.mssp-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mssp-metric { display: grid; gap: 2px; padding: 8px; border: 1px solid var(--line-soft); border-radius: var(--radius-control); }
+.mssp-metric strong { font-size: 20px; }
+.mssp-metric span { color: var(--muted); font-size: 12px; }
+.mssp-metric.critical strong { color: var(--critical, #c62828); }
+.mssp-cases { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+@media (max-width: 640px) { .mssp-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.branding-logo-row { display: flex; align-items: center; gap: 12px; }
+.branding-logo { max-inline-size: 240px; max-block-size: 80px; object-fit: contain; border: 1px solid var(--line-soft); border-radius: var(--radius-control); padding: 6px; background: #fff; }
+.case-selection-card > .compliance-badge { justify-self: start; }
+.mssp-banner > .button { margin: 0; align-self: center; }

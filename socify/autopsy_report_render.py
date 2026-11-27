@@ -6,7 +6,11 @@ import re
 from pathlib import Path
 
 from .autopsy_domain import canonical
-from .report_brand import design_tokens, report_fonts, report_style
+
+# Imported here, not on first use: the isolated renderer loads this module before it blocks file access.
+from .regulatory_reports import sections as regulatory_sections
+from .regulatory_reports import title as template_title
+from .report_brand import design_tokens, png_logo, report_fonts, report_style
 from .report_docx import add_report_run, configure_style, embed_report_fonts, set_direction
 from .task_titles import TITLES, task_title
 
@@ -208,6 +212,7 @@ LABELS = {
     "history": "تاريخ حالات القضية",
     "limitations": "حدود التقرير والتحليل",
     "title": "العنوان",
+    "title_en": "العنوان بالإنجليزية",
     "reason": "السبب",
     "objective": "الهدف",
     "status": "الحالة",
@@ -468,6 +473,22 @@ def section_content(section, value):
 
 
 def sections(payload):
+    if payload.get("template") not in (None, "investigation"):
+        yield from regulatory_sections(payload)
+        english = payload.get("language") == "en"
+        digest = hashlib.sha256(canonical(payload).encode()).hexdigest()
+        yield (
+            ("Verification" if english else "التحقق"),
+            {
+                ("SHA-256 of the canonical snapshot" if english else "بصمة SHA-256 للنسخة المعيارية"): digest,
+                ("How to verify" if english else "طريقة التحقق"): (
+                    "Compare this value with the report record in SOCify; it covers the canonical JSON snapshot, not the PDF bytes."
+                    if english
+                    else "طابق هذه القيمة مع سجل التقرير في SOCify؛ تغطي نسخة JSON المعيارية لا بايتات PDF."
+                ),
+            },
+        )
+        return
     assessment = payload.get("investigation_assessment")
     if assessment:
         yield "قرارات التحقيق", {"status": assessment["status"], "updated_at": assessment["updated_at"], "prepared_by": assessment["prepared_by"]}
@@ -580,6 +601,32 @@ def line_html(text):
     return f'<bdi dir="auto">{directional_html(text)}</bdi>'
 
 
+LOGO_URL = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")
+ACCENT = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def brand_cover(payload, cover):
+    """The team's name, logo, accent, header and footer on an HTML report; the cover unchanged when it set none."""
+    brand = payload.get("brand")
+    if not isinstance(brand, dict):
+        return cover, ""
+    name = html.escape(display(brand.get("display_name") or "SOCify"))
+    logo = brand.get("logo")
+    image = f'<img class="report-logo" src="{logo}" alt="{name}">' if isinstance(logo, str) and LOGO_URL.fullmatch(logo) else ""
+    cover = cover.replace(
+        '<p class="report-wordmark" lang="en" dir="ltr">SOCify</p>',
+        f'<div class="report-brand">{image}<p class="report-wordmark" dir="auto">{name}</p></div>',
+        1,
+    )
+    accent = brand.get("accent")
+    if isinstance(accent, str) and ACCENT.fullmatch(accent):
+        cover = cover.replace('<header class="report-cover"', f'<header class="report-cover" style="border-inline-start:6pt solid {accent}"', 1)
+    if brand.get("header"):
+        cover = cover.replace("</header>", f'<p class="report-brand-header" dir="auto">{html.escape(display(brand["header"]))}</p></header>', 1)
+    footer = f'<footer class="report-brand-footer" dir="auto">{html.escape(display(brand["footer"]))}</footer>' if brand.get("footer") else ""
+    return cover, footer
+
+
 def render_html(payload) -> str:
     case = payload["case"]
     content = []
@@ -601,16 +648,31 @@ def render_html(payload) -> str:
         content.append(f'<section id="report-section-{index}" class="report-section"><h2>{directional_html(title)}</h2>{"".join(rows)}</section>')
     digest = hashlib.sha256(canonical(payload).encode()).hexdigest()
     title_class = ' class="report-title-long"' if len(case["title"]) > 100 else ""
+    template, language = payload.get("template") or "investigation", payload.get("language") or "ar"
     # The case keeps the English name its creator gave, under the Arabic one.
     english_title = f'<p class="report-title-en" lang="en" dir="ltr">{html.escape(case["title_en"])}</p>' if case.get("title_en") else ""
-    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>تقرير فرز وتحقيق سريع في حادثة أمنية</p><h1{title_class}><bdi dir="auto">{directional_html(display(case["title"]))}</bdi></h1>{english_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | الإصدار {payload["revision"]}</p></header><p class="report-note">نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF.</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
-    navigation = '<nav class="report-outline" aria-label="أقسام التقرير"><h2>محتويات التقرير</h2><ul>' + "".join(outline) + "</ul></nav>"
+    if template == "investigation":
+        cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>تقرير فرز وتحقيق سريع في حادثة أمنية</p><h1{title_class}><bdi dir="auto">{directional_html(display(case["title"]))}</bdi></h1>{english_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | الإصدار {payload["revision"]}</p></header><p class="report-note">نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF.</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
+    else:
+        english = language == "en"
+        name = (case.get("title_en") or case["title"]) if english else case["title"]
+        note = (
+            "A fixed copy of the case at preparation time. Approval is recorded separately in SOCify. The hash covers the canonical JSON, not the PDF bytes."
+            if english
+            else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة تخص JSON المعياري، لا بايتات PDF."
+        )
+        revision = f"Revision {payload['revision']}" if english else f"الإصدار {payload['revision']}"
+        cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>{html.escape(template_title(template, language))}</p><h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1><p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | {revision}</p></header><p class="report-note">{html.escape(note)}</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
+    contents = ("Report sections", "Contents") if language == "en" else ("أقسام التقرير", "محتويات التقرير")
+    navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{contents[1]}</h2><ul>' + "".join(outline) + "</ul></nav>"
+    cover, footer = brand_cover(payload, cover)
     style = (
         report_style()
         + ".report-cover{break-inside:avoid}.report-cover h1.report-title-long{font-size:20pt;line-height:1.5}.report-section{break-before:auto}.report-section:first-of-type{break-before:page}.report-line{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10pt;font-size:14pt}.report-group-heading{break-after:avoid;font-weight:700}.depth-1{padding-inline-start:10pt}.depth-2,.depth-3{padding-inline-start:18pt}"
         + '.report-section + .report-section h2{margin-top:18pt}.report-entry-compact,.report-integrity{break-inside:avoid}.report-integrity-reference{font-size:12pt;font-weight:700;margin-bottom:4pt}.report-entry bdi[dir="ltr"],.report-section h2 bdi[dir="ltr"]{unicode-bidi:isolate;direction:ltr}'
     )
-    return f'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>{html.escape(case["reference"])}</title><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><style>{style}</style></head><body>{cover}{navigation}{"".join(content)}</body></html>'
+    direction = "ltr" if language == "en" else "rtl"
+    return f'<!doctype html><html lang="{language}" dir="{direction}"><head><meta charset="utf-8"><title>{html.escape(case["reference"])}</title><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><style>{style}</style></head><body>{cover}{navigation}{"".join(content)}{footer}</body></html>'
 
 
 def bundled_report_asset_fetcher(url, timeout=10, ssl_context=None):
@@ -621,7 +683,15 @@ def bundled_report_asset_fetcher(url, timeout=10, ssl_context=None):
         content = (root / filename).read_bytes()
         if url == "data:font/woff2;base64," + base64.b64encode(content).decode():
             return URLFetcherResponse(url, body=content, headers={"Content-Type": "font/woff2"})
-    raise URLFetchingError("Only bundled SOCify report fonts are permitted")
+    # The team logo travels in the snapshot as a data URL; it is checked again here before WeasyPrint reads it.
+    if url.startswith("data:image/png;base64,") and len(url) <= 300 * 1024:
+        try:
+            content = png_logo(base64.b64decode(url.split(",", 1)[1], validate=True))
+        except ValueError:
+            content = b""
+        if content:
+            return URLFetcherResponse(url, body=content, headers={"Content-Type": "image/png"})
+    raise URLFetchingError("Only bundled SOCify report fonts and the team logo are permitted")
 
 
 def render_docx(payload) -> bytes:
@@ -646,27 +716,47 @@ def render_docx(payload) -> bytes:
         family = body if name == "Normal" else heading
         configure_style(document.styles[name], family, family, size, ink, name != "Normal")
     embed_report_fonts(document)
-    wordmark = document.add_paragraph().add_run("SOCify")
+    brand = payload.get("brand") if isinstance(payload.get("brand"), dict) else {}
+    logo = brand.get("logo")
+    if isinstance(logo, str) and LOGO_URL.fullmatch(logo):
+        document.add_picture(io.BytesIO(png_logo(base64.b64decode(logo.split(",", 1)[1]))), width=Pt(120))
+    wordmark = document.add_paragraph().add_run(display(brand.get("display_name") or "SOCify"))
     wordmark.font.name = tokens["typography"]["heading"]["family"]
     wordmark.font.size = Pt(26)
-    document.add_heading("تقرير التحقيق | Investigation report", 0)
+    template, language = payload.get("template") or "investigation", payload.get("language") or "ar"
+    rtl = language != "en"
+    if template == "investigation":
+        document.add_heading("تقرير التحقيق | Investigation report", 0)
+    else:
+        heading_title = document.add_heading(template_title(template, language), 0)
+        set_direction(heading_title, rtl)
     title = document.add_paragraph(style="Heading 1")
-    set_direction(title)
-    add_text(title, display(payload["case"]["title"]), True)
-    if payload["case"].get("title_en"):
+    set_direction(title, rtl)
+    case_name = (payload["case"].get("title_en") or payload["case"]["title"]) if not rtl else payload["case"]["title"]
+    add_text(title, display(case_name), True)
+    if payload["case"].get("title_en") and template == "investigation":
         document.add_paragraph(display(payload["case"]["title_en"]))
     document.add_paragraph(display(payload["case"]["reference"]))
+    if brand.get("header"):
+        document.add_paragraph(display(brand["header"]))
+    if brand.get("footer"):
+        section.footer.paragraphs[0].text = display(brand["footer"])
     notice = document.add_paragraph()
-    set_direction(notice)
-    add_text(notice, "نسخة ثابتة؛ راجع سجل الاعتماد في المنصة. تعرض الأوقات كما سجلت، ولا يعني وقت إعداد التقرير وقت اكتشاف الحادث.")
+    set_direction(notice, rtl)
+    add_text(
+        notice,
+        "A fixed copy; see the approval record in SOCify. Times are shown as recorded; the preparation time is not the detection time."
+        if not rtl
+        else "نسخة ثابتة؛ راجع سجل الاعتماد في المنصة. تعرض الأوقات كما سجلت، ولا يعني وقت إعداد التقرير وقت اكتشاف الحادث.",
+    )
     for section_index, (title, value) in enumerate(sections(payload)):
         heading = document.add_paragraph(style="Heading 1")
-        set_direction(heading)
+        set_direction(heading, rtl)
         add_text(heading, title, True)
         if section_index == 0:
             heading.paragraph_format.page_break_before = True
         table = document.add_table(rows=0, cols=2)
-        table.table_direction = WD_TABLE_DIRECTION.RTL
+        table.table_direction = WD_TABLE_DIRECTION.RTL if rtl else WD_TABLE_DIRECTION.LTR
         table.autofit = False
         table.columns[0].width, table.columns[1].width = Pt(145), Pt(362)
         for record, content_lines, compact in report_blocks(value):
@@ -679,17 +769,17 @@ def render_docx(payload) -> bytes:
                 if integrity_reference(record, text):
                     row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
                 cells = row.cells
-                if is_heading or not separator or label not in LABELS.values():
+                if is_heading or not separator or (label not in LABELS.values() and template == "investigation"):
                     cell = cells[0].merge(cells[1])
                     paragraph = cell.paragraphs[0]
-                    set_direction(paragraph)
+                    set_direction(paragraph, rtl)
                     paragraph.paragraph_format.keep_with_next = keep_next
                     paragraph.paragraph_format.space_before = Pt(8)
                     add_text(paragraph, text, is_heading)
                 else:
                     for index, content in enumerate((label, value)):
                         paragraph = cells[index].paragraphs[0]
-                        set_direction(paragraph, any("\u0600" <= character <= "\u06ff" for character in content))
+                        set_direction(paragraph, any("\u0600" <= character <= "\u06ff" for character in content) if rtl else False)
                         paragraph.paragraph_format.keep_with_next = keep_next
                         paragraph.paragraph_format.space_after = Pt(6)
                         add_text(paragraph, content, index == 0)

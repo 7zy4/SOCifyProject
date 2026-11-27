@@ -106,9 +106,12 @@ def create_app(test_config: dict[str, Any] | None = None) -> "Flask":
     from .ai_triage import ai_triage_api
     from .api_tokens import api_tokens_api
     from .api_tokens import register as register_api_tokens
+    from .branding import branding_api
+    from .compliance import compliance_api
     from .containment import containment_api
     from .enrichment import enrichment_api
     from .intake import intake_api
+    from .mssp import mssp_api
     from .notifications import notifications_api
     from .onboarding import onboarding_api
     from .outbox import outbox_api
@@ -128,6 +131,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> "Flask":
     app.register_blueprint(ai_triage_api)
     app.register_blueprint(containment_api)
     app.register_blueprint(enrichment_api)
+    app.register_blueprint(compliance_api)
+    app.register_blueprint(mssp_api)
+    app.register_blueprint(branding_api)
     csrf.exempt(source_webhook_ingest)
     # Before prepare_request, so the workspace and batch guards see the token's account.
     register_api_tokens(app)

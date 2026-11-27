@@ -338,13 +338,14 @@ def _login_response(data: dict[str, Any]):
     user = (
         get_db()
         .execute(
-            "SELECT id, email, password_hash, name, role, workspace_id, is_active FROM users WHERE lower(email) = ?",
+            "SELECT id, email, password_hash, name, role, workspace_id, is_active, delegate_of FROM users WHERE lower(email) = ?",
             (normalized_email,),
         )
         .fetchone()
     )
     matched = _password_matches(password, user["password_hash"] if user else None)
-    valid_password = bool(user and user["is_active"] and matched)
+    # A linked MSSP account never signs in by password; its owner switches into it.
+    valid_password = bool(user and user["is_active"] and matched and user["delegate_of"] is None)
     if not valid_password:
         _record_attempt(normalized_email, ip_address, False)
         _note_account_failure(normalized_email, user)

@@ -112,7 +112,7 @@ def authenticate_bearer(view: Callable[..., Any] | None):
         get_db()
         .execute(
             "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, name AS account_name, name_ar, name_en, role, team, workspace_id, leaderboard_opt_in, is_active "
-            "FROM users WHERE id = ? AND is_active = 1 AND workspace_id = ?",
+            "FROM users WHERE id = ? AND is_active = 1 AND workspace_id = ? AND delegate_of IS NULL",
             (row["user_id"], row["workspace_id"]),
         )
         .fetchone()
@@ -198,6 +198,9 @@ def create_token():
     user = _manager()
     if user is None:
         return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الفريق", 403)
+    if user.get("delegate_of"):
+        # A token would outlive the MSSP grant that lets this linked account act; the client team issues its own.
+        return error_response("PERMISSION_DENIED", "لا تصدر الحسابات المرتبطة بمزود الخدمة رموز API", 403)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or set(data) - {"name", "scopes", "expires_in_days"}:
         return error_response("INVALID_TOKEN_REQUEST", "أرسل الاسم والنطاقات ومدة الصلاحية فقط", 422)

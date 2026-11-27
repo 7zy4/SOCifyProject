@@ -325,15 +325,19 @@ window.SOCifyAutopsy.reports = async (caseId) => {
     const selected = profiles.find(item => item.label === choice.input.value);
     if (selected) autopsyRememberReportProfile(profileKey, selected.value);
   });
+  // The investigation report, or a regulatory template in Arabic or English; templates need the full profile.
+  const templates = { investigation: SOCifyLocale.text("تقرير التحقيق"), executive_brief: SOCifyLocale.text("موجز تنفيذي"), nca_notification: SOCifyLocale.text("تقرير إبلاغ الهيئة وإغلاق الحادثة"), sama_formal: SOCifyLocale.text("التقرير الرسمي للبنك المركزي") };
+  const template = node("select", { name: "template" }, Object.entries(templates).map(([value, label]) => node("option", { value, text: label })));
+  const language = node("select", { name: "language" }, [node("option", { value: "ar", text: "العربية" }), node("option", { value: "en", text: "English" })]);
   const createError = node("div", { class: "report-create-error" });
   const create = button(SOCifyLocale.text("إعداد تقرير جديد"), async () => {
     if (!SOCifyDrafts.confirmDiscard(workspace)) return;
     create.disabled = true;
     createError.replaceChildren();
-    try { await api(`/api/cases/${caseId}/reports`, { method: "POST", body: { version: current.version, profile: choice.input.autopsyValue() } }); await autopsyCase(caseId); }
+    try { await api(`/api/cases/${caseId}/reports`, { method: "POST", body: { version: current.version, profile: choice.input.autopsyValue(), template: template.value, language: language.value } }); await autopsyCase(caseId); }
     catch (error) { createError.replaceChildren(node("p", { class: "notice", role: "alert", text: error.message })); create.disabled = false; }
   }, "primary");
-  body.append(field(SOCifyLocale.text("سياسة مشاركة التقرير"), choice.control), create, button(SOCifyLocale.text("تحديث حالة التقارير"), () => autopsyCase(caseId).catch(handleError)), createError);
+  body.append(node("div", { class: "report-create-options" }, [field(SOCifyLocale.text("سياسة مشاركة التقرير"), choice.control), field(SOCifyLocale.text("نوع التقرير"), template), field(SOCifyLocale.text("لغة التقرير"), language)]), node("p", { class: "field-hint", text: SOCifyLocale.text("التقارير التنظيمية تُعد من التقرير الكامل وتقرأ بيانات تبويب الامتثال.") }), create, button(SOCifyLocale.text("تحديث حالة التقارير"), () => autopsyCase(caseId).catch(handleError)), createError);
   let pending = false;
   const reportStates = new Map();
   if (current.archived_reports?.length) body.append(panel(SOCifyLocale.text("أرشيف التقارير"), table([{ label: SOCifyLocale.text("الإصدار"), value: "revision" }, { label: SOCifyLocale.text("الصيغة"), value: "format" }, { label: SOCifyLocale.text("البصمة"), value: "sha256" }, { label: SOCifyLocale.text("الملف"), value: (item) => permission("evidence.download") ? linkedButton(SOCifyLocale.text("تنزيل النسخة المؤرشفة"), `/api/incidents/${caseId}/report?format=${item.format}&revision=${item.revision}`) : SOCifyLocale.text("التنزيل يتطلب صلاحية مستقلة") }], current.archived_reports)));
@@ -345,7 +349,7 @@ window.SOCifyAutopsy.reports = async (caseId) => {
     if (!autopsyReportViews.has(viewKey)) autopsyReportViews.set(viewKey, new Set());
     const view = autopsyReportViews.get(viewKey);
     const card = node("article", { class: "card report-revision" }, [
-      node("h3", { text: SOCifyLocale.template`تقرير ${report.revision}` }),
+      node("h3", { text: report.payload?.template && report.payload.template !== "investigation" ? `${SOCifyLocale.template`تقرير ${report.revision}`} | ${templates[report.payload.template] || report.payload.template}${report.payload.language === "en" ? " | English" : ""}` : SOCifyLocale.template`تقرير ${report.revision}` }),
       node("p", { class: "report-sharing", text: autopsyReportSharingLabel(report.profile) }),
       node("p", { class: "report-status", text: `${autopsyQuickReportLabel(report.state)} | ${autopsyReportProcessingLabel(report.job.state)}` }),
       node("p", { text: SOCifyLocale.text(stale ? "تغيرت القضية بعد إعداد هذا التقرير" : "يتضمن أحدث بيانات القضية") }),

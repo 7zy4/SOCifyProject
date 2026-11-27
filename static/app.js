@@ -17,7 +17,8 @@ const titles = {
   profile: [SOCifyLocale.text("الملف الشخصي"), "PROFILE"],
   "analysis-library": [SOCifyLocale.text("مكتبة القواعد"), "RULE LIBRARY"],
   team: [SOCifyLocale.text("الفريق"), "TEAM"],
-  integrations: [SOCifyLocale.text("التكاملات"), "INTEGRATIONS"]
+  integrations: [SOCifyLocale.text("التكاملات"), "INTEGRATIONS"],
+  mssp: [SOCifyLocale.text("العملاء"), "CLIENTS"]
 };
 
 function displayText(value) {
@@ -334,6 +335,8 @@ async function initialize() {
   state.permissions = new Set(me.permissions);
   const missed = Number(me.security_notice?.failed_sign_ins);
   if (Number.isSafeInteger(missed) && missed > 0) showMessage(SOCifyLocale.template`سُجلت ${missed} محاولة دخول خاطئة لحسابك منذ آخر دخول. إن لم تكن أنت، غيّر كلمة المرور وفعّل المصادقة متعددة العوامل.`, "error", { persist: true });
+  // MSSP staff: the Clients link and, while acting in a client team, the banner with the way back.
+  window.SOCifyMssp?.decorateShell().catch(() => {});
   await window.SOCifyAutopsy.start();
 }
 
