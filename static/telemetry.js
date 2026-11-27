@@ -110,7 +110,7 @@ window.SOCifyAutopsy.analysisWorkspace = async caseId => {
   else if(selected==="endpoints")root.append(await SOCifyTelemetry.endpoints(caseId),await SOCifyInsights.hosts(caseId),await autopsyRecordPanel("asset"));
   else if(selected==="content")root.append(await SOCifyInsights.contentInspection(caseId));
   else if(selected==="files")root.append(await SOCifyAutopsy.analysis(caseId));
-  else if(selected==="observables")root.append(await autopsyRecordPanel("indicator"));
+  else if(selected==="observables"){if(window.SOCifyEnrichment)root.append(await SOCifyEnrichment.casePanel(caseId));root.append(await autopsyRecordPanel("indicator"));}
   else if(SOCifyAutopsy.localDetection)root.append(await SOCifyAutopsy.localDetection(caseId));
   return root;
 };

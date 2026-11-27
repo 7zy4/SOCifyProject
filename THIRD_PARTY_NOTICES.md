@@ -8,6 +8,26 @@ The container ingress, the entry point Docker Compose publishes on loopback, use
 
 The bundled ATT&CK reference records and optional STIX snapshot loader use material from MITRE ATT&CK. ATT&CK is a registered trademark of The MITRE Corporation. Source: `https://attack.mitre.org/` and `https://github.com/mitre-attack/attack-stix-data`. Use and redistribution remain subject to MITRE's Terms of Use.
 
+## MITRE D3FEND
+
+Containment actions are labelled with MITRE D3FEND technique identifiers and names (D3-NI, D3-AL, D3-ITF, D3-FR). D3FEND is a trademark of The MITRE Corporation. Source: `https://d3fend.mitre.org/`. Use remains subject to the D3FEND Terms of Use.
+
+## Response playbook pack
+
+The eight playbooks in `socify/playbook_pack.py` are SOCify's own text. Their phases follow the incident response life cycle described in NIST SP 800-61 Rev. 3 (a work of the United States government), and they reference MITRE ATT&CK technique identifiers. No text from other playbook collections is included.
+
+## CISA Known Exploited Vulnerabilities catalog
+
+SOCify reads the catalog that a team syncs or uploads; it does not ship a copy. CISA publishes the catalog at `https://www.cisa.gov/known-exploited-vulnerabilities-catalog` and states that the data is licensed under CC0 (`https://github.com/cisagov/kev-data`).
+
+## Enrichment providers
+
+SOCify ships no data from these services. When a team enables one, lookups use the operator's own key, and the provider's terms apply to that use:
+
+- VirusTotal (`https://www.virustotal.com/`): lookups only, never uploads. The public API is not for commercial products or services; use a licensed key where that applies.
+- AbuseIPDB (`https://www.abuseipdb.com/`): subject to the AbuseIPDB terms and the plan of the key used.
+- abuse.ch ThreatFox, URLhaus and MalwareBazaar (`https://abuse.ch/`): an Auth-Key is required. The abuse.ch terms of use say commercial use may need a subscription managed by Spamhaus, and they restrict using the data to train or improve AI products; SOCify does not pass enrichment results to its AI triage.
+
 ## python-evtx fixture
 
 `fixtures/windows/sysmon-sample.evtx.b64` is derived from `tests/data/issue_38.evtx` in `williballenthin/python-evtx`, distributed under the Apache License 2.0. The fixture is used solely to verify defensive parsing.

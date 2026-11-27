@@ -58,6 +58,19 @@ window.SOCifyIntake = (() => {
   }
 
   // Triage actions for an open alert. One short form shows at a time under the buttons; the list reloads after each action.
+  // Published playbooks whose match rules fit the alert; they are added from the case once it exists.
+  function playbooks(items) {
+    const name = (item) => (SOCifyLocale.language === "en" ? item.name_en || t(item.name) : item.name);
+    return node("section", { class: "intake-playbooks", "aria-label": t("كتيبات مقترحة") }, [
+      node("h3", { text: t("كتيبات مقترحة") }),
+      node("ul", {}, items.map((item) => node("li", {}, [
+        node("strong", { text: name(item) }),
+        node("div", { class: "tag-list" }, item.reasons.map((reason) => node("span", { class: "badge", dir: reason.kind === "technique" ? "ltr" : "auto", text: reason.value }))),
+      ]))),
+      node("p", { class: "field-hint", text: t("أضف الكتيب من تبويب الاستجابة بعد إنشاء القضية.") }),
+    ]);
+  }
+
   function triage(alert, done) {
     const holder = node("div", { class: "intake-triage" });
     const errors = node("p", { class: "notice", role: "alert", hidden: true });
@@ -176,6 +189,7 @@ window.SOCifyIntake = (() => {
             const full = await api(`/api/intake/alerts/${item.id}`);
             const open = ["new", "triaging"].includes(full.status);
             const side = node("div", { class: "intake-side" }, [open && data.can_triage ? triage(full, reload) : outcome(full)]);
+            if (full.playbooks?.length) side.append(playbooks(full.playbooks));
             content.replaceChildren(facts(full), side);
             const assistant = window.SOCifyAI ? await window.SOCifyAI.panel("intake_alert", full.id, { canRun: data.can_triage }) : null;
             if (assistant) side.append(assistant);
@@ -279,16 +293,18 @@ window.SOCifyIntake = (() => {
       return;
     }
     const root = node("div", { class: "integrations-view" }, pageHead(t("التكاملات"), null));
-    const [intake, tokens, assistant, containment] = await Promise.all([
+    const [intake, tokens, assistant, containment, enrichment] = await Promise.all([
       integrationsPanel(),
       window.SOCifyApiTokens ? window.SOCifyApiTokens.panel() : Promise.resolve(null),
       window.SOCifyAI ? window.SOCifyAI.settingsPanel() : Promise.resolve(null),
       window.SOCifyContainment ? window.SOCifyContainment.connectorsPanel() : Promise.resolve(null),
+      window.SOCifyEnrichment ? window.SOCifyEnrichment.settingsPanel() : Promise.resolve(null),
     ]);
     root.append(intake);
     if (tokens) root.append(tokens);
     if (assistant) root.append(assistant);
     if (containment) root.append(containment);
+    if (enrichment) root.append(enrichment);
     finish(root);
   }
 

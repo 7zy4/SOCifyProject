@@ -349,7 +349,7 @@
     const data=await api(`/api/cases/${caseId}/observables?page=${page}`);
     const root=node("div",{class:"panel-body"});
     if(data.items.length)root.append(table([
-      {label:t("القيمة"),value:"value"},{label:t("النوع"),value:"type"},{label:t("السجلات المرتبطة"),value:"occurrences"},
+      {label:t("القيمة"),value:"value"},{label:t("النوع"),value:item=>node("span",{class:"nowrap",dir:"ltr",text:item.type})},{label:t("السجلات المرتبطة"),value:"occurrences"},
       {label:t("نتيجة الإثراء"),value:item=>autopsyIntelligenceVerdict(item.enrichment.verdict)},
       {label:t("مراقبة"),value:item=>["ip","domain","url","email","sha256"].includes(item.type)?quickWatchlistBtn(item.type,item.value,caseId,"Case observable"):"—"},
       {label:t("التفاصيل"),value:item=>button(t("تفاصيل الإثراء"),()=>{
@@ -395,6 +395,7 @@
       root.querySelector(".workspace-head .action-row").append(linkedButton(t("توثيق إجراءات الاستجابة"),url(`/cases/${current.id}`,{tab:"response"})));
     }else if(section==="threat-intel") {
       content.append(await autopsyRecordPanel("indicator"));
+      if(window.SOCifyEnrichment)content.append(await SOCifyEnrichment.casePanel(current.id));
       content.append(await intelligence(current.id));
     }else if(section==="sandbox") {
       content.append(await window.SOCifyAutopsy.analysisWorkspace(current.id));

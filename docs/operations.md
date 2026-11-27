@@ -199,6 +199,26 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 - كل خطوة في سلسلة عهدة القضية وسجل التدقيق مع بصمة الطلب والرد والطالب والمعتمد والوقت، ويُشعر الطالب والمعتمد. الطلبات المنتظرة تظهر للمدير أعلى صفحة القضايا.
 - المسارات: `GET /api/containment/catalog`، و`PUT /api/containment/connectors/<name>`، و`GET|POST /api/cases/<id>/containment`، و`POST /api/containment/<id>/decision|cancel|rollback`، و`GET /api/containment/pending`.
 
+## إثراء المؤشرات
+
+الإثراء الخارجي اختياري ومعطّل حتى تجتمع ثلاثة شروط: `SOCIFY_EGRESS_ENABLED=1`، والمزود معرّف في `SOCIFY_ENRICHMENT_PROVIDERS`، ومدير الفريق فعّله من صفحة «التكاملات».
+
+| المزود | ما يُسأل عنه | المفتاح في `connectors.env` | المضيف في قائمة السماح |
+|---|---|---|---|
+| `virustotal` | IP، نطاق، SHA-256 (بحث فقط، لا رفع) | `SOCIFY_ENRICH_VIRUSTOTAL_KEY` | `www.virustotal.com` |
+| `abuseipdb` | IP | `SOCIFY_ENRICH_ABUSEIPDB_KEY` | `api.abuseipdb.com` |
+| `threatfox` | IP، نطاق، SHA-256 | `SOCIFY_ENRICH_ABUSECH_KEY` | `threatfox-api.abuse.ch` |
+| `urlhaus` | IP، نطاق (بحث المضيف) | `SOCIFY_ENRICH_ABUSECH_KEY` | `urlhaus-api.abuse.ch` |
+| `malwarebazaar` | SHA-256 | `SOCIFY_ENRICH_ABUSECH_KEY` | `mb-api.abuse.ch` |
+
+- `SOCIFY_ENRICHMENT_PROVIDERS` في `.env` قائمة أسماء بلا أسرار، يقرؤها التطبيق وخدمة `egress`. المفاتيح في `connectors.env` تقرؤه `egress` وحدها، والمزود المعرّف بلا مفتاح يوقف بدء الخدمة برسالة تسمي المتغير.
+- لا يُرسل إلا قيمة المؤشر: عنوان IP عام، أو نطاق، أو بصمة SHA-256. العناوين الخاصة والمحجوزة (RFC 1918 والحلقة المحلية وlink-local و100.64.0.0/10 والتوثيق والبث المتعدد) والنطاقات ذات اللواحق الداخلية (`.local` و`.lan` و`.internal` و`.corp` و`.home.arpa` و`.test` وما يشبهها) ونطاقات الفريق الداخلية التي يكتبها المدير لا تُرسل، ويظهر السبب بجانب المؤشر. ولا يُرسل اسم القضية ولا أي سجل.
+- يُعاد فحص كل قيمة في صندوق الإرسال وفي `egress` قبل الطلب. الرد يُختصر إلى أرقام ونصوص قصيرة منظفة، ويُحفظ ادعاءً من المزود بوقته، ولا يغيّر تقييم المؤشر.
+- النتائج محفوظة لكل فريق مدة `SOCIFY_ENRICHMENT_TTL_HOURS` (الافتراضي 24، من 1 إلى 720)؛ الطلب خلالها لا يُرسل من جديد. الطلب الواحد حتى 25 قيمة، والفشل المؤقت (429 أو 5xx) يُعاد كبقية رسائل الإرسال.
+- شروط المزودين: واجهة VirusTotal العامة لا تُستخدم في منتج أو خدمة تجارية، فاستخدم مفتاحًا مرخصًا حين ينطبق ذلك. مفتاح abuse.ch مجاني من `auth.abuse.ch`، وشروطه تذكر أن الاستخدام التجاري قد يحتاج اشتراكًا عبر Spamhaus. نتائج الإثراء لا تدخل حزم الفرز الذكي.
+- كتالوج الثغرات المستغلة (CISA KEV) نسخة لكل فريق: «مزامنة الآن» تجلبه عبر `egress` من `www.cisa.gov` (أضفه إلى قائمة السماح)، أو يرفع المدير ملف `known_exploited_vulnerabilities.json` كما تنشره CISA (حتى 16 MiB) في البيئات المعزولة. يُطابق رقم CVE في مؤشرات القضية محليًا ولا يُرسل.
+- المسارات: `GET|POST /api/cases/<id>/enrichment`، و`GET|PUT /api/enrichment/settings`، و`POST /api/enrichment/kev/sync`، و`POST /api/enrichment/kev`.
+
 ## العمال المستقلون
 
 - Compose يشغّل العمال؛ الأوامر التالية لمسؤول ينشر الخدمات منفردة.

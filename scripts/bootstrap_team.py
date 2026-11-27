@@ -50,6 +50,10 @@ def create_manager(app, email: str, name: str, team: str, password: str) -> int:
         )
         get_db().execute("INSERT INTO workspace_memberships(workspace_id, user_id, role, created_at) VALUES (?, ?, 'soc_manager', ?)", (workspace, user, now))
         record_audit(get_db(), "bootstrap", "organization", workspace, actor=user, workspace=workspace)
+        # A new team starts with the SOCify playbook pack published, so its first case has a playbook to follow.
+        from socify.playbook_pack import install
+
+        install(get_db(), workspace, user)
     return user
 
 

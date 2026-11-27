@@ -49,6 +49,9 @@ services:
       SOCIFY_AI_MODEL: ${SOCIFY_AI_MODEL:-}
       # Containment connectors offered to teams: name:kind[:action+action], no credentials (those reach egress only).
       SOCIFY_CONTAINMENT_CONNECTORS: ${SOCIFY_CONTAINMENT_CONNECTORS:-}
+      # Enrichment providers offered to teams (virustotal, abuseipdb, threatfox, urlhaus, malwarebazaar); keys reach egress only.
+      SOCIFY_ENRICHMENT_PROVIDERS: ${SOCIFY_ENRICHMENT_PROVIDERS:-}
+      SOCIFY_ENRICHMENT_TTL_HOURS: ${SOCIFY_ENRICHMENT_TTL_HOURS:-24}
     networks:
       - socify-internal
     mem_limit: 1g
@@ -285,7 +288,9 @@ services:
       SOCIFY_SMTP_PASSWORD: ${SOCIFY_SMTP_PASSWORD:-}
       SOCIFY_SMTP_FROM: ${SOCIFY_SMTP_FROM:-}
       SOCIFY_CONTAINMENT_CONNECTORS: ${SOCIFY_CONTAINMENT_CONNECTORS:-}
-    # Connector credentials (SOCIFY_CONNECTOR_<NAME>_*) live in connectors.env beside this file; only egress reads it.
+      SOCIFY_ENRICHMENT_PROVIDERS: ${SOCIFY_ENRICHMENT_PROVIDERS:-}
+    # Connector credentials (SOCIFY_CONNECTOR_<NAME>_*) and enrichment keys (SOCIFY_ENRICH_*_KEY) live in connectors.env
+    # beside this file; only egress reads it.
     env_file:
       - path: connectors.env
         required: false

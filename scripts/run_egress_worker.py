@@ -171,6 +171,51 @@ def send_containment(settings: EgressSettings, message, payload: dict) -> tuple[
     return 200, result
 
 
+def enrichment_transport(settings: EgressSettings, limit: int = 256 * 1024, timeout: float = 20.0):
+    """HTTPS for enrichment lookups: public, allowlisted hosts only, a JSON answer or None."""
+
+    def transport(method: str, url: str, headers: dict[str, str], body: bytes | None):
+        try:
+            response = send_https(
+                method,
+                url,
+                allowed_hosts=set(settings.allowlist),
+                headers={"User-Agent": "SOCify-egress", **headers},
+                body=body,
+                limit=limit,
+                timeout=timeout,
+            )
+        except ResolutionError:
+            raise
+        except ValidationError as error:
+            raise PermanentFailure(error.public_message) from error
+        parsed = None
+        if response.body and "json" in response.content_type:
+            try:
+                parsed = json.loads(response.body)
+            except ValueError:
+                parsed = None
+        return response.status, parsed
+
+    return transport
+
+
+def send_enrichment(settings: EgressSettings, message, payload: dict) -> tuple[int, dict]:
+    """One lookup at a provider, or a sync of the CISA KEV catalogue; the answer goes back as the result detail."""
+    from socify.enrichment.providers import EnrichmentFailure, fetch_kev, lookup
+
+    try:
+        if message["target"] == "cisa_kev":
+            # The published catalogue is a few MiB; it is read once and reduced to the fields SOCify shows.
+            return 200, fetch_kev(enrichment_transport(settings, limit=16 * 1024 * 1024, timeout=60.0))
+        key = settings.enrichment_keys.get(message["target"], "")
+        return 200, lookup(message["target"], key, enrichment_transport(settings), payload["indicator_type"], payload["indicator_value"])
+    except EnrichmentFailure as failure:
+        if failure.retry:
+            raise ConnectionError(failure.code) from failure
+        raise PermanentFailure(failure.code) from failure
+
+
 def deliver_one(connection, settings: EgressSettings) -> bool:
     """Deliver the next due message, if any; returns whether one was handled."""
     message = claim(connection)
@@ -181,6 +226,8 @@ def deliver_one(connection, settings: EgressSettings) -> bool:
     try:
         if message["kind"] == "containment":
             status, detail = send_containment(settings, message, payload)
+        elif message["kind"] == "enrichment":
+            status, detail = send_enrichment(settings, message, payload)
         else:
             status = send_webhook(settings, message, payload) if message["kind"] == "webhook" else send_email(settings, message, payload)
     except PermanentFailure as error:

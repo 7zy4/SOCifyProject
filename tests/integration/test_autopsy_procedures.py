@@ -68,8 +68,8 @@ def test_template_validation(autopsy_case, client, login_as, steps):
 
 def test_template_seeds_roles_bola_and_closed_case(autopsy_case, client, login_as, database):
     login_as("soc_manager")
-    assert client.post("/api/autopsy/procedures/seed").json["added"] == 6
-    assert client.post("/api/autopsy/procedures/seed").json["added"] == 0
+    assert client.post("/api/autopsy/procedures/seed").json["added"] == 8
+    assert client.post("/api/autopsy/procedures/seed").json == {"added": 0, "updated": 0, "pack_version": "2026.11"}
     template = create_template(client, [{"title": "Reviewer only", "role": "reviewer", "required": False}]).json["id"]
     assert client.post(f"/api/autopsy/procedures/{template}/publish").status_code == 200
     record = client.post(f"/api/cases/{autopsy_case}/procedures", json={"template_id": template}).json["id"]

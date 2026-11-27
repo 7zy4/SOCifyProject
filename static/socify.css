@@ -779,3 +779,41 @@ html[data-theme-switching] *:not(.theme-switch, .theme-switch *)::after { transi
   .panel, .card, .metric { box-shadow: none; break-inside: avoid; }
   .table-wrap { max-height: none; overflow: visible; }
 }
+/* Playbooks: the pack's summary, escalation criteria, evidence checklist per step, and suggestions for a case or alert. */
+.procedure-summary { margin: 4px 0 8px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.procedure-escalation { margin: 0 0 8px; }
+.procedure-escalation ul, .procedure-evidence ul { display: grid; gap: 4px; margin: 6px 0 0; padding-inline-start: 18px; font-size: 13px; }
+.procedure-evidence { margin: 4px 0 8px; padding: 8px 12px; border-inline-start: 2px solid var(--line); }
+.procedure-evidence-title { margin: 0; color: var(--muted); font-size: 12px; }
+.procedure-step > .action-row { margin-block-start: 6px; }
+.procedure-suggestions { display: grid; gap: 8px; margin: 12px 0; padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.procedure-suggestions h3 { margin: 0; font-size: 14px; }
+.procedure-suggestion { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.procedure-suggestion > div { display: grid; gap: 4px; min-width: 0; }
+.procedure-suggestion .field-hint { margin: 0; }
+.intake-playbooks { display: grid; gap: 8px; padding: 16px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.intake-playbooks h3 { margin: 0; font-size: 14px; }
+.intake-playbooks ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.intake-playbooks li { display: grid; gap: 4px; }
+.intake-playbooks .field-hint { margin: 0; }
+/* Indicator enrichment: one card per indicator, its provider claims as a definition list. */
+.enrichment-list { display: grid; gap: 10px; margin: 12px 0; padding: 0; list-style: none; }
+.enrichment-item { display: grid; gap: 8px; min-width: 0; padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.enrichment-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.enrichment-head bdi { overflow-wrap: anywhere; font-weight: 600; }
+.enrichment-head .badge { inline-size: auto; padding-inline: 8px; }
+.enrichment-facts { display: grid; grid-template-columns: minmax(120px, auto) minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 13px; }
+.enrichment-facts dt { color: var(--muted); }
+.enrichment-facts dd { margin: 0; overflow-wrap: anywhere; }
+.enrichment-kev { display: grid; gap: 8px; margin-block-start: 16px; padding-block-start: 16px; border-block-start: 1px solid var(--line-soft); }
+.enrichment-kev h3 { margin: 0; font-size: 14px; }
+.enrichment-kev .action-row { align-items: end; }
+@media (max-width: 640px) { .enrichment-facts { grid-template-columns: minmax(0, 1fr); } .enrichment-facts dd { margin-block-end: 6px; } }
+.procedure-step { padding-block: 12px; }
+.procedure-step + .procedure-step { border-block-start: 1px solid var(--line-soft); }
+.procedure-step h4 { margin: 0 0 4px; }
+.procedure-step > p { margin: 0 0 4px; }
+.nowrap { white-space: nowrap; }
+/* Step buttons carry long action names; they wrap inside the card instead of running past it on a phone. */
+.procedure-step .action-row .button { max-inline-size: 100%; height: auto; min-height: var(--control-height, 36px); padding-block: 6px; white-space: normal; text-align: start; }
+.enrichment-time { display: block; font-size: 12px; }
