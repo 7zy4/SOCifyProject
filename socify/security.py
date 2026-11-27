@@ -215,12 +215,17 @@ def current_user() -> dict[str, Any] | None:
     row = (
         get_db()
         .execute(
-            "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, name AS account_name, name_ar, name_en, role, team, workspace_id, leaderboard_opt_in, is_active FROM users WHERE id = ? AND is_active = 1",
+            "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, name AS account_name, name_ar, name_en, role, team, workspace_id, leaderboard_opt_in, is_active, delegate_of FROM users WHERE id = ? AND is_active = 1",
             (user_id,),
         )
         .fetchone()
     )
     if not row:
+        return None
+    from .mssp import delegate_allowed
+
+    # A linked MSSP account acts only inside a session its owner started, while the grant stands.
+    if not delegate_allowed(row):
         return None
     user = dict(row)
     policy = (

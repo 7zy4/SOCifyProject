@@ -158,6 +158,8 @@ window.SOCifyAutopsy.team = async () => {
     const dialog = autopsyModal(SOCifyLocale.template`إدارة ${row.name}`, node("div", {}, [panel(SOCifyLocale.text("تغيير الدور وسحب الجلسات الحالية"), roleForm, true), panel(SOCifyLocale.text("إيقاف الوصول وتسليم المسؤوليات"), handoff, true)]));
   }) : "—" }], data.members), true));
   if (permission("cases.read")) root.append(await teamSlaPanel());
+  if (permission("cases.read") && window.SOCifyCompliance) root.append(await window.SOCifyCompliance.settingsPanel());
+  if (window.SOCifyBranding) root.append(await window.SOCifyBranding.panel());
   if (data.can_manage) {
     root.append(panel(SOCifyLocale.text("دعوة عضو جديد"), node("div", { class: "panel-body" }, autopsyForm({ email: { required: true, max: 254 }, role: { label: SOCifyLocale.text("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => {
       const invitation = await api("/api/team/invitations", { method: "POST", body });

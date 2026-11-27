@@ -18,6 +18,7 @@ def index():
 @ui.get("/profile")
 @ui.get("/team")
 @ui.get("/integrations")
+@ui.get("/mssp")
 @ui.get("/monitoring")
 @ui.get("/performance")
 @ui.get("/log-management")
@@ -56,6 +57,7 @@ def dashboard(case_id: int | None = None):
             "/my-tasks",
             "/team",
             "/integrations",
+            "/mssp",
             "/profile",
             "/playbooks",
             "/analysis-library",

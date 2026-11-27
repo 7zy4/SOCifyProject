@@ -895,10 +895,13 @@ def baseline_schema(connection: sqlite3.Connection) -> None:
     from .ai_triage import migrate as migrate_ai_triage
     from .api_tokens import migrate as migrate_api_tokens
     from .autopsy_workspace import migrate as migrate_workspace
+    from .branding import migrate as migrate_branding
     from .builtin_rules import seed_builtin_rules
+    from .compliance import migrate as migrate_compliance
     from .containment import migrate as migrate_containment
     from .enrichment import migrate as migrate_enrichment
     from .intake import migrate as migrate_intake
+    from .mssp import migrate as migrate_mssp
     from .notifications import migrate as migrate_notifications
     from .onboarding import migrate as migrate_onboarding
     from .playbook_pack import migrate as migrate_playbook_pack
@@ -918,6 +921,9 @@ def baseline_schema(connection: sqlite3.Connection) -> None:
     migrate_containment(connection)
     migrate_playbook_pack(connection)
     migrate_enrichment(connection)
+    migrate_compliance(connection)
+    migrate_mssp(connection)
+    migrate_branding(connection)
     seed_builtin_rules(connection)
     protect_existing_recovery_codes(connection)
 

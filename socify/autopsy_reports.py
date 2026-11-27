@@ -76,7 +76,7 @@ def case_metrics(records):
     }
 
 
-def build_snapshot(case, revision: int, profile: str):
+def build_snapshot(case, revision: int, profile: str, template: str = "investigation", language: str = "ar"):
     case_id = case["id"]
     case_fields = ("reference", "title", "title_en", "status", "severity", "priority", "created_at", "closed_at", "version")
     payload = {
@@ -85,6 +85,8 @@ def build_snapshot(case, revision: int, profile: str):
         "source_version": case["version"],
         "generated_at": iso_now(),
         "profile": profile,
+        "template": template,
+        "language": language,
         "case": {key: case[key] for key in case_fields},
         "summary": {},
         "records": {},
@@ -155,6 +157,22 @@ def build_snapshot(case, revision: int, profile: str):
         "postmortems": payload["records"].get("postmortem", []),
     }
     _snapshot_case_material(case, case_id, payload)
+    from .branding import brand_for
+
+    # The team's report identity (an MSSP client's own name and logo) is frozen with the snapshot.
+    brand = brand_for(int(case["workspace_id"]))
+    if brand:
+        payload["brand"] = brand
+    if template != "investigation":
+        # Regulatory templates also read the compliance record and the containment actions taken.
+        from .compliance import report_view
+
+        payload["compliance"] = report_view(case)
+        payload["containment"] = bounded_rows(
+            "SELECT action, target_type, target_value, state, dry_run, executed_at, rolled_back_at FROM containment_actions WHERE case_id = ? ORDER BY id",
+            (case_id,),
+            500,
+        )
     previous, valid, count = "0" * 64, True, 0
     for entry in get_db().execute("SELECT * FROM autopsy_custody WHERE case_id = ? ORDER BY id", (case_id,)):
         material = [case_id, entry["actor_id"], entry["action"], entry["details"], entry["previous_hash"], entry["created_at"]]
@@ -244,15 +262,22 @@ def report_queue_full(workspace):
 @require_permission("cases.read")
 def create_report(case_id: int):
     data = request.get_json(silent=True)
+    from .regulatory_reports import LANGUAGES, TEMPLATES
+
     if (
         not isinstance(data, dict)
-        or set(data) - {"version", "profile"}
+        or set(data) - {"version", "profile", "template", "language"}
         or type(data.get("version")) is not int
         or not isinstance(data.get("profile", "full"), str)
         or data.get("profile", "full") not in {"full", "metadata_only_v1"}
+        or data.get("template", "investigation") not in TEMPLATES
+        or data.get("language", "ar") not in LANGUAGES
     ):
         return error_response("INVALID_REPORT", "حدد إصدار القضية وسياسة المشاركة", 422)
     profile = data.get("profile", "full")
+    template, language = data.get("template", "investigation"), data.get("language", "ar")
+    if template != "investigation" and profile != "full":
+        return error_response("INVALID_REPORT", "التقارير التنظيمية تحتاج التقرير الكامل", 422)
     if profile == "full" and not has_permission(current_user(), "evidence.download"):
         return error_response("PERMISSION_DENIED", "التقرير الكامل يتطلب صلاحية تنزيل الأدلة", 403)
     with transaction(immediate=False):
@@ -267,7 +292,7 @@ def create_report(case_id: int):
             return error_response("JOB_QUEUE_FULL", "طابور المعالجة ممتلئ؛ أعد المحاولة بعد انتهاء الأعمال الحالية", 429)
         revision = get_db().execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM autopsy_reports WHERE case_id = ?", (case_id,)).fetchone()[0]
         try:
-            payload = build_snapshot(case, revision, profile)
+            payload = build_snapshot(case, revision, profile, template, language)
         except ValueError as exc:
             return error_response("REPORT_TOO_LARGE", public_error_message(exc, "يتجاوز التقرير الحد المسموح"), 422)
     serialized = canonical(payload)
@@ -301,7 +326,7 @@ def create_report(case_id: int):
         custody(
             case_id,
             "report_snapshot_created",
-            {"report_id": report_id, "revision": revision, "source_version": case["version"], "sha256": digest, "profile": profile},
+            {"report_id": report_id, "revision": revision, "source_version": case["version"], "sha256": digest, "profile": profile, "template": template},
         )
     return jsonify({"id": report_id, "job_id": job_id, "revision": revision, "sha256": digest, "state": "queued"}), 202
 

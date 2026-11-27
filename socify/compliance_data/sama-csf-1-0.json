@@ -1,0 +1,40 @@
+{
+  "id": "sama-csf-1-0",
+  "authority": "SAMA",
+  "code": "SAMA CSF v1.0",
+  "name": {"ar": "إطار الأمن السيبراني للبنك المركزي السعودي", "en": "SAMA Cyber Security Framework"},
+  "source": {
+    "url": "https://rulebook.sama.gov.sa/en/3315-cyber-security-incident-management-0",
+    "documents": ["https://rulebook.sama.gov.sa/ar/1533-%D8%A5%D8%AF%D8%A7%D8%B1%D8%A9-%D8%AD%D9%88%D8%A7%D8%AF%D8%AB-%D8%A7%D9%84%D8%A3%D9%85%D9%86-%D8%A7%D9%84%D8%B3%D9%8A%D8%A8%D8%B1%D8%A7%D9%86%D9%8A"],
+    "checked": "2026-11-27",
+    "note": {
+      "ar": "ملخصات SOCify لمتطلبات الضابط 3.3.15 (في الترجمة العربية 15.3.3)، وثيقة رقم 381000091275 النافذة. ارجع إلى دليل قواعد البنك المركزي للنص الملزم.",
+      "en": "SOCify's summaries of the requirements of control 3.3.15 (numbered 15.3.3 in the Arabic edition), document 381000091275, in force. Refer to the SAMA Rulebook for the binding text."
+    },
+    "summarised": true
+  },
+  "controls": [
+    {"id": "3.3", "level": "domain", "name": {"ar": "عمليات وتقنيات الأمن السيبراني", "en": "Cyber Security Operations and Technology"}},
+    {"id": "3.3.15", "level": "subdomain", "parent": "3.3", "name": {"ar": "إدارة حوادث الأمن السيبراني", "en": "Cyber Security Incident Management"}},
+    {"id": "3.3.15-4e", "level": "control", "parent": "3.3.15", "text": {"ar": "تصنيف حوادث الأمن السيبراني ضمن عملية إدارة الحوادث.", "en": "The incident management process covers the classification of cyber security incidents."}},
+    {"id": "3.3.15-4f", "level": "control", "parent": "3.3.15", "text": {"ar": "التعامل مع الحادثة وتسجيلها ومتابعة تقدمها في الوقت المناسب.", "en": "Timely handling, recording and monitoring of the incident's progress."}},
+    {"id": "3.3.15-4g", "level": "control", "parent": "3.3.15", "text": {"ar": "حماية الأدلة والسجلات ذات العلاقة.", "en": "Protection of the relevant evidence and logs."}},
+    {"id": "3.3.15-4h", "level": "control", "parent": "3.3.15", "text": {"ar": "أنشطة ما بعد الحادثة مثل التحليل الجنائي وتحليل السبب الجذري.", "en": "Post-incident activities such as forensics and root-cause analysis."}},
+    {"id": "3.3.15-5", "level": "control", "parent": "3.3.15", "text": {"ar": "إبلاغ إدارة الإشراف على مخاطر تقنية المعلومات في البنك المركزي فورًا عند وقوع حادثة مصنفة متوسطة أو عالية وتحديدها.", "en": "Inform SAMA IT Risk Supervision immediately when a medium or high classified incident has occurred and been identified."}},
+    {"id": "3.3.15-6", "level": "control", "parent": "3.3.15", "text": {"ar": "الحصول على عدم ممانعة إدارة الإشراف على مخاطر تقنية المعلومات قبل أي تواصل إعلامي بشأن الحادثة.", "en": "Obtain a no objection from SAMA IT Risk Supervision before any media interaction about the incident."}},
+    {"id": "3.3.15-7", "level": "control", "parent": "3.3.15", "text": {"ar": "تقديم تقرير رسمي عن الحادثة إلى إدارة الإشراف على مخاطر تقنية المعلومات بعد استئناف العمليات، بالحقول من (أ) إلى (ك).", "en": "Submit a formal incident report to SAMA IT Risk Supervision after resuming operations, with fields (a) to (k)."}}
+  ],
+  "report_fields": [
+    {"id": "a", "name": {"ar": "عنوان الحادثة", "en": "Title of the incident"}},
+    {"id": "b", "name": {"ar": "تصنيف الحادثة (متوسطة أو عالية)", "en": "Classification of the incident (medium or high)"}},
+    {"id": "c", "name": {"ar": "تاريخ ووقت وقوع الحادثة", "en": "Date and time the incident occurred"}},
+    {"id": "d", "name": {"ar": "تاريخ ووقت اكتشاف الحادثة", "en": "Date and time the incident was detected"}},
+    {"id": "e", "name": {"ar": "الأصول المعلوماتية المتأثرة", "en": "Information assets involved"}},
+    {"id": "f", "name": {"ar": "التفاصيل الفنية للحادثة", "en": "Technical details of the incident"}},
+    {"id": "g", "name": {"ar": "تحليل السبب الجذري", "en": "Root-cause analysis"}},
+    {"id": "h", "name": {"ar": "الإجراءات التصحيحية المنفذة والمخطط لها", "en": "Corrective activities performed and planned"}},
+    {"id": "i", "name": {"ar": "وصف الأثر، ومنه عدد العملاء المتأثرين", "en": "Description of the impact, including the number of customers impacted"}},
+    {"id": "j", "name": {"ar": "إجمالي التكلفة التقديرية للحادثة", "en": "Total estimated cost of the incident"}},
+    {"id": "k", "name": {"ar": "التكلفة التقديرية للإجراءات التصحيحية", "en": "Estimated cost of the corrective actions"}}
+  ]
+}

@@ -1,0 +1,428 @@
+"""MSSP: one provider team serving several client teams, each still a separate team (workspace).
+
+The operator links a client team to a provider team (``python -m scripts.mssp link``); nobody can do that from the
+web. The provider's manager then grants a member of the provider team a role in a linked client team. A grant creates
+a linked account inside the client team: a real member of that team, visible in its member list, with no password.
+Switching to a client moves the session onto that account, so every existing team-scoped query, case scope and
+permission applies unchanged and nothing from another team is reachable. The linked account works only inside a
+session started by its owner while the grant is active: it cannot sign in, cannot hold API tokens, and revoking the
+grant deactivates it and ends its sessions at once.
+
+The command view shows the provider's member, for each client they hold a grant for, counts that need attention:
+open and critical cases, missed response deadlines, regulatory deadlines and the load per analyst.
+"""
+
+import hashlib
+import secrets
+import sqlite3
+from typing import Any
+
+import bcrypt
+from flask import Blueprint, jsonify, request, session
+
+from .audit import record_audit
+from .db import get_db, inserted_id, transaction
+from .security import actor_id, current_user, error_response, login_required, require_permission
+from .timeutils import iso_now
+
+mssp_api = Blueprint("mssp", __name__)
+
+MANAGER_ROLES = {"soc_manager", "admin"}
+GRANT_ROLES = ("soc_manager", "l2_responder", "l1_analyst", "investigator", "reviewer", "auditor")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS mssp_tenants (
+    provider_workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    tenant_workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    linked_at TEXT NOT NULL,
+    PRIMARY KEY (provider_workspace_id, tenant_workspace_id),
+    CHECK (provider_workspace_id != tenant_workspace_id)
+);
+CREATE TABLE IF NOT EXISTS tenant_grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    tenant_workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    delegate_user_id INTEGER NOT NULL REFERENCES users(id),
+    role TEXT NOT NULL,
+    granted_by INTEGER NOT NULL REFERENCES users(id),
+    granted_at TEXT NOT NULL,
+    revoked_by INTEGER REFERENCES users(id),
+    revoked_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_grant_active ON tenant_grants(user_id, tenant_workspace_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_tenant_grant_delegate ON tenant_grants(delegate_user_id)
+"""
+
+
+def migrate(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA.split(";"):
+        if statement.strip():
+            connection.execute(statement)
+    if "delegate_of" not in {row[1] for row in connection.execute("PRAGMA table_info(users)")}:
+        connection.execute("ALTER TABLE users ADD COLUMN delegate_of INTEGER REFERENCES users(id)")
+
+
+def link(connection: sqlite3.Connection, provider: int, tenant: int) -> None:
+    """Operator action: let a provider team serve a client team (both must exist and be active)."""
+    for workspace in (provider, tenant):
+        if not connection.execute("SELECT 1 FROM workspaces WHERE id = ? AND is_active = 1", (workspace,)).fetchone():
+            raise ValueError(f"team {workspace} does not exist or is inactive")
+    if provider == tenant:
+        raise ValueError("a team cannot serve itself")
+    connection.execute(
+        "INSERT OR IGNORE INTO mssp_tenants(provider_workspace_id, tenant_workspace_id, linked_at) VALUES (?, ?, ?)", (provider, tenant, iso_now())
+    )
+    record_audit(connection, "link", "mssp_tenant", tenant, details={"provider_workspace_id": provider}, workspace=provider)
+
+
+# Sessions ----------------------------------------------------------------------------------------------------------
+
+
+def delegate_allowed(user_row: Any) -> bool:
+    """Whether a linked account may act now: its owner started this session and the grant is still active."""
+    owner = user_row["delegate_of"]
+    if owner is None:
+        return True
+    if session.get("mssp_home") != owner:
+        return False
+    return (
+        get_db()
+        .execute(
+            "SELECT 1 FROM tenant_grants g JOIN users home ON home.id = g.user_id AND home.is_active = 1 "
+            "JOIN mssp_tenants t ON t.provider_workspace_id = g.provider_workspace_id AND t.tenant_workspace_id = g.tenant_workspace_id "
+            "WHERE g.delegate_user_id = ? AND g.user_id = ? AND g.revoked_at IS NULL",
+            (user_row["id"], owner),
+        )
+        .fetchone()
+        is not None
+    )
+
+
+def _home_id(user: dict[str, Any]) -> int:
+    return int(user.get("delegate_of") or user["id"])
+
+
+def _switch_session(target_user_id: int, home: int | None) -> None:
+    """End this session and start one for ``target_user_id``; ``home`` marks a linked-account session."""
+    from .auth import _start_session
+
+    raw = session.get("session_id")
+    if isinstance(raw, str):
+        get_db().execute(
+            "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'switched' WHERE session_hash = ? AND revoked_at IS NULL",
+            (iso_now(), hashlib.sha256(raw.encode()).hexdigest()),
+        )
+    row = get_db().execute("SELECT id, email, name, workspace_id, role FROM users WHERE id = ? AND is_active = 1", (target_user_id,)).fetchone()
+    if row is None:
+        raise PermissionError("account unavailable")
+    _start_session(row)
+    if home is not None:
+        session["mssp_home"] = home
+
+
+def _grants_for(home: int) -> list[sqlite3.Row]:
+    return (
+        get_db()
+        .execute(
+            "SELECT g.*, w.name AS tenant_name FROM tenant_grants g JOIN workspaces w ON w.id = g.tenant_workspace_id AND w.is_active = 1 "
+            "JOIN mssp_tenants t ON t.provider_workspace_id = g.provider_workspace_id AND t.tenant_workspace_id = g.tenant_workspace_id "
+            "WHERE g.user_id = ? AND g.revoked_at IS NULL ORDER BY w.name",
+            (home,),
+        )
+        .fetchall()
+    )
+
+
+def _provider_manager(user: dict[str, Any]) -> bool:
+    if user.get("delegate_of") or user.get("role") not in MANAGER_ROLES:
+        return False
+    return get_db().execute("SELECT 1 FROM mssp_tenants WHERE provider_workspace_id = ? LIMIT 1", (user["workspace_id"],)).fetchone() is not None
+
+
+@mssp_api.get("/api/mssp/context")
+@login_required
+def context():
+    """Where this person works now, and the client teams they may switch to."""
+    user = current_user() or {}
+    home = (
+        get_db()
+        .execute("SELECT u.id, u.workspace_id, w.name FROM users u JOIN workspaces w ON w.id = u.workspace_id WHERE u.id = ?", (_home_id(user),))
+        .fetchone()
+    )
+    acting = None
+    if user.get("delegate_of"):
+        workspace = get_db().execute("SELECT name FROM workspaces WHERE id = ?", (user["workspace_id"],)).fetchone()
+        acting = {"workspace_id": user["workspace_id"], "name": workspace["name"], "role": user["role"]}
+    return jsonify(
+        {
+            "home": {"workspace_id": home["workspace_id"], "name": home["name"]},
+            "acting": acting,
+            "tenants": [{"workspace_id": row["tenant_workspace_id"], "name": row["tenant_name"], "role": row["role"]} for row in _grants_for(int(home["id"]))],
+            "can_manage": _provider_manager(user),
+        }
+    )
+
+
+@mssp_api.post("/api/mssp/switch")
+@login_required
+def switch():
+    """Act in a client team through this person's linked account there (an active grant is required)."""
+    user = current_user() or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"workspace_id"} or type(data["workspace_id"]) is not int:
+        return error_response("INVALID_TENANT_SWITCH", "حدد الفريق العميل", 422)
+    home = _home_id(user)
+    grant = next((row for row in _grants_for(home) if row["tenant_workspace_id"] == data["workspace_id"]), None)
+    if grant is None:
+        record_audit(get_db(), "switch", "mssp_tenant", data["workspace_id"], "denied", {"home_user_id": home})
+        get_db().commit()
+        return error_response("TENANT_NOT_GRANTED", "لا تملك صلاحية العمل لدى هذا العميل", 403)
+    with transaction():
+        _switch_session(int(grant["delegate_user_id"]), home)
+        record_audit(get_db(), "switch", "mssp_tenant", grant["tenant_workspace_id"], details={"home_user_id": home, "grant_id": grant["id"]}, actor=home)
+    return jsonify({"acting": {"workspace_id": grant["tenant_workspace_id"], "name": grant["tenant_name"], "role": grant["role"]}})
+
+
+@mssp_api.post("/api/mssp/return")
+@login_required
+def return_home():
+    user = current_user() or {}
+    if not user.get("delegate_of"):
+        return error_response("NOT_ACTING", "أنت في فريقك", 409)
+    home = int(user["delegate_of"])
+    with transaction():
+        _switch_session(home, None)
+        record_audit(get_db(), "return", "mssp_tenant", user["workspace_id"], details={"home_user_id": home}, actor=home)
+    return jsonify({"acting": None})
+
+
+# Command view ------------------------------------------------------------------------------------------------------
+
+
+def tenant_overview(workspace: int) -> dict[str, Any]:
+    """Counts that need attention in one client team; computed for a person holding a grant there."""
+    from .compliance import AUTO_SEVERITIES, _state, _virtual, deadlines, gate_history, settings
+
+    now = iso_now()
+    open_cases = (
+        get_db()
+        .execute(
+            "SELECT * FROM incident_cases WHERE workspace_id = ? AND archived_at IS NULL AND status NOT IN ('closed', 'cancelled', 'false_positive') ORDER BY id DESC LIMIT 500",
+            (workspace,),
+        )
+        .fetchall()
+    )
+    team = settings(workspace)
+    regulatory = {"overdue": 0, "due_soon": 0}
+    for case in open_cases:
+        state = _state(case["id"])
+        if state is None and (not team["regulators"] or case["severity"] not in AUTO_SEVERITIES):
+            continue
+        current: Any = state or _virtual(case)
+        if current["regulators"] == "[]":
+            continue
+        for item in deadlines(case, current, gate_history(case["id"])):
+            if item["status"] in regulatory:
+                regulatory[item["status"]] += 1
+    load: dict[str, int] = {}
+    for row in get_db().execute(
+        "SELECT socify_user_name(u.name,u.name_ar,u.name_en) AS name, COUNT(*) AS total FROM incident_cases c JOIN users u ON u.id = c.assignee "
+        "WHERE c.workspace_id = ? AND c.archived_at IS NULL AND c.status NOT IN ('closed', 'cancelled', 'false_positive') GROUP BY u.id ORDER BY total DESC LIMIT 5",
+        (workspace,),
+    ):
+        load[row["name"]] = row["total"]
+    critical = [
+        {"reference": case["reference"], "title": case["title"], "title_en": case["title_en"], "severity": case["severity"], "status": case["status"]}
+        for case in open_cases
+        if case["severity"] in {"critical", "high"}
+    ][:5]
+    return {
+        "open_cases": len(open_cases),
+        "critical_cases": sum(1 for case in open_cases if case["severity"] == "critical"),
+        "high_cases": sum(1 for case in open_cases if case["severity"] == "high"),
+        "response_overdue": sum(1 for case in open_cases if case["sla_due_at"] and case["sla_due_at"] < now),
+        "regulatory": regulatory,
+        "load": load,
+        "top_cases": critical,
+    }
+
+
+@mssp_api.get("/api/mssp/overview")
+@login_required
+def overview():
+    user = current_user() or {}
+    grants = _grants_for(_home_id(user))
+    return jsonify(
+        {
+            "items": [
+                {
+                    "workspace_id": row["tenant_workspace_id"],
+                    "name": row["tenant_name"],
+                    "role": row["role"],
+                    **tenant_overview(int(row["tenant_workspace_id"])),
+                }
+                for row in grants
+            ],
+            "generated_at": iso_now(),
+        }
+    )
+
+
+# Grants (the provider's manager) -------------------------------------------------------------------------------------
+
+
+@mssp_api.get("/api/mssp/grants")
+@require_permission("users.read")
+def grants_view():
+    user = current_user() or {}
+    if not _provider_manager(user):
+        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الفريق المزود", 403)
+    tenants = (
+        get_db()
+        .execute(
+            "SELECT t.tenant_workspace_id, w.name FROM mssp_tenants t JOIN workspaces w ON w.id = t.tenant_workspace_id WHERE t.provider_workspace_id = ? ORDER BY w.name",
+            (user["workspace_id"],),
+        )
+        .fetchall()
+    )
+    grants = (
+        get_db()
+        .execute(
+            "SELECT g.id, g.tenant_workspace_id, g.role, g.granted_at, g.user_id, socify_user_name(u.name,u.name_ar,u.name_en) AS user_name FROM tenant_grants g "
+            "JOIN users u ON u.id = g.user_id WHERE g.provider_workspace_id = ? AND g.revoked_at IS NULL ORDER BY g.granted_at",
+            (user["workspace_id"],),
+        )
+        .fetchall()
+    )
+    members = (
+        get_db()
+        .execute(
+            "SELECT id, socify_user_name(name,name_ar,name_en) AS name FROM users WHERE workspace_id = ? AND is_active = 1 AND delegate_of IS NULL ORDER BY name",
+            (user["workspace_id"],),
+        )
+        .fetchall()
+    )
+    return jsonify(
+        {
+            "tenants": [{"workspace_id": row["tenant_workspace_id"], "name": row["name"]} for row in tenants],
+            "grants": [dict(row) for row in grants],
+            "members": [dict(row) for row in members],
+            "roles": list(GRANT_ROLES),
+        }
+    )
+
+
+@mssp_api.post("/api/mssp/grants")
+@require_permission("users.read")
+def grant_create():
+    """Give a provider team member a role in a linked client team, through a linked account there."""
+    user = current_user() or {}
+    if not _provider_manager(user):
+        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الفريق المزود", 403)
+    data = request.get_json(silent=True)
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"tenant_workspace_id", "user_id", "role"}
+        or type(data["tenant_workspace_id"]) is not int
+        or type(data["user_id"]) is not int
+        or data["role"] not in GRANT_ROLES
+    ):
+        return error_response("INVALID_TENANT_GRANT", "حدد العميل والعضو والدور", 422)
+    provider = int(user["workspace_id"])
+    with transaction():
+        if (
+            not get_db()
+            .execute("SELECT 1 FROM mssp_tenants WHERE provider_workspace_id = ? AND tenant_workspace_id = ?", (provider, data["tenant_workspace_id"]))
+            .fetchone()
+        ):
+            return error_response("TENANT_NOT_LINKED", "هذا الفريق ليس عميلًا لفريقك", 404)
+        member = (
+            get_db()
+            .execute(
+                "SELECT id, email, name, name_ar, name_en FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1 AND delegate_of IS NULL",
+                (data["user_id"], provider),
+            )
+            .fetchone()
+        )
+        if member is None:
+            return error_response("MEMBER_NOT_FOUND", "العضو ليس في فريقك", 404)
+        if (
+            get_db()
+            .execute(
+                "SELECT 1 FROM tenant_grants WHERE user_id = ? AND tenant_workspace_id = ? AND revoked_at IS NULL", (member["id"], data["tenant_workspace_id"])
+            )
+            .fetchone()
+        ):
+            return error_response("TENANT_GRANT_EXISTS", "لهذا العضو صلاحية قائمة لدى العميل؛ ألغها ثم امنح الدور الجديد", 409)
+        provider_name = get_db().execute("SELECT name FROM workspaces WHERE id = ?", (provider,)).fetchone()["name"]
+        delegate = _delegate(member, provider_name, data["tenant_workspace_id"], data["role"])
+        grant_id = inserted_id(
+            get_db().execute(
+                "INSERT INTO tenant_grants(provider_workspace_id, tenant_workspace_id, user_id, delegate_user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (provider, data["tenant_workspace_id"], member["id"], delegate, data["role"], actor_id(), iso_now()),
+            )
+        )
+        details = {"grant_id": grant_id, "user_id": member["id"], "role": data["role"], "provider_workspace_id": provider}
+        record_audit(get_db(), "grant", "mssp_tenant", data["tenant_workspace_id"], details=details)
+        record_audit(get_db(), "grant", "mssp_tenant", data["tenant_workspace_id"], details=details, workspace=data["tenant_workspace_id"])
+    return jsonify({"id": grant_id}), 201
+
+
+def _delegate(member: sqlite3.Row, provider_name: str, tenant: int, role: str) -> int:
+    """The member's linked account in the client team, reused if they had one, with an unusable password."""
+    existing = get_db().execute("SELECT id FROM users WHERE delegate_of = ? AND workspace_id = ?", (member["id"], tenant)).fetchone()
+    unusable = bcrypt.hashpw(secrets.token_bytes(48), bcrypt.gensalt(rounds=12)).decode()
+    suffix = f" ({provider_name})"
+    names = (f"{member['name']}{suffix}"[:120], f"{member['name_ar'] or member['name']}{suffix}"[:120], f"{member['name_en'] or member['name']}{suffix}"[:120])
+    if existing:
+        get_db().execute(
+            "UPDATE users SET role = ?, is_active = 1, password_hash = ?, name = ?, name_ar = ?, name_en = ? WHERE id = ?",
+            (role, unusable, *names, existing["id"]),
+        )
+        return int(existing["id"])
+    team = get_db().execute("SELECT name FROM workspaces WHERE id = ?", (tenant,)).fetchone()["name"]
+    # Not an address anyone can receive mail at (.invalid is reserved); it only keeps the email column unique.
+    email = f"mssp-{member['id']}-{tenant}-{secrets.token_hex(4)}@delegate.invalid"
+    identifier = inserted_id(
+        get_db().execute(
+            "INSERT INTO users(email, password_hash, name, name_ar, name_en, role, team, workspace_id, created_at, password_changed_at, is_active, delegate_of) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            (email, unusable, *names, role, team, tenant, iso_now(), iso_now(), member["id"]),
+        )
+    )
+    get_db().execute(
+        "INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?)", (tenant, identifier, role, iso_now())
+    )
+    return identifier
+
+
+@mssp_api.delete("/api/mssp/grants/<int:grant_id>")
+@require_permission("users.read")
+def grant_revoke(grant_id: int):
+    user = current_user() or {}
+    if not _provider_manager(user):
+        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الفريق المزود", 403)
+    with transaction():
+        grant = (
+            get_db()
+            .execute("SELECT * FROM tenant_grants WHERE id = ? AND provider_workspace_id = ? AND revoked_at IS NULL", (grant_id, user["workspace_id"]))
+            .fetchone()
+        )
+        if grant is None:
+            return error_response("TENANT_GRANT_NOT_FOUND", "الصلاحية غير موجودة", 404)
+        revoke(grant, actor_id())
+    return jsonify({"revoked": True})
+
+
+def revoke(grant: sqlite3.Row, actor: int | None) -> None:
+    """End a grant now: the linked account is deactivated and every session it has is ended."""
+    now = iso_now()
+    get_db().execute("UPDATE tenant_grants SET revoked_at = ?, revoked_by = ? WHERE id = ?", (now, actor, grant["id"]))
+    get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (grant["delegate_user_id"],))
+    get_db().execute(
+        "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'grant_revoked' WHERE user_id = ? AND revoked_at IS NULL", (now, grant["delegate_user_id"])
+    )
+    details = {"grant_id": grant["id"], "user_id": grant["user_id"]}
+    record_audit(get_db(), "revoke", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=actor, workspace=grant["provider_workspace_id"])
+    record_audit(get_db(), "revoke", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=actor, workspace=grant["tenant_workspace_id"])

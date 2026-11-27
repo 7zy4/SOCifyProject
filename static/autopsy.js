@@ -418,11 +418,12 @@ async function autopsyCases(page = null, query = null) {
   begin("cases");
   document.getElementById("section-title").textContent = SOCifyLocale.text("القضايا");
   document.getElementById("section-kicker").textContent = "SOCify";
-  const [data, claimable, onboarding, approvals] = await Promise.all([
+  const [data, claimable, onboarding, approvals, regulatory] = await Promise.all([
     api(`/api/cases?page=${page}&page_size=25&q=${encodeURIComponent(query)}`),
     permission("cases.update") ? api("/api/cases/claimable").catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
     window.SOCifyOnboarding ? window.SOCifyOnboarding.panel() : Promise.resolve(null),
-    window.SOCifyContainment ? window.SOCifyContainment.pendingPanel() : Promise.resolve(null)
+    window.SOCifyContainment ? window.SOCifyContainment.pendingPanel() : Promise.resolve(null),
+    window.SOCifyCompliance ? window.SOCifyCompliance.deadlinesPanel() : Promise.resolve(null)
   ]);
   const search = node("input", { name: "q", type: "search", value: query, maxlength: 200, placeholder: SOCifyLocale.text("الاسم أو المرجع") });
   const filters = node("form", { class: "filter-row", "aria-label": SOCifyLocale.text("بحث القضايا") }, [field(SOCifyLocale.text("بحث"), search), node("button", { type: "submit", class: "button ghost", text: SOCifyLocale.text("بحث") })]);
@@ -433,7 +434,7 @@ async function autopsyCases(page = null, query = null) {
         button(SOCifyLocale.text("إيداع في طابور الفريق"), () => autopsyNewCase(true))
       ]
     : [];
-  const root = node("div", { class: "cases-view" }, [pageHead(SOCifyLocale.text("القضايا"), null, headActions), onboarding, approvals, filters]);
+  const root = node("div", { class: "cases-view" }, [pageHead(SOCifyLocale.text("القضايا"), null, headActions), onboarding, approvals, regulatory, filters]);
   if (claimable.items?.length) {
     root.append(panel(SOCifyLocale.text("قضايا متاحة لاستلام الملكية"), table([
       { label: SOCifyLocale.text("المرجع"), value: (row) => node("bdi", { class: "case-reference", text: row.reference }) },
@@ -454,6 +455,7 @@ async function autopsyCases(page = null, query = null) {
   if (page * 25 < data.total) pages.append(button(SOCifyLocale.text("التالي"), () => autopsyCases(page + 1, query).catch(handleError)));
   root.append(pages);
   finish(root);
+  if (regulatory && window.SOCifyCompliance) window.SOCifyCompliance.decorate(root).catch(() => {});
   autopsyAcknowledgeCaseIntake([...data.items, ...(claimable.items || [])].map(item => item.id));
 }
 
@@ -772,7 +774,7 @@ async function autopsyCase(caseId, { refresh = false, savedForm = null } = {}) {
   const assetData = restricted ? { items: [] } : await api(`/api/cases/${caseId}/records?kind=asset&limit=100`);
   autopsy.assets = assetData.items;
   const root = node("div", { class: "case-view" }, [pageHead(current.title, null, [...(selected === "summary" ? [button(SOCifyLocale.text("تحديث"), () => autopsyRefreshSummary(caseId, null).catch(handleError))] : []), ...(!restricted && window.SOCifyWorkbench ? [window.SOCifyWorkbench.reportButton(current)] : [])])]);
-  root.append(node("div", { class: "case-context-bar" }, [node("bdi", { class: "case-reference", text: current.reference }), autopsyBadge(current.status, "case"), autopsyBadge(current.severity)]));
+  root.append(node("div", { class: "case-context-bar" }, [node("bdi", { class: "case-reference", text: current.reference }), autopsyBadge(current.status, "case"), autopsyBadge(current.severity), ...(!restricted && window.SOCifyCompliance ? [window.SOCifyCompliance.headerBadges(caseId)] : [])]));
   if (selected === "summary" && !restricted) {
     const fact = (label, value) => node("div", {}, [node("dt", { text: label }), node("dd", { text: value || "—" })]);
     root.append(node("section", { class: "case-overview", "aria-label": SOCifyLocale.text("نظرة على القضية") }, [
@@ -780,7 +782,7 @@ async function autopsyCase(caseId, { refresh = false, savedForm = null } = {}) {
       node("dl", { class: "case-facts" }, [fact(SOCifyLocale.text("سبب فتح القضية"), autopsyLabel(current.context?.reason)), fact(SOCifyLocale.text("التصنيف الأمني"), autopsyLabel(current.context?.classification)), fact(SOCifyLocale.text("قرار صحة التنبيه"), autopsyLabel(current.context?.alert_verdict))])
     ]));
   }
-  let tabs = [["summary", SOCifyLocale.text("الملخص")], ["investigation", SOCifyLocale.text("التحقيق")], ["response", SOCifyLocale.text("الاستجابة")], ["activity", SOCifyLocale.text("النشاط")]];
+  let tabs = [["summary", SOCifyLocale.text("الملخص")], ["investigation", SOCifyLocale.text("التحقيق")], ["response", SOCifyLocale.text("الاستجابة")], ...(window.SOCifyCompliance ? [["compliance", SOCifyLocale.text("الامتثال")]] : []), ["activity", SOCifyLocale.text("النشاط")]];
   if (!window.SOCifyWorkspace?.selection.required) tabs.splice(1, 0, ["logs", SOCifyLocale.text("السجلات")], ["analysis", SOCifyLocale.text("التحليل")]);
   if (restricted) {
     tabs = [["summary", SOCifyLocale.text("الملخص")], ...(!window.SOCifyWorkspace?.selection.required ? [["logs", SOCifyLocale.text("السجلات")]] : [])];
@@ -828,6 +830,8 @@ async function autopsyCase(caseId, { refresh = false, savedForm = null } = {}) {
     for (const kind of ["escalation", "response", "corrective"]) content.append(await autopsyRecordPanel(kind));
     if (window.SOCifyAutopsy.procedures) content.append(await window.SOCifyAutopsy.procedures(caseId));
     if (window.SOCifyAutopsy.workflow) content.append(await window.SOCifyAutopsy.workflow(caseId));
+  } else if (selected === "compliance" && window.SOCifyCompliance) {
+    content.append(await window.SOCifyCompliance.casePanel(caseId));
   } else if (selected === "reports" && window.SOCifyAutopsy.reports) content.append(await window.SOCifyAutopsy.reports(caseId));
   else {
     const data = await api(`/api/cases/${caseId}/custody`);
@@ -900,6 +904,7 @@ async function autopsyStart() {
   if (state.section === "playbooks" && window.SOCifyAutopsy.procedureLibrary) return window.SOCifyAutopsy.procedureLibrary();
   if (state.section === "team") return window.SOCifyAutopsy.team();
   if (state.section === "integrations" && window.SOCifyIntake) return window.SOCifyIntake.page();
+  if (state.section === "mssp" && window.SOCifyMssp) return window.SOCifyMssp.page();
   if (state.section === "my-tasks") {
     begin("my-tasks");
     if(window.SOCifyWorkspace?.selection.required && !window.SOCifyWorkspace.selection.case_ids.length) {
