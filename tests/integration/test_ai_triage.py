@@ -190,7 +190,7 @@ def model_server(app):
         AI_PROVIDER="local",
         AI_ENDPOINT=f"http://127.0.0.1:{server.server_port}",
         AI_MODEL="llama3.1:8b",
-        AI_API_KEY="local-key",
+        AI_API_KEY="local-key",  # pragma: allowlist secret - synthetic test key
         AI_ALLOW_REMOTE=False,
         AI_TIMEOUT_SECONDS=10,
     )
@@ -273,7 +273,7 @@ def test_a_remote_endpoint_is_refused_unless_the_operator_allows_it(app, client,
     with pytest.raises(ai_provider.ProviderError) as refused:
         ai_provider.run(app.config, {"items": []})
     assert refused.value.code == "AI_ENDPOINT_NOT_LOCAL"
-    app.config.update(AI_ENDPOINT="http://user:secret@127.0.0.1:1")
+    app.config.update(AI_ENDPOINT="http://user:secret@127.0.0.1:1")  # pragma: allowlist secret - the refused credential-in-URL case
     with pytest.raises(ai_provider.ProviderError) as invalid:
         ai_provider.run(app.config, {"items": []})
     assert invalid.value.code == "AI_ENDPOINT_INVALID"
