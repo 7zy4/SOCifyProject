@@ -120,6 +120,8 @@ def test_old_document_request_started_during_navigation_is_retired():
             lambda: (
                 any(request.url.endswith("/held-current") for request in journey.pending)
                 and not any(request.url.endswith("/held-old") for request in journey.pending)
+                # The request event can arrive before Playwright hands the route to the handler.
+                and "held-current" in held
             ),
             5,
             pause=playwright_pause(page),

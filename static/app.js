@@ -84,8 +84,15 @@ function signInAgainURL(idle = false) {
   return `/login?next=${encodeURIComponent(location.pathname + location.search)}${idle ? "&reason=idle" : ""}`;
 }
 
+let signingInAgain = false;
 function recoverSession({ idle = false } = {}) {
-  if (!state.user || !window.SOCifyDrafts?.hasChanges()) { window.location.assign(signInAgainURL(idle)); return; }
+  // Several requests can find the ended session at once; one navigation to sign-in, so none aborts another.
+  if (!state.user || !window.SOCifyDrafts?.hasChanges()) {
+    if (signingInAgain) return;
+    signingInAgain = true;
+    window.location.assign(signInAgainURL(idle));
+    return;
+  }
   const existing = document.getElementById("session-recovery");
   if (existing) { if (!existing.open) existing.showModal(); return; }
   const principal = { id: state.user.id, workspace_id: state.user.workspace_id };

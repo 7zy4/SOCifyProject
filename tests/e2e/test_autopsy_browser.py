@@ -218,7 +218,7 @@ def test_local_sample_manual_reputation_and_team_assignment_browser(app):
             page.get_by_role("link", name="الفريق", exact=True).click()
             page.locator("input[name=email]").fill("invited-investigator@example.test")
             page.locator("input[name=role]").fill("محقق")
-            page.locator("form").filter(has=page.locator("input[name=email]")).get_by_role("button", name="حفظ", exact=True).click()
+            page.locator("form").filter(has=page.locator("input[name=email]")).get_by_role("button", name="إنشاء دعوة", exact=True).click()
             invite = page.get_by_role("dialog").locator("input[readonly]")
             invite.wait_for()
             invitation_url = invite.input_value()
