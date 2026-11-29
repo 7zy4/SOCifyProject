@@ -21,6 +21,26 @@ from .operational import case_visible
 from .security import cipher, has_permission
 from .timeutils import iso_now, parse_timestamp, utc_now
 
+# The isolated renderer's budgets. Operators on slow hardware or with very large cases raise them; the bounds keep a
+# typo from disabling the limit (a value outside them, or not a number, falls back to the default).
+ANALYSIS_LIMITS = {
+    "SOCIFY_ANALYSIS_TIMEOUT_SECONDS": (50, 20, 600),  # wall clock for one report, seconds
+    "SOCIFY_ANALYSIS_CPU_SECONDS": (40, 15, 600),  # CPU seconds the report process may use
+}
+
+
+def analysis_limit(name: str) -> int:
+    default, low, high = ANALYSIS_LIMITS[name]
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if low <= value <= high else default
+
+
+def report_timeout() -> int:
+    return analysis_limit("SOCIFY_ANALYSIS_TIMEOUT_SECONDS")
+
 
 def deny_network(*args, **kwargs):
     raise PermissionError("Network access is disabled for SOCify local analysis")
@@ -41,7 +61,94 @@ def read_artifact(path, maximum=20 * 1024 * 1024):
         return result
 
 
-def compute_artifacts(payload, operation, formats, timeout, isolated_container=False):
+class AnalysisChild:
+    """One isolated analysis process, for exactly one request.
+
+    The process starts before its request exists: it loads its interpreter and the selected engine, then waits on
+    stdin. Only after reading the request does it apply its resource limits, Landlock and seccomp and compute, exactly
+    as a process started on demand. The analysis service keeps the next report process waiting this way, so a report
+    no longer pays for interpreter start-up and cold imports (seconds on a loaded host, and the first report after a
+    restart used to time out once)."""
+
+    def __init__(self, operation, isolated_container=False):
+        if sys.platform != "linux":
+            raise AnalysisUnavailableError("Local analysis requires Linux isolation; start the Docker analysis service and set SOCIFY_ANALYSIS_SOCKET")
+        self.operation = operation
+        self._scratch = tempfile.TemporaryDirectory(prefix="socify-local-report-")
+        self.directory = Path(self._scratch.name)
+        root = str(Path(__file__).resolve().parent.parent)
+        environment = {
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "PYTHONPATH": os.pathsep.join([root, sysconfig.get_path("purelib")]),
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": str(self.directory),
+            "XDG_CACHE_HOME": str(self.directory / "cache"),
+            "SOCIFY_ANALYSIS_OPERATION": operation,
+            "SOCIFY_ANALYSIS_OUTPUT": str(self.directory),
+            "SOCIFY_ANALYSIS_CPU_SECONDS": str(analysis_limit("SOCIFY_ANALYSIS_CPU_SECONDS")),
+        }
+        if isolated_container:
+            environment["SOCIFY_ISOLATED_ANALYSIS_CONTAINER"] = "1"
+        try:
+            self.process = subprocess.Popen(  # nosec B603
+                ["/proc/self/exe", "-m", "socify.analysis_sandbox"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=environment,
+                cwd=root,
+                shell=False,
+            )
+        except OSError as exc:
+            self._scratch.cleanup()
+            raise AnalysisUnavailableError("The Linux analysis process could not start; verify procfs or use the isolated Docker analysis service") from exc
+
+    def waiting(self) -> bool:
+        """Whether the process is still alive and has not been given a request."""
+        return self.process.poll() is None and self.process.stdin is not None and not self.process.stdin.closed
+
+    def run(self, encoded, formats, timeout):
+        """Hand the request over, wait for the result within ``timeout`` and remove the scratch directory."""
+        try:
+            try:
+                self.process.communicate(input=encoded, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("Local analysis exceeded its time limit") from exc
+            if self.process.returncode != 0 or not (self.directory / "done").exists():
+                diagnostic = self.directory / "diagnostic.json"
+                if diagnostic.exists():
+                    try:
+                        safe = json.loads(read_artifact(diagnostic, 1024))
+                        logging.getLogger(__name__).error(
+                            "analysis_child_failed operation=%s phase=%s error_type=%s errno=%s",
+                            self.operation,
+                            safe.get("phase"),
+                            safe.get("error_type"),
+                            safe.get("errno"),
+                        )
+                    except (ValueError, OSError):
+                        pass
+                raise ValueError("Local analysis failed to enforce its operating-system boundary or compute the result")
+            return {kind: read_artifact(self.directory / kind) for kind in formats}
+        finally:
+            self.close()
+
+    def close(self):
+        """Stop the process if it still runs and remove its scratch directory."""
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        if self.process.stdin is not None and not self.process.stdin.closed:
+            self.process.stdin.close()
+        self._scratch.cleanup()
+
+
+def compute_artifacts(payload, operation, formats, timeout, isolated_container=False, child=None):
+    """Compute in an isolated process. ``child`` is a waiting AnalysisChild for this operation (the analysis service's
+    prepared report process); without one, a process is started for the request."""
     if operation not in {"report", "sample", "probe", "yara_validation"} or set(formats) - {
         "json",
         "html",
@@ -62,60 +169,17 @@ def compute_artifacts(payload, operation, formats, timeout, isolated_container=F
         raise ValueError("Analysis request exceeds the configured limit")
     if sys.platform != "linux":
         raise AnalysisUnavailableError("Local analysis requires Linux isolation; start the Docker analysis service and set SOCIFY_ANALYSIS_SOCKET")
-    with tempfile.TemporaryDirectory(prefix="socify-local-report-") as directory:
-        root = str(Path(__file__).resolve().parent.parent)
-        environment = {
-            "PATH": "/usr/bin:/bin",
-            "LANG": "C.UTF-8",
-            "LC_ALL": "C.UTF-8",
-            "PYTHONPATH": os.pathsep.join([root, sysconfig.get_path("purelib")]),
-            "PYTHONNOUSERSITE": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "TMPDIR": directory,
-            "XDG_CACHE_HOME": str(Path(directory) / "cache"),
-            "SOCIFY_ANALYSIS_OPERATION": operation,
-            "SOCIFY_ANALYSIS_OUTPUT": directory,
-        }
-        if isolated_container:
-            environment["SOCIFY_ISOLATED_ANALYSIS_CONTAINER"] = "1"
-        try:
-            process = subprocess.run(  # nosec B603
-                ["/proc/self/exe", "-m", "socify.analysis_sandbox"],
-                input=encoded,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=timeout,
-                env=environment,
-                cwd=root,
-                check=False,
-                shell=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError("Local analysis exceeded its time limit") from exc
-        except OSError as exc:
-            raise AnalysisUnavailableError("The Linux analysis process could not start; verify procfs or use the isolated Docker analysis service") from exc
-        if process.returncode != 0 or not (Path(directory) / "done").exists():
-            diagnostic = Path(directory) / "diagnostic.json"
-            if diagnostic.exists():
-                try:
-                    safe = json.loads(read_artifact(diagnostic, 1024))
-                    logging.getLogger(__name__).error(
-                        "analysis_child_failed operation=%s phase=%s error_type=%s errno=%s",
-                        operation,
-                        safe.get("phase"),
-                        safe.get("error_type"),
-                        safe.get("errno"),
-                    )
-                except (ValueError, OSError):
-                    pass
-            raise ValueError("Local analysis failed to enforce its operating-system boundary or compute the result")
-        return {kind: read_artifact(Path(directory) / kind) for kind in formats}
+    if child is None or child.operation != operation or not child.waiting():
+        if child is not None:
+            child.close()
+        child = AnalysisChild(operation, isolated_container)
+    return child.run(encoded, formats, timeout)
 
 
-def compute_report(payload, timeout=50):
+def compute_report(payload, timeout=None):
     from .autopsy_report_render import FORMATS
 
-    return compute_artifacts(payload, "report", FORMATS, timeout)
+    return compute_artifacts(payload, "report", FORMATS, timeout or report_timeout())
 
 
 def compute_sample(payload, timeout=30):

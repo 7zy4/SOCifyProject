@@ -41,7 +41,20 @@ def test_an_assigned_case_reaches_its_analyst_and_not_the_person_who_assigned_it
     [item] = inbox["items"]
     assert item["kind"] == "case_assigned" and item["case"]["reference"] == case["reference"] and item["actor_name"] and not item["read"]
     stored = database.execute("SELECT * FROM notifications").fetchone()
-    assert set(dict(stored)) == {"id", "workspace_id", "user_id", "kind", "case_id", "intake_alert_id", "actor_id", "dedup_key", "created_at", "read_at"}
+    assert set(dict(stored)) == {
+        "id",
+        "workspace_id",
+        "user_id",
+        "kind",
+        "case_id",
+        "intake_alert_id",
+        "actor_id",
+        "dedup_key",
+        "created_at",
+        "read_at",
+        "detail",
+    }
+    assert stored["detail"] is None  # only fixed keys (a regulatory step) ever go there, never free text
     assert client.post(f"/api/notifications/{item['id']}/read").status_code == 200
     assert _inbox(client)["unread"] == 0
     login_as("instructor")
@@ -166,3 +179,38 @@ def test_only_a_manager_reassigns_a_case_and_the_new_analyst_can_open_it(client,
     assert client.patch(f"/api/incidents/{case['id']}", json={"version": version, "assignee": user_ids["instructor"]}).status_code == 200
     login_as("instructor")
     assert client.get(f"/api/cases/{case['id']}").status_code == 200
+
+
+def test_regulatory_deadlines_ring_the_bell_once_when_due_soon_and_once_when_overdue(app, client, database, login_as, user_ids):
+    from socify.compliance import check_regulatory_deadlines
+
+    login_as("soc_manager")
+    settings = {
+        "regulators": ["nca", "sama"],
+        "cloud_role": "none",
+        "deadlines": {"nca": {"initial": 60, "report": None, "closure": None}, "sama": {"initial": 600}},
+    }
+    assert client.put("/api/compliance/settings", json=settings).status_code == 200
+    case = _case(client, severity="high", assignee=user_ids["analyst"])
+    started = utc_now() - timedelta(minutes=50)
+    database.execute("UPDATE incident_cases SET created_at = ? WHERE id = ?", (started.isoformat().replace("+00:00", "Z"), case["id"]))
+    with app.app_context():
+        # 10 minutes before the NCA initial notice: due soon (SAMA's 10-hour clock is still running quietly).
+        assert check_regulatory_deadlines() >= 2
+        assert check_regulatory_deadlines() == 0
+    login_as("analyst")
+    items = [item for item in _inbox(client)["items"] if item["kind"].startswith("regulatory_")]
+    assert [(item["kind"], item["detail"]["regulator"], item["detail"]["step"]) for item in items] == [("regulatory_due_soon", "nca", "initial")]
+    assert items[0]["case"]["id"] == case["id"]
+    with app.app_context():
+        later = utc_now() + timedelta(minutes=30)
+        assert check_regulatory_deadlines(later) >= 2
+        assert check_regulatory_deadlines(later) == 0
+    kinds = [item["kind"] for item in _inbox(client)["items"] if item["kind"].startswith("regulatory_")]
+    assert kinds.count("regulatory_overdue") == 1 and kinds.count("regulatory_due_soon") == 1
+    login_as("soc_manager")
+    assert {item["kind"] for item in _inbox(client)["items"]} >= {"regulatory_due_soon", "regulatory_overdue"}
+    # Recording the step ends the alarms: no new notification after the notice is recorded.
+    assert client.post(f"/api/cases/{case['id']}/compliance/gates", json={"gate": "nca_initial_notification"}).status_code == 201
+    with app.app_context():
+        assert check_regulatory_deadlines(utc_now() + timedelta(minutes=45)) == 0

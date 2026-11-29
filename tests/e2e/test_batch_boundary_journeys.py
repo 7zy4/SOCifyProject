@@ -72,7 +72,7 @@ def test_analyst_only_uses_the_granted_batch(app, language, scenario):
         expect(j.page.locator("main")).not_to_contain_text("sensitive.json")
         expect(j.page.get_by_role("link", name=j.text("التقارير والمراجعة"), exact=True)).to_have_count(0)
         if scenario == "batch-export-boundary":
-            label = j.page.evaluate("() => SOCifyLocale.template`${'CSV'} | بيانات وصفية محجوبة`")
+            label = j.page.evaluate("() => `CSV | ${SOCifyLocale.text('بيانات وصفية محجوبة')}`")
             with j.page.expect_download() as exported:
                 j.page.get_by_role("link", name=label, exact=True).click()
             content = Path(exported.value.path()).read_text(encoding="utf-8-sig")

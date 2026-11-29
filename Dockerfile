@@ -12,6 +12,9 @@ RUN groupadd --gid 10001 socify && useradd --uid 10001 --gid socify --no-create-
 COPY --from=builder /venv /venv
 WORKDIR /app
 COPY --chown=socify:socify . .
+# Byte-compile once at build time: every isolated analysis run is a fresh interpreter that would otherwise recompile
+# the SOCify modules it imports (PYTHONDONTWRITEBYTECODE stops it caching them at run time).
+RUN python -m compileall -q -j 0 /app/socify /app/scripts
 USER socify
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health/ready', timeout=3).read()"]
@@ -20,7 +23,10 @@ CMD ["gunicorn", "--config", "gunicorn.conf.py", "app:app"]
 FROM runtime AS analysis
 HEALTHCHECK NONE
 USER root
-RUN --mount=type=secret,id=build_ca,mode=0444 build_ca_path=/etc/ssl/certs/ca-certificates.crt; if [ -f /run/secrets/build_ca ]; then build_ca_path=/run/secrets/build_ca; fi; apt-get -o Acquire::https::CaInfo="$build_ca_path" update && apt-get -o Acquire::https::CaInfo="$build_ca_path" install --yes --no-install-recommends libseccomp2 && rm -rf /var/lib/apt/lists/* /data
+RUN --mount=type=secret,id=build_ca,mode=0444 build_ca_path=/etc/ssl/certs/ca-certificates.crt; if [ -f /run/secrets/build_ca ]; then build_ca_path=/run/secrets/build_ca; fi; apt-get -o Acquire::https::CaInfo="$build_ca_path" update && apt-get -o Acquire::https::CaInfo="$build_ca_path" install --yes --no-install-recommends libseccomp2 fontconfig && rm -rf /var/lib/apt/lists/* /data
+# Warm the system Fontconfig cache at build time, in the read-only image: the report process may read
+# /var/cache/fontconfig inside its Landlock boundary, so no render spends CPU scanning the font directories.
+RUN fc-cache -f && test -n "$(ls -A /var/cache/fontconfig)"
 ENV SOCIFY_ISOLATED_ANALYSIS_CONTAINER=1
 USER socify
 ENTRYPOINT ["env", "-u", "SOCIFY_DATABASE"]

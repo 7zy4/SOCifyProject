@@ -102,6 +102,6 @@ def test_unavailable_process_reports_actionable_diagnostic(monkeypatch):
 
     monkeypatch.delenv("SOCIFY_ANALYSIS_SOCKET", raising=False)
     monkeypatch.setattr("socify.autopsy_worker.sys.platform", "linux")
-    monkeypatch.setattr("socify.autopsy_worker.subprocess.run", unavailable)
+    monkeypatch.setattr("socify.autopsy_worker.subprocess.Popen", unavailable)
     with pytest.raises(AnalysisUnavailableError, match="verify procfs"):
         compute_artifacts({}, "probe", ["probe"], 1)

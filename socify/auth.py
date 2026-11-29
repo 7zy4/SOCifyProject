@@ -42,6 +42,15 @@ def _active_user() -> dict[str, Any]:
     return user
 
 
+DELEGATE_ACCOUNT_MESSAGE = "اسم الحساب المرتبط وكلمة مروره ومصادقته تدار في فريق مزود الخدمة"
+
+
+def _delegate_account_refused():
+    """A linked MSSP account is a passwordless copy of its provider-side account, kept in step from it: its name,
+    password and MFA are changed there, never in the client team (same code as API tokens refuse it with)."""
+    return error_response("DELEGATE_ACCOUNT_MANAGED", DELEGATE_ACCOUNT_MESSAGE, 409)
+
+
 def _bounded_utf8(value: object, maximum: int) -> TypeGuard[str]:
     try:
         return isinstance(value, str) and len(value.encode()) <= maximum
@@ -562,6 +571,13 @@ def me():
 
     user = _active_user()
     permissions = effective_permissions(user)
+    user = {**user, "is_delegate": bool(user.get("delegate_of"))}
+    if user["is_delegate"]:
+        from .mssp import affiliations
+
+        # The shell shows the person's own name, and under it the role and the provider they act for. The account's
+        # address is a reserved placeholder and is not sent.
+        user.update(email=None, provider_name=affiliations([int(user["id"])]).get(int(user["id"])))
     body: dict[str, Any] = {"user": user, "permissions": sorted(permissions), "csrf_token": generate_csrf()}
     notice = session.pop("security_notice", None)
     if isinstance(notice, dict):
@@ -607,6 +623,8 @@ def revoke_session(session_id: int):
 @auth_api.put("/api/profile/display-name")
 @login_required
 def update_display_name():
+    if _active_user().get("delegate_of"):
+        return _delegate_account_refused()
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or set(data) != {"name_ar", "name_en"}:
         return error_response("INVALID_DISPLAY_NAME", "أدخل اسم العرض بالعربية والإنجليزية", 422)
@@ -617,10 +635,14 @@ def update_display_name():
             return error_response("INVALID_DISPLAY_NAME", "اسم العرض يجب ألا يتجاوز 100 محرف دون محارف تحكم", 422)
         values[key] = value.strip()
     with transaction():
-        get_db().execute(
+        updated = get_db().execute(
             "UPDATE users SET name_ar=?, name_en=? WHERE id=? AND workspace_id=?",
             (values["name_ar"], values["name_en"], actor_id(), int(_active_user()["workspace_id"])),
         )
+        if updated.rowcount == 1:
+            # The person's linked accounts in client teams are copies of this account: they carry the same names, so a
+            # client team never shows an MSSP analyst under an old name (the copies refuse their own name changes).
+            get_db().execute("UPDATE users SET name_ar=?, name_en=? WHERE delegate_of=?", (values["name_ar"], values["name_en"], actor_id()))
         record_audit(get_db(), "update", "display_name", actor_id(), details=values)
     return jsonify(values)
 
@@ -628,6 +650,8 @@ def update_display_name():
 @auth_api.post("/api/profile/password")
 @login_required
 def change_password():
+    if _active_user().get("delegate_of"):
+        return _delegate_account_refused()
     data = _payload()
     current = data.get("current_password")
     new = data.get("new_password")
@@ -656,6 +680,8 @@ def change_password():
 @auth_api.post("/api/auth/mfa/enroll")
 @login_required
 def mfa_enroll():
+    if _active_user().get("delegate_of"):
+        return _delegate_account_refused()
     if _reauthentication_blocked(actor_id()):
         return _reauthentication_limited(actor_id())
     supplied = _payload().get("current_password")
@@ -700,6 +726,8 @@ def mfa_status():
 @auth_api.post("/api/auth/mfa/verify")
 @login_required
 def mfa_verify():
+    if _active_user().get("delegate_of"):
+        return _delegate_account_refused()
     identity, address = f"mfa-verification:{actor_id()}", request.remote_addr or "unknown"
     if _rate_limited(identity, address):
         return error_response("RATE_LIMITED", "محاولات تحقق كثيرة؛ انتظر ثم أعد المحاولة", 429)
@@ -731,6 +759,8 @@ def mfa_verify():
 @auth_api.delete("/api/auth/mfa")
 @login_required
 def mfa_disable():
+    if _active_user().get("delegate_of"):
+        return _delegate_account_refused()
     if _reauthentication_blocked(actor_id()):
         return _reauthentication_limited(actor_id())
     data = _payload()
@@ -747,28 +777,53 @@ def mfa_disable():
     return "", 204
 
 
+ADMIN_USERS = (
+    "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, role, team, is_active, created_at, last_login, delegate_of, "
+    "EXISTS (SELECT 1 FROM mfa_enrollments m WHERE m.user_id = users.id AND m.enabled = 1) AS mfa_enabled "
+    "FROM users WHERE workspace_id = ? AND id = COALESCE(?, id) ORDER BY name"
+)
+
+
+def admin_user_items(workspace: int, user_id: int | None = None) -> list[dict[str, Any]]:
+    """Administration rows of one team (or one of its members), one shape for the list and for an update's answer. A
+    linked MSSP account's address is a reserved placeholder, so it is never sent: the row says whom it acts for."""
+    from .mssp import affiliations
+
+    rows = get_db().execute(ADMIN_USERS, (workspace, user_id)).fetchall()
+    providers = affiliations([row["id"] for row in rows if row["delegate_of"] is not None])
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["is_delegate"] = item.pop("delegate_of") is not None
+        item["mfa_enabled"] = bool(item["mfa_enabled"])
+        item["email"] = None if item["is_delegate"] else item["email"]
+        item["provider_name"] = providers.get(row["id"]) if item["is_delegate"] else None
+        items.append(item)
+    return items
+
+
 @auth_api.get("/api/admin/users")
 @require_permission("users.read")
 def users_list():
-    workspace = int(_active_user()["workspace_id"])
-    rows = (
-        get_db()
-        .execute(
-            "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, role, team, is_active, created_at, last_login FROM users WHERE workspace_id = ? ORDER BY name",
-            (workspace,),
-        )
-        .fetchall()
-    )
-    return jsonify({"items": [dict(row) for row in rows]})
+    return jsonify({"items": admin_user_items(int(_active_user()["workspace_id"]))})
 
 
 @auth_api.patch("/api/admin/users/<int:user_id>")
 @require_permission("users.manage")
 def update_user(user_id: int):
-    row = get_db().execute("SELECT id, role, is_active FROM users WHERE id = ? AND workspace_id = ?", (user_id, int(_active_user()["workspace_id"]))).fetchone()
+    row = (
+        get_db()
+        .execute("SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, int(_active_user()["workspace_id"])))
+        .fetchone()
+    )
     if not row:
         return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
     data = _payload()
+    if row["delegate_of"] is not None and ("role" in data or data.get("is_active") is True):
+        # A linked MSSP account's role and activation follow the provider's grant only; withdrawing it is allowed below.
+        from .teams import DELEGATE_ROLE_MESSAGE
+
+        return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
     updates: dict[str, Any] = {}
     if "role" in data:
         if not isinstance(data["role"], str) or data["role"] not in ROLE_PERMISSIONS:
@@ -784,6 +839,26 @@ def update_user(user_id: int):
         return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
     assignments = ", ".join(f"{field} = ?" for field in updates)
     with transaction():
+        from .teams import native_managers
+
+        demoted = updates.get("role", row["role"]) not in {"soc_manager", "admin"} or updates.get("is_active") == 0
+        last_manager = row["delegate_of"] is None and row["is_active"] and row["role"] in {"soc_manager", "admin"} and demoted
+        if last_manager and native_managers(int(_active_user()["workspace_id"]), excluding=user_id) < 1:
+            return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
+        if updates.get("is_active") == 0 and row["is_active"]:
+            # Deactivating here follows the team page's rules exactly (shared helpers): a linked account is withdrawn by
+            # the team's own manager only, and a member who still holds work is handed over there first.
+            from .teams import DELEGATE_GRANT_MESSAGE, delegate_withdrawal_refused, member_open_work
+
+            if delegate_withdrawal_refused(row, _active_user()):
+                return error_response("DELEGATE_GRANT_MANAGED", DELEGATE_GRANT_MESSAGE, 403)
+            _, open_work = member_open_work(int(_active_user()["workspace_id"]), user_id)
+            if any(open_work.values()):
+                return error_response("HANDOFF_REQUIRED", "سلّم قضايا العضو ومهامه من صفحة الفريق قبل إيقافه", 409, open_work)
+        if row["delegate_of"] is not None and updates.get("is_active") == 0:
+            from .mssp import revoke_delegate
+
+            revoke_delegate(user_id, actor_id(), None)
         get_db().execute(f"UPDATE users SET {assignments} WHERE id = ?", (*updates.values(), user_id))
         if "role" in updates:
             get_db().execute(
@@ -793,12 +868,7 @@ def update_user(user_id: int):
         if updates.get("is_active") == 0:
             get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
         record_audit(get_db(), "update", "user", user_id, details={"fields": list(updates)})
-    updated = (
-        get_db()
-        .execute("SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, role, team, is_active FROM users WHERE id = ?", (user_id,))
-        .fetchone()
-    )
-    return jsonify(dict(updated))
+    return jsonify(admin_user_items(int(_active_user()["workspace_id"]), user_id)[0])
 
 
 @auth_api.delete("/api/admin/users/<int:user_id>/mfa")
@@ -808,9 +878,11 @@ def admin_reset_mfa(user_id: int):
     reason = data.get("reason")
     if not isinstance(reason, str) or len(reason.strip()) < 10:
         return error_response("RESET_REASON_REQUIRED", "يلزم سبب واضح لإعادة ضبط MFA", 422)
-    user = get_db().execute("SELECT id FROM users WHERE id = ? AND workspace_id = ?", (user_id, int(_active_user()["workspace_id"]))).fetchone()
+    user = get_db().execute("SELECT id, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, int(_active_user()["workspace_id"]))).fetchone()
     if not user:
         return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
+    if user["delegate_of"] is not None:
+        return _delegate_account_refused()
     with transaction():
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (user_id,))
         get_db().execute("DELETE FROM mfa_enrollments WHERE user_id = ?", (user_id,))

@@ -9,6 +9,13 @@ from werkzeug.serving import make_server
 from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser
 
 
+def toggle_first_alert(page):
+    """Open or close the first alert. On a phone an alert is a card without the expand column: its rule name is the toggle."""
+    page.locator("[data-alert-row]").first.wait_for()
+    expand = page.locator("button.row-expand").first
+    (expand if expand.is_visible() else page.locator("[data-alert-toggle]").first).click()
+
+
 @pytest.mark.e2e
 @pytest.mark.parametrize("language,theme,width", [("ar", "dark", 1440), ("en", "light", 1440), ("ar", "light", 390), ("en", "dark", 390)])
 def test_uploaded_case_dashboard_dossier_and_explicit_report_answers(app, language, theme, width):
@@ -60,7 +67,7 @@ def test_uploaded_case_dashboard_dossier_and_explicit_report_answers(app, langua
             assert page.locator(".dossier-view:visible").count() == 0
             page.locator("[data-alert-toggle]").first.click()
             page.locator(".dossier-view").wait_for()
-            page.locator("button.row-expand").first.click()
+            toggle_first_alert(page)
             assert page.locator(".dossier-view:visible").count() == 0
             page.locator("[data-alert-toggle]").first.click()
             assert page.locator(".dossier-view").inner_text().find("workstation-23") >= 0
@@ -94,7 +101,7 @@ def test_uploaded_case_dashboard_dossier_and_explicit_report_answers(app, langua
             )
             assert await_data
             page.goto(base + f"/monitoring?q={case['reference']}")
-            page.locator("button.row-expand").first.click()
+            toggle_first_alert(page)
             page.locator(".dossier-view").wait_for()
             assert "Reviewed investigation conclusion" in page.locator('[data-dossier-section="decisions"]').inner_text()
             assert page.locator('[data-dossier-section="decisions"] th[scope="row"]').count() == 10

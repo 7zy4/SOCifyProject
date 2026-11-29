@@ -4,11 +4,11 @@ window.SOCifyInsights = (() => {
   const t = (ar, en) => SOCifyLocale.language === "ar" ? ar : en;
   const n = value => new Intl.NumberFormat(SOCifyLocale.locale).format(value);
   const label = value => autopsyLabel(value);
-  const time = value => value ? formatTime(value) : "—";
+  const time = value => value ? timeNode(value) : "—";
   const duration = value => value === null ? "—" : value < 60 ? `${n(Math.round(value))} ${t("ث", "s")}` : value < 3600 ? `${n(Math.round(value/60))} ${t("د", "min")}` : `${n(Math.round(value/360)/10)} ${t("س", "h")}`;
   const userText = value => node("span", {"data-user-content":"true", text:value || "—"});
   function definition(items) {
-    return node("dl", {class:"insight-facts"}, items.flatMap(([title,value]) => [node("dt", {text:title}), node("dd", {}, value instanceof Node ? value : userText(value))]));
+    return node("dl", {class:"insight-facts"}, items.flatMap(([title,value]) => [node("dt", ...labelled({}, title)), node("dd", {}, value instanceof Node ? value : userText(value))]));
   }
   function logonType(value) {
     const types={interactive:["دخول تفاعلي","Interactive"],network_logon:["دخول عبر الشبكة","Network"],batch_logon:["دخول مهمة مجدولة","Batch"],service_logon:["دخول خدمة","Service"],unlock_logon:["فتح القفل","Unlock"],network_cleartext:["مصادقة شبكة بكلمة مرور غير مجزأة","Network cleartext"],new_credentials:["بيانات اعتماد جديدة","New credentials"],remote_interactive:["دخول تفاعلي عن بُعد","Remote interactive"],cached_interactive:["دخول تفاعلي ببيانات مخزنة","Cached interactive"],cached_remote_interactive:["دخول بعيد ببيانات مخزنة","Cached remote interactive"],cached_unlock:["فتح القفل ببيانات مخزنة","Cached unlock"]};
@@ -16,7 +16,7 @@ window.SOCifyInsights = (() => {
   }
   function detailRows(items) {
     return items.map(([name,value])=>node("tr",{},[
-        node("th",{scope:"row",text:name}),
+        node("th",{scope:"row"},name),
         node("td",{},value instanceof Node?value:node("span",{"data-user-content":"true",dir:"auto",text:value===null||value===undefined||value===""?"—":typeof value==="object"?JSON.stringify(value):String(value)}))
       ]));
   }
@@ -36,7 +36,7 @@ window.SOCifyInsights = (() => {
     for(const content of inspection.decoded) {
       rows.push([t("الحقل المرمّز", "Encoded field"),content.field]);
       for(const layer of content.layers) {
-        rows.push([`${t("الطبقة", "Layer")} ${n(layer.depth)} | ${layer.encoding}`,node("pre",{dir:"auto",tabindex:0,"data-user-content":"true",text:layer.text==="[REDACTED]"?t("محجوبة", "Redacted"):layer.text})]);
+        rows.push([metaLine([`${t("الطبقة", "Layer")} ${n(layer.depth)}`,node("bdi",{dir:"ltr",text:layer.encoding})],""),node("pre",{dir:"auto",tabindex:0,"data-user-content":"true",text:layer.text==="[REDACTED]"?t("محجوبة", "Redacted"):layer.text})]);
       }
       if(content.depth_limit_reached)rows.push([t("حد الطبقات", "Layer limit"),t("4 طبقات", "4 layers")]);
     }
@@ -48,7 +48,7 @@ window.SOCifyInsights = (() => {
     async function load(page=1) {
       const data=await api(`/api/cases/${caseId}/content-inspection?page=${page}`);
       const items=data.items.map(item=>{
-        const detail=node("details",{class:"evidence-event"},node("summary",{"data-user-content":"true",text:`#${item.event_id} | ${item.title}`}));
+        const detail=node("details",{class:"evidence-event"},node("summary",{},metaLine([node("bdi",{dir:"ltr",text:`#${item.event_id}`}),node("bdi",{dir:"auto","data-user-content":"true",text:item.title})],"")));
         detail.append(detailTable(t("نتائج الفحص", "Inspection results"),inspectionRows(item.inspection)));
         return detail;
       });
@@ -200,7 +200,7 @@ window.SOCifyInsights = (() => {
       const show = index => {
         const bucket = buckets[index];
         const dates = bucket.start === bucket.end ? chartDate(bucket.start) : `${chartDate(bucket.start)} - ${chartDate(bucket.end)}`;
-        detail.textContent = `${dates} | ${t("أنشئت", "Opened")} ${n(bucket.opened)} | ${t("أغلقت", "Closed")} ${n(bucket.closed)}`;
+        detail.replaceChildren(metaLine([dates, `${t("أنشئت", "Opened")} ${n(bucket.opened)}`, `${t("أغلقت", "Closed")} ${n(bucket.closed)}`], ""));
         [...columns.children].forEach((item, i) => {
           item.classList.toggle("selected", i === index);
           item.setAttribute("aria-pressed", String(i === index));
@@ -321,12 +321,14 @@ window.SOCifyInsights = (() => {
   // AI triage for the period: how much ran, how fast, how often people accepted it, and the time it saved by the team's own estimate.
   function aiPanel(ai) {
     const percent = value => value == null ? "—" : `${n(Math.round(value * 100))}%`;
-    const body = node("div", {class:"panel-body"}, node("dl", {class:"performance-attention ai-measures"}, [
+    // Four counters in the same card row as the top of the page: label above, figure below, never a label at one edge
+    // of a wide row and its number at the other.
+    const body = node("div", {class:"panel-body"}, node("div", {class:"insight-counters ai-measures"}, [
       [t("فرز مكتمل", "Completed triage"), n(ai.completed)],
       [t("الوسيط الزمني", "Median time"), ai.median_seconds == null ? "—" : `${n(ai.median_seconds)} ${t("ث", "s")}`],
       [t("نسبة الاعتماد", "Acceptance rate"), percent(ai.acceptance_rate)],
       [t("ساعات موفرة تقديرًا", "Estimated hours saved"), n(ai.estimated_hours_saved)],
-    ].flatMap(([title,value]) => [node("dt", {text:title}),node("dd", {text:value})])));
+    ].map(([title,value]) => node("div", {class:"insight-counter"}, [node("span", {text:title}),node("strong", {dir:"ltr",text:value})]))));
     body.append(node("p", {class:"panel-caption", text:t(`التقدير = النتائج المعتمدة × ${ai.manual_minutes} دقيقة للفرز اليدوي، كما حددها الفريق`, `Estimate = accepted results × ${ai.manual_minutes} minutes of manual triage, as set by the team`)}));
     return panel(t("الفرز الذكي", "AI triage"), body, true);
   }
@@ -359,8 +361,8 @@ window.SOCifyInsights = (() => {
       }
       const queueTitle = data.queue_kind === "closed" ? t("القضايا المغلقة", "Closed cases") : data.queue_kind === "awaiting_review" ? t("بانتظار المراجعة", "Awaiting review") : t("قائمة المتابعة", "Work queue");
       const emptyQueue = data.queue_kind === "closed" ? t("لا قضايا مغلقة خلال الفترة", "No cases closed in this period") : data.queue_kind === "awaiting_review" ? t("لا قضايا بانتظار المراجعة", "No cases awaiting review") : t("لا قضايا نشطة", "No active cases");
-      const queueContent = data.queue.length ? table([{label:t("القضية", "Case"),value:r=>node("a",{href:`/cases/${r.id}${data.queue_kind === "awaiting_review" ? "?tab=reports" : ""}`,text:`${r.reference} | ${r.title}`})},{label:t("الخطورة", "Severity"),value:r=>autopsyBadge(r.severity)},{label:t("المسؤول", "Owner"),value:r=>personChip(r.assignee_name)},{label:t("الحالة", "Status"),value:r=>autopsyBadge(r.status, "case")},{label:data.queue_kind === "closed" ? t("الإغلاق", "Closed at") : t("الموعد", "Deadline"),value:r=>time(data.queue_kind === "closed" ? r.closed_at : r.sla_due_at)}],data.queue) : emptyState(emptyQueue,null,[linkedButton(t("إدارة القضايا", "Case management"),"/cases")]);
-      const queuePanel = panel(`${queueTitle} | ${n(data.queue_total)}`, queueContent, true);
+      const queueContent = data.queue.length ? table([{label:t("القضية", "Case"),value:r=>node("a",{class:"case-link cell-title",href:`/cases/${r.id}${data.queue_kind === "awaiting_review" ? "?tab=reports" : ""}`},[node("bdi",{class:"case-reference",dir:"ltr",text:r.reference}),node("span",{"data-user-content":"true",text:r.title})])},{label:t("الخطورة", "Severity"),value:r=>autopsyBadge(r.severity)},{label:t("المسؤول", "Owner"),value:r=>personChip(r.assignee_name)},{label:t("الحالة", "Status"),value:r=>autopsyBadge(r.status, "case")},{label:data.queue_kind === "closed" ? t("الإغلاق", "Closed at") : t("الموعد", "Deadline"),value:r=>time(data.queue_kind === "closed" ? r.closed_at : r.sla_due_at)}],data.queue) : emptyState(emptyQueue,null,[linkedButton(t("إدارة القضايا", "Case management"),"/cases")]);
+      const queuePanel = panel(metaLine([queueTitle, n(data.queue_total)], ""), queueContent, true);
       queuePanel.id = "performance-cases";
       queuePanel.setAttribute("aria-label",queueTitle);
       if(data.queue_pages > 1) {
@@ -372,7 +374,7 @@ window.SOCifyInsights = (() => {
         queuePanel.append(paging);
       }
       root.append(queuePanel);
-      if(data.tasks.length) root.append(panel(`${t("المهام المعلقة", "Pending tasks")} | ${n(data.task_total)}`,stackedTable([{label:t("المهمة", "Task"),value:r=>node("a",{href:`/cases/${r.case_id}?tab=summary#case-task-${r.id}`,text:r.display_title})},{label:t("القضية", "Case"),value:r=>node("a",{href:`/cases/${r.case_id}`,"data-user-content":"true",text:`${r.case_reference} | ${r.case_title}`})},{label:t("الحالة", "Status"),value:r=>label(r.status)}],data.tasks),true));
+      if(data.tasks.length) root.append(panel(metaLine([t("المهام المعلقة", "Pending tasks"),n(data.task_total)],""),stackedTable([{label:t("المهمة", "Task"),value:r=>node("a",{href:`/cases/${r.case_id}?tab=summary#case-task-${r.id}`,text:r.display_title})},{label:t("القضية", "Case"),value:r=>node("a",{href:`/cases/${r.case_id}`},metaLine([node("bdi",{dir:"ltr",text:r.case_reference}),node("bdi",{dir:"auto","data-user-content":"true",text:r.case_title})],""))},{label:t("الحالة", "Status"),value:r=>label(r.status)}],data.tasks),true));
       if(data.task_total>50)root.append(linkedButton(t("إدارة القضايا", "Case management"),"/cases"));
       finish(root);
       if(location.hash === "#performance-cases") {queuePanel.tabIndex=-1;queuePanel.focus({preventScroll:true});queuePanel.scrollIntoView({block:"start"});}
@@ -391,7 +393,7 @@ window.SOCifyInsights = (() => {
       [t("الخطورة", "Severity"),autopsyBadge(data.alert.severity)],
       [t("سبب الكشف", "Detection reason"),data.alert.reason],
       [t("وقت الكشف", "Detection time"),time(data.alert.detected_at)],
-      [t("القضية", "Case"),node("a",{href:`/cases/${item.case_id}`,text:[data.case.reference,caseTitle].filter(Boolean).join(" | ")})],
+      [t("القضية", "Case"),node("a",{href:`/cases/${item.case_id}`},metaLine([data.case.reference?node("bdi",{dir:"ltr",text:data.case.reference}):null,caseTitle?node("bdi",{dir:"auto","data-user-content":"true",text:caseTitle}):null],""))],
       [t("حالة القضية", "Case status"),label(data.case.status)],
       [t("المسؤول", "Owner"),owner],
       [t("السجلات المرتبطة", "Linked events"),linkedEvents],
@@ -400,14 +402,14 @@ window.SOCifyInsights = (() => {
       [t("نتيجة الهجوم", "Attack outcome"),label(data.review?.attack_outcome||"unknown")],
       ...(data.review?[[t("ملاحظة المحلل", "Analyst note"),data.review.reason]]:[])
     ]);
-    const section=(name,rows,key)=>details.append(node("tbody",{"data-dossier-section":key},[node("tr",{},node("th",{colspan:2,class:"dossier-section",text:name})),...detailRows(rows)]));
+    const section=(name,rows,key)=>details.append(node("tbody",{"data-dossier-section":key},[node("tr",{},node("th",...labelled({colspan:2,class:"dossier-section"},name))),...detailRows(rows)]));
     if(data.assessment){
       const decisions=data.assessment.resolved_questions.map(q=>[SOCifyLocale.text(q.question),SOCifyLocale.text(q.answer_label)]);
       if(data.assessment.executive_note)decisions.push([t("خلاصة التحقيق", "Investigation summary"),data.assessment.executive_note]);
       if(data.assessment.manager_comment)decisions.push([t("ملاحظة المراجع", "Reviewer note"),data.assessment.manager_comment]);
       section(t("قرارات القضية", "Case decisions"),decisions,"decisions");
     }
-    for(const technique of data.techniques)section("MITRE ATT&CK | "+technique.technique_id,[[t("التقنية", "Technique"),technique.technique_id],[t("التقييم", "Assessment"),label(technique.assessment)],[t("الدليل", "Evidence"),technique.reason]],"technique");
+    for(const technique of data.techniques)section(metaLine(["MITRE ATT&CK",node("bdi",{dir:"ltr",text:technique.technique_id})],""),[[t("التقنية", "Technique"),technique.technique_id],[t("التقييم", "Assessment"),label(technique.assessment)],[t("الدليل", "Evidence"),technique.reason]],"technique");
     for(const event of data.events){
       const fields=event.normalized_fields;
       const names={windows_event_id:t("معرف حدث Windows", "Windows event ID"),account_domain:t("نطاق الحساب", "Account domain"),logon_type:t("نوع الدخول", "Logon type"),logon_type_code:t("رمز نوع الدخول", "Logon type code"),authentication_package:t("آلية المصادقة", "Authentication package"),logon_id:t("معرف جلسة الدخول", "Logon session ID"),source_workstation:t("جهاز المصدر", "Source workstation"),logon_status:t("رمز الحالة", "Status code"),logon_substatus:t("رمز الحالة الفرعي", "Substatus code"),outcome:t("النتيجة", "Outcome"),ids_rule:t("معرف قاعدة الرصد", "Sensor rule ID"),ids_priority:t("أولوية الرصد", "Sensor priority"),ids_signature:t("وصف التنبيه", "Alert message"),ids_classification:t("تصنيف التنبيه", "Alert classification"),packet_number:t("رقم الحزمة", "Packet number"),source_timestamp:t("توقيت المصدر", "Source timestamp"),source_port:t("منفذ المصدر", "Source port"),destination_port:t("منفذ الوجهة", "Destination port"),protocol:t("البروتوكول", "Protocol"),process_name:t("العملية", "Process"),parent_process:t("العملية الأم", "Parent process"),command_line:t("سطر الأوامر", "Command line"),file_hash:t("بصمة الملف", "File hash"),runtime_rule:t("قاعدة الرصد", "Sensor rule"),runtime_priority:t("أولوية الرصد", "Sensor priority"),runtime_source:t("مصدر الحدث", "Event source"),sensor_hostname:t("حساس الجمع", "Collector"),process_id:t("معرف العملية", "Process ID"),parent_process_id:t("معرف العملية الأم", "Parent process ID"),process_path:t("مسار العملية", "Process path"),file_path:t("مسار الملف", "File path"),container_id:t("معرف الحاوية", "Container ID"),container_name:t("الحاوية", "Container"),container_image:t("صورة الحاوية", "Container image"),container_image_tag:t("وسم الصورة", "Image tag"),kubernetes_namespace:t("نطاق الحاويات", "Namespace"),kubernetes_pod:t("مجموعة الحاويات", "Pod"),kubernetes_node:t("عقدة التشغيل", "Node")};
@@ -442,7 +444,7 @@ window.SOCifyInsights = (() => {
     if(data.host){
       root.append(node("h3",{"data-user-content":"true",text:data.host}));
       for(const event of data.events){
-        const detail=node("details",{class:"evidence-event"},node("summary",{text:`#${event.id} | ${event.event_time_known?time(event.event_time):"—"} | ${event.process_name||event.username||""}`}));
+        const detail=node("details",{class:"evidence-event"},node("summary",{},metaLine([node("bdi",{dir:"ltr",text:`#${event.id}`}),event.event_time_known?timeNode(event.event_time):"—",event.process_name||event.username?node("bdi",{dir:"ltr","data-user-content":"true",text:event.process_name||event.username}):null],"")));
         detail.append(definition([[t("العملية", "Process"),event.process_name],[t("العملية الأم", "Parent process"),event.parent_process],[t("سطر الأوامر", "Command line"),event.command_line],[t("المصدر", "Source"),event.source_ip],[t("الوجهة", "Destination"),event.destination_ip],[t("الحساب", "Account"),event.username],[t("بصمة الملف", "File hash"),event.file_hash]]));
         root.append(detail);
       }

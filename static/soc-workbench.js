@@ -31,7 +31,8 @@
       label.hidden = !visible;
     });
     const role = document.querySelector("[data-account-role]");
-    if (role && state.user) role.textContent = autopsyLabel(state.user.role);
+    // The role, and for a linked MSSP account the provider it acts for, isolated so an English name keeps its order.
+    if (role && state.user) role.replaceChildren(metaLine([autopsyLabel(state.user.role), state.user.provider_name ? node("bdi", { "data-user-content": "true", text: state.user.provider_name }) : null], ""));
     const group = state.section === "reports" ? "reports" : ["cases", "case"].includes(state.section) ? "cases" : "operations";
     document.querySelectorAll("[data-global-section]").forEach(link => {
       if (link.dataset.globalSection === group) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
@@ -91,7 +92,7 @@
     const sort = node("select",{name:"sort"}, [["detected_at",t("الأحدث أولًا")],["severity",t("الأعلى خطورة")],["rule_name",t("اسم القاعدة")]].map(([value,label])=>node("option",{value,selected:value===(params.get("sort")||"detected_at"),text:label})));
     const form = node("form",{class:"monitoring-toolbar","aria-label":t("مرشحات التنبيهات")},[field(t("بحث"),search),field(t("الخطورة"),severity),field(t("المسؤول"),mine),field(t("الترتيب"),sort),node("button",{type:"submit",class:"button",text:t("تطبيق")})]);
     form.addEventListener("submit",event=>{event.preventDefault();change({q:search.value,severity:severity.value,mine:mine.value,sort:sort.value,direction:sort.value==="rule_name"?"asc":"desc"});});
-    const surface = node("section",{class:"monitoring-surface","aria-label":t("نتائج التنبيهات")},[form,node("div",{class:"monitoring-caption"},[node("p",{text:t("آخر تحديث")+": "+formatTime(data.fetched_at)})])]);
+    const surface = node("section",{class:"monitoring-surface","aria-label":t("نتائج التنبيهات")},[form,node("div",{class:"monitoring-caption"},[node("p",{},metaPair(t("آخر تحديث"),timeNode(data.fetched_at)))])]);
     if (!data.items.length) surface.append(emptyState(t("لا توجد تنبيهات"),null));
     else {
       const body=node("tbody");
@@ -114,7 +115,7 @@
         expand.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
         expand.className="row-expand"; expand.setAttribute("aria-label",t("تفاصيل التنبيه")+" "+item.alert_id);expand.setAttribute("aria-expanded","false");expand.setAttribute("aria-controls",detailId);
         const ruleToggle=node("button",{type:"button",class:"alert-name","data-alert-toggle":"","data-user-content":"true","aria-expanded":"false","aria-controls":detailId,text:item.rule_name||item.reason,onclick:()=>expand.click()});
-        const cells=[expand,autopsyBadge(item.severity),node("time",{datetime:item.detected_at,text:formatTime(item.detected_at)}),node("div",{class:"rule-cell"},[ruleToggle]),node("bdi",{dir:"ltr",text:item.alert_id}),node("div",{},[node("a",{class:"case-link",href:`/cases/${item.case_id}`,text:item.reference}),node("span",{class:"cell-meta",text:autopsyLabel(item.case_status)})]),personChip(item.assignee_name),linkedButton(t("فتح"),`/cases/${item.case_id}`)];
+        const cells=[expand,autopsyBadge(item.severity),timeNode(item.detected_at),node("div",{class:"rule-cell"},[ruleToggle]),node("bdi",{dir:"ltr",text:item.alert_id}),node("div",{},[node("a",{class:"case-link",href:`/cases/${item.case_id}`,text:item.reference}),node("span",{class:"cell-meta",text:autopsyLabel(item.case_status)})]),personChip(item.assignee_name),linkedButton(t("فتح"),`/cases/${item.case_id}`)];
         body.append(node("tr",{"data-alert-row":item.id},cells.map((value,index)=>node("td",{"data-label":[t("التفاصيل"),t("الخطورة"),t("وقت الاكتشاف"),t("اسم القاعدة"),t("معرف التنبيه"),t("القضية"),t("المسؤول"),t("الإجراء")][index]},value))),detail);
       }
       surface.append(node("div",{class:"table-wrap",role:"region",tabindex:0,"aria-label":t("جدول التنبيهات")},node("table",{class:"monitoring-table"},[head,body])));
@@ -143,7 +144,7 @@
     form.addEventListener("submit",e=>{e.preventDefault();location.assign(url(`/${section}`,{case_id:selected?.id,selector_q:search.value,choose:1}));});
     root.append(form);
     if(selected) {
-      const summary=node("div",{class:"context-summary"},[node("div",{},[node("strong",{"data-user-content":"true",text:selected.title}),node("p",{},[node("bdi",{text:selected.reference})," | ",autopsyLabel(selected.status)])]),node("div",{class:"action-row"},[linkedButton(t("فتح التحقيق"),`/cases/${selected.id}`),linkedButton(t("تغيير القضية"),url(`/${section}`,{case_id:selected.id,choose:1}))])]);
+      const summary=node("div",{class:"context-summary"},[node("div",{},[node("strong",{"data-user-content":"true",text:selected.title}),node("p",{},metaLine([node("bdi",{dir:"ltr",text:selected.reference}),autopsyLabel(selected.status)],""))]),node("div",{class:"action-row"},[linkedButton(t("فتح التحقيق"),`/cases/${selected.id}`),linkedButton(t("تغيير القضية"),url(`/${section}`,{case_id:selected.id,choose:1}))])]);
       root.append(summary);
     }
     if(!selected||params.has("choose")||query) {
@@ -155,7 +156,7 @@
         if(permission("cases.create"))list.append(button(t("إنشاء قضية"),()=>autopsyNewCase(false,section==="log-management"?"logs":"overview"),"primary"));
       }
       root.append(list);
-      const pages=node("div",{class:"pagination"},node("p",{text:number(cases.total)+" | "+t("الصفحة")+" "+number(page)}));
+      const pages=node("div",{class:"pagination"},node("p",{},metaLine([number(cases.total),`${t("الصفحة")} ${number(page)}`],"")));
       if(page>1)pages.append(linkedButton(t("السابق"),url(`/${section}`,{case_id:selected?.id,choose:1,selector_q:query,selector_page:page-1})));
       if(page*25<cases.total)pages.append(linkedButton(t("التالي"),url(`/${section}`,{case_id:selected?.id,choose:1,selector_q:query,selector_page:page+1})));
       root.append(pages);
@@ -183,18 +184,21 @@
     const body = node("div", { class: "panel-body" });
     const entries = node("div");
     if (permission("cases.update")) {
-      const typeSel = node("select", { name: "indicator_type" }, [
-        ["email", "Email"],
-        ["ip", "IPv4 / IPv6"],
-        ["cidr", "CIDR Subnet"],
-        ["domain", "Domain"],
-        ["url", "URL"],
-        ["sha256", "SHA-256"],
-      ].map(([v, l]) => node("option", { value: v, text: l })));
-      const valInput = node("input", { name: "value", required: true, maxlength: 512, placeholder: "attacker@evil.example / 203.0.113.0/24" });
+      // Each type shows its own short example; the value is always typed left to right (addresses, hashes, links).
+      const kinds = [
+        ["email", t("بريد إلكتروني"), "attacker@example.com"],
+        ["ip", t("عنوان IP"), "203.0.113.10"],
+        ["cidr", t("نطاق شبكة CIDR"), "203.0.113.0/24"],
+        ["domain", t("نطاق"), "evil.example"],
+        ["url", t("رابط URL"), "https://evil.example/login"],
+        ["sha256", t("بصمة SHA-256"), "e3b0c442…b855"],
+      ];
+      const typeSel = node("select", { name: "indicator_type" }, kinds.map(([v, l]) => node("option", { value: v, text: l })));
+      const valInput = node("input", { name: "value", type: "text", required: true, maxlength: 512, dir: "ltr", autocomplete: "off", spellcheck: "false", placeholder: kinds[0][2] });
+      typeSel.addEventListener("change", () => { valInput.placeholder = kinds.find(([v]) => v === typeSel.value)?.[2] || ""; });
       const sevSel = node("select", { name: "severity" }, ["critical", "high", "medium", "low"].map(v => node("option", { value: v, selected: v === "high", text: autopsyLabel(v) })));
       const noteInput = node("input", { name: "note", maxlength: 200, placeholder: t("سبب الاشتباه أو مصدر المؤشر…") });
-      const addForm = node("form", { class: "filter-row", "aria-label": t("إضافة مؤشر لقائمة المراقبة") }, [
+      const addForm = node("form", { class: "filter-row watchlist-form", "aria-label": t("إضافة مؤشر لقائمة المراقبة") }, [
         field(t("النوع"), typeSel),
         field(t("المؤشر المشبوه"), valInput),
         field(t("الخطورة"), sevSel),
@@ -217,7 +221,7 @@
           scanBtn.disabled = true;
           try {
             const res = await api(`/api/cases/${caseId}/watchlist-scan`, { method: "POST", body: {} });
-            scanNotice.textContent = ` | ${t("تم فحص")} ${number(res.events_scanned)} - ${t("تنبيهات جديدة")}: ${number(res.alerts_created)}`;
+            scanNotice.replaceChildren(metaLine([metaPair(t("تم فحص"), node("strong", { text: number(res.events_scanned) })), metaPair(t("تنبيهات جديدة"), node("strong", { text: number(res.alerts_created) }))]));
             renderEntries((await api("/api/watchlist")).items);
           } catch (error) { handleError(error); }
           finally { scanBtn.disabled = false; }
@@ -261,7 +265,7 @@
       return panel(t("صندوق التقارير المصعّدة لمدير مركز العمليات"), body, false);
     }
     body.append(table([
-      { label: t("القضية"), value: item => node("a", { class: "case-link", href: `/cases/${item.case_id}?tab=reports`, text: `${item.case_reference} | ${item.case_title}` }) },
+      { label: t("القضية"), value: item => node("a", { class: "case-link cell-title", href: `/cases/${item.case_id}?tab=reports` }, [node("bdi", { class: "case-reference", dir: "ltr", text: item.case_reference }), node("span", { "data-user-content": "true", text: item.case_title })]) },
       { label: t("المحقق"), value: "investigator_name" },
       { label: t("التصنيف"), value: item => autopsyQuickChoiceLabel(item.incident_classification_label) },
       { label: t("حكم الفرز"), value: item => autopsyQuickChoiceLabel(item.triage_verdict_label) },
@@ -298,7 +302,7 @@
       const file=node("input",{type:"file",name:"email",accept:".eml,message/rfc822",required:true});
       const submit=node("button",{type:"submit",class:"button primary",text:t("فحص البريد ومرفقاته بضغطة زر")});
       const errors=node("p",{role:"alert",class:"notice",hidden:true});
-      const form=node("form",{class:"filter-row"},[field(t("رسالة EML | حتى 5MiB (شامل فحص المرفقات ساكنًا)"),file),submit,errors]);
+      const form=node("form",{class:"filter-row"},[field(metaLine([t("رسالة EML"),t("حتى 5 MiB مع فحص المرفقات ساكنًا")],""),file),submit,errors]);
       form.addEventListener("submit",async e=>{
         e.preventDefault();errors.hidden=true;const chosen=file.files[0];if(!chosen||chosen.size>5*1024*1024||!chosen.name.toLowerCase().endsWith(".eml")){errors.textContent=t("اختر رسالة EML لا تتجاوز 5MiB");errors.hidden=false;return;}
         submit.disabled=true;submit.textContent=t("جارٍ فحص الرسالة والمرفقات…");
@@ -359,7 +363,7 @@
       })}
     ],data.items));
     else root.append(emptyState(t("لا مؤشرات مرصودة في السجلات"),null));
-    const pages=node("div",{class:"pagination"},node("p",{text:number(data.total)+" | "+t("الصفحة")+" "+number(page)}));
+    const pages=node("div",{class:"pagination"},node("p",{},metaLine([number(data.total),`${t("الصفحة")} ${number(page)}`],"")));
     if(page>1)pages.append(linkedButton(t("السابق"),url("/threat-intel",{case_id:caseId,intel_page:page-1})));
     if(page*data.limit<data.total)pages.append(linkedButton(t("التالي"),url("/threat-intel",{case_id:caseId,intel_page:page+1})));
     root.append(pages);return panel(t("الإثراء المحلي"),root,true);

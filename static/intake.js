@@ -33,20 +33,20 @@ window.SOCifyIntake = (() => {
   function facts(alert) {
     const n = alert.normalized;
     const rows = [
-      [t("التكامل"), `${alert.integration_name} | ${kindLabel(alert.integration_kind)}`],
-      [t("القاعدة"), [n.rule_name, n.rule_id].filter(Boolean).join(" | ") || "—"],
+      [t("التكامل"), metaLine([node("bdi", { dir: "auto", "data-user-content": "true", text: alert.integration_name }), kindLabel(alert.integration_kind)], "")],
+      [t("القاعدة"), n.rule_name || n.rule_id ? metaLine([n.rule_name ? node("bdi", { dir: "auto", "data-user-content": "true", text: n.rule_name }) : null, n.rule_id ? node("bdi", { dir: "ltr", text: n.rule_id }) : null], "") : "—"],
       [t("معرف المصدر"), alert.external_id || "—"],
-      [t("أول ظهور"), formatTime(alert.first_seen)],
-      [t("آخر ظهور"), formatTime(alert.last_seen)],
+      [t("أول ظهور"), timeNode(alert.first_seen)],
+      [t("آخر ظهور"), timeNode(alert.last_seen)],
       [t("مرات التكرار"), String(alert.occurrence_count)],
-      ["MITRE ATT&CK", n.mitre.length ? n.mitre.join(" | ") : "—"],
+      ["MITRE ATT&CK", n.mitre.length ? metaLine(n.mitre.map((id) => node("bdi", { dir: "ltr", text: id })), "") : "—"],
       [t("بصمة الحمولة SHA-256"), alert.raw_sha256],
     ];
     const entities = Object.entries(n.entities).filter(([, values]) => values.length);
     return node("div", { class: "intake-facts" }, [
       node("table", { class: "alert-property-table" }, node("tbody", {}, rows.map(([label, value], index) => node("tr", {}, [
         node("th", { scope: "row", text: label }),
-        index === rows.length - 1 ? node("td", { class: "mono", dir: "ltr", text: value }) : node("td", { dir: "auto", "data-user-content": "true", text: value }),
+        value instanceof Node ? node("td", {}, value) : index === rows.length - 1 ? node("td", { class: "mono", dir: "ltr", text: value }) : node("td", { dir: "auto", "data-user-content": "true", text: value }),
       ])))),
       n.description ? node("p", { class: "intake-description", "data-user-content": "true", text: n.description }) : null,
       entities.length ? node("dl", { class: "intake-entities" }, entities.flatMap(([kind, values]) => [
@@ -83,7 +83,7 @@ window.SOCifyIntake = (() => {
     };
     const mine = alert.claimed_by === state.user?.id;
     const owner = alert.claimed_by_name
-      ? node("p", { class: "intake-owner" }, [node("span", { text: t("يتولاه") }), personChip(alert.claimed_by_name), node("time", { class: "cell-meta", datetime: alert.claimed_at, text: formatTime(alert.claimed_at) })])
+      ? node("p", { class: "intake-owner" }, [node("span", { text: t("يتولاه") }), personChip(alert.claimed_by_name), timeNode(alert.claimed_at, { class: "cell-meta" })])
       : null;
     const take = button(mine ? t("إعادة إلى القائمة") : t("أتولى الفرز"), null);
     take.addEventListener("click", busy(take, async () => { await api(`/api/intake/alerts/${alert.id}/${mine ? "release" : "claim"}`, { method: "POST", body: {} }); done(); }));
@@ -164,7 +164,7 @@ window.SOCifyIntake = (() => {
       }
       location.assign("/monitoring?" + next);
     });
-    const surface = node("section", { class: "monitoring-surface", "aria-label": t("نتائج التنبيهات") }, [form, node("div", { class: "monitoring-caption" }, node("p", { text: t("آخر تحديث") + ": " + formatTime(data.fetched_at) }))]);
+    const surface = node("section", { class: "monitoring-surface", "aria-label": t("نتائج التنبيهات") }, [form, node("div", { class: "monitoring-caption" }, node("p", {}, metaPair(t("آخر تحديث"), timeNode(data.fetched_at))))]);
 
     if (!data.items.length) {
       const manage = !integrations.items.length && permission("integrations.manage") ? [linkedButton(t("إضافة تكامل"), "/integrations")] : [];
@@ -206,7 +206,7 @@ window.SOCifyIntake = (() => {
         const cells = [
           expand,
           severityBadge(item.severity),
-          node("time", { datetime: item.last_seen, text: formatTime(item.last_seen) }),
+          timeNode(item.last_seen),
           node("div", { class: "rule-cell" }, [titleToggle, rule ? node("small", { dir: "auto", "data-user-content": "true", text: rule }) : null]),
           node("span", { "data-user-content": "true", text: item.integration_name }),
           node("span", { class: "numeric", text: number(item.occurrence_count) }),

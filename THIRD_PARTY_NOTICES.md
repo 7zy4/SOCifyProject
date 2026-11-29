@@ -10,7 +10,11 @@ The bundled ATT&CK reference records and optional STIX snapshot loader use mater
 
 ## MITRE D3FEND
 
-Containment actions are labelled with MITRE D3FEND technique identifiers and names (D3-NI, D3-AL, D3-ITF, D3-FR). D3FEND is a trademark of The MITRE Corporation. Source: `https://d3fend.mitre.org/`. Use remains subject to the D3FEND Terms of Use.
+Containment actions are labelled with MITRE D3FEND technique identifiers and names (D3-NI, D3-AL, D3-ITF, D3-FR), and AI triage evidence (`socify/triage_knowledge.py`) names the D3FEND techniques that counter the ATT&CK techniques in a case or alert: 24 identifiers and names, checked against `https://d3fend.mitre.org/api/technique/all.json` on 2026-11-28. D3FEND is a trademark of The MITRE Corporation; © The MITRE Corporation. Source: `https://d3fend.mitre.org/`. MITRE grants a non-exclusive, royalty-free license to use D3FEND for research, development and commercial purposes, provided copies reproduce MITRE's copyright designation and the license (`https://d3fend.mitre.org/tou`). The mapping from ATT&CK techniques to D3FEND techniques is SOCify's own selection.
+
+## Living-off-the-land binaries
+
+The list of abused system binaries in `socify/triage_knowledge.py` names Windows binaries whose abuse is documented by the community LOLBAS project (`https://lolbas-project.github.io/`, GPL-3.0). SOCify does not copy LOLBAS content: the descriptions and the ATT&CK technique choices are SOCify's own short text, and binary names are facts.
 
 ## Response playbook pack
 

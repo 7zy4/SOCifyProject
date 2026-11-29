@@ -77,11 +77,27 @@ window.SOCifyContainment = (() => {
     choice.addEventListener("change", () => { customField.hidden = choice.value !== ""; custom.required = !customField.hidden; });
     const errors = node("p", { class: "notice span-2", role: "alert", hidden: true });
     const submit = node("button", { type: "submit", class: "button primary", text: t("طلب الإجراء") });
+    // Opened from an asset or indicator card: choose the action that fits it, its type and the record itself.
+    const prefill = (recordId) => {
+      const type = Object.keys(known).find((key) => (known[key] || []).some((entry) => `${entry.record}` === `${recordId}`));
+      if (!type) return false;
+      const wanted = { host: "isolate_host", user: "disable_user_and_revoke_sessions" }[type] || "block_indicator";
+      const fitting = [wanted, ...actions].find((candidate) => actions.includes(candidate) && data.actions[candidate].targets.includes(type));
+      if (!fitting) return false;
+      action.value = fitting;
+      sync();
+      targetType.value = type;
+      syncTargets();
+      choice.value = `${recordId}`;
+      choice.dispatchEvent(new Event("change"));
+      return true;
+    };
     const form = SOCifyDrafts.track(node("form", { class: "form-grid", "aria-label": t("طلب احتواء") }, [
       field(t("الإجراء"), action), field(t("الموصل"), connector), field(t("نوع الهدف"), targetType), field(t("الهدف"), choice),
       customField, hostField, field(t("السبب"), reason, true), simulation, errors, node("div", { class: "action-row span-2" }, submit),
     ]));
     sync();
+    form.prefill = prefill;
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       errors.hidden = true;
@@ -143,13 +159,13 @@ window.SOCifyContainment = (() => {
     const facts = [
       [t("الهدف"), node("bdi", { dir: "ltr", "data-user-content": "true", text: item.target_value })],
       [t("نوع الهدف"), targetLabels[item.target_type]()],
-      [t("الموصل"), `${item.connector}${item.dry_run ? " | " + t("محاكاة") : ""}`],
+      [t("الموصل"), metaLine([node("bdi", { dir: "ltr", text: item.connector }), item.dry_run ? t("محاكاة") : null], "")],
       [t("أهمية الأصل"), item.criticality === "unknown" ? t("غير مسجلة") : autopsyLabel(item.criticality)],
       [t("قضايا مفتوحة أخرى تذكره"), String(radius.other_open_cases)],
-      [t("طلبه"), `${item.requested_by_name} | ${formatTime(item.requested_at)}`],
+      [t("طلبه"), metaLine([node("bdi", { "data-user-content": "true", text: item.requested_by_name }), timeNode(item.requested_at)], "")],
     ];
     if (item.host) facts.splice(1, 0, [t("الجهاز"), node("bdi", { dir: "ltr", text: item.host })]);
-    if (item.decided_by_name) facts.push([item.state === "rejected" ? t("رفضه") : t("اعتمده"), `${item.decided_by_name} | ${formatTime(item.decided_at)}`]);
+    if (item.decided_by_name) facts.push([item.state === "rejected" ? t("رفضه") : t("اعتمده"), metaLine([node("bdi", { "data-user-content": "true", text: item.decided_by_name }), timeNode(item.decided_at)], "")]);
     if (item.decision_reason) facts.push([t("السبب"), item.decision_reason]);
     if (item.error_code) facts.push([t("الخطأ"), node("bdi", { dir: "ltr", text: item.error_code })]);
     if (item.reference?.simulated) {
@@ -184,8 +200,17 @@ window.SOCifyContainment = (() => {
       } else {
         if (data.can_request && current.status !== "closed") {
           const form = requestForm(caseId, data, known, refresh);
-          parts.push(form ? node("details", { class: "containment-request", open: !data.items.length }, [node("summary", { text: t("طلب إجراء احتواء") }), form])
+          // ?contain=<record id> comes from "Request containment" on an asset or indicator card.
+          const requested = Number(new URLSearchParams(location.search).get("contain"));
+          const prefilled = Boolean(form && Number.isSafeInteger(requested) && requested > 0 && form.prefill(requested));
+          parts.push(form ? node("details", { class: "containment-request", open: !data.items.length || prefilled }, [node("summary", { text: t("طلب إجراء احتواء") }), form])
             : node("p", { class: "panel-caption", text: t("لم يفعّل مدير الفريق موصلًا للاحتواء بعد.") }));
+          if (prefilled) {
+            // The panel is built before the page shows it: bring the form into view once the page is in place.
+            const reveal = () => { body.closest("#containment")?.scrollIntoView({ block: "start" }); form.querySelector("textarea[name=reason]")?.focus({ preventScroll: true }); };
+            if (body.isConnected) reveal(); else document.addEventListener("socify:workspace-ready", () => requestAnimationFrame(reveal), { once: true });
+          }
+          else if (requested > 0) parts.unshift(node("p", { class: "notice", role: "status", text: t("لا يوجد موصل مفعّل يدعم هذا الهدف؛ اختر الإجراء والهدف يدويًا أو اطلب من المدير تفعيل موصل.") }));
         }
         parts.push(data.items.length ? node("ul", { class: "containment-list" }, data.items.map((item) => actionCard(item, data, refresh))) : node("p", { class: "panel-caption", text: t("لا توجد إجراءات احتواء في هذه القضية") }));
       }
@@ -207,7 +232,7 @@ window.SOCifyContainment = (() => {
     }
     if (!data.egress_enabled) body.append(node("p", { class: "panel-caption", text: t("الإرسال الخارجي معطّل؛ تعمل الموصلات في المحاكاة فقط.") }));
     body.append(stackedTable([
-      { label: t("الموصل"), value: (item) => node("span", {}, [node("bdi", { dir: "ltr", text: item.name }), " | ", kindLabel(item.kind)]) },
+      { label: t("الموصل"), value: (item) => metaLine([node("bdi", { dir: "ltr", text: item.name }), kindLabel(item.kind)], "") },
       { label: t("الإجراءات"), value: (item) => node("div", { class: "tag-list" }, item.actions.map((action) => node("span", { class: "badge", text: actionLabels[action]() }))) },
       { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: item.enabled ? (item.dry_run ? t("مفعّل في المحاكاة") : t("مفعّل للتنفيذ")) : t("موقوف") }) },
       { label: t("إجراء"), value: (item) => {
@@ -230,9 +255,18 @@ window.SOCifyContainment = (() => {
     if (!permission("cases.assign") || !["soc_manager", "admin"].includes(state.user?.role)) return null;
     const data = await api("/api/containment/pending").catch(() => ({ items: [] }));
     if (!data.items.length) return null;
+    // One row per request: the action and its target (isolated left to right), then case, requester and time as
+    // separate isolated facts, so "UTC" and the separators keep their places in Arabic.
     const list = node("ul", { class: "containment-pending" }, data.items.map((item) => node("li", {}, [
-      node("a", { href: `/cases/${item.case_id}?tab=response#containment`, text: `${actionLabels[item.action]()} | ${item.target_value}`, dir: "auto" }),
-      node("span", { class: "cell-meta", "data-user-content": "true", text: `${item.case_reference} | ${item.requested_by_name} | ${formatTime(item.requested_at)}` }),
+      node("a", { class: "containment-pending-link", href: `/cases/${item.case_id}?tab=response#containment` }, [
+        node("span", { text: actionLabels[item.action]() }),
+        node("bdi", { class: "mono", dir: "ltr", "data-user-content": "true", text: item.target_value }),
+      ]),
+      metaLine([
+        node("bdi", { class: "case-reference", dir: "ltr", text: item.case_reference }),
+        node("bdi", { "data-user-content": "true", text: item.requested_by_name }),
+        timeNode(item.requested_at),
+      ]),
     ])));
     return panel(SOCifyLocale.template`احتواء بانتظار اعتمادك (${data.items.length})`, node("div", { class: "panel-body" }, list), true);
   }
@@ -256,5 +290,19 @@ window.SOCifyContainment = (() => {
     if (request && select) showMessage(t("لا يوجد موصل مفعّل يدعم هذا الإجراء؛ اطلب من مدير الفريق تفعيله."));
   }
 
-  return Object.freeze({ panel: panelFor, connectorsPanel, pendingPanel, focus });
+  // Words for a recorded containment value (the report preview shows the snapshot's actions with these).
+  function label(kind, value) {
+    const table = { action: actionLabels, state: stateLabels, target_type: targetLabels }[kind];
+    return table && Object.prototype.hasOwnProperty.call(table, value) ? table[value]() : null;
+  }
+
+  // "Request containment" on an asset or indicator card: the response tab, its containment form chosen for that record.
+  const containable = { host: true, ip: true, domain: true, url: true, sha256: true, sha1: true, hostname: true };
+  function requestButton(caseId, record) {
+    if (!["asset", "indicator"].includes(record.kind)) return null;
+    if (record.kind === "indicator" && !containable[record.payload?.type]) return null;
+    return linkedButton(t("طلب احتواء"), `/cases/${Number(caseId)}?tab=response&contain=${Number(record.id)}#containment`, "ghost compact");
+  }
+
+  return Object.freeze({ panel: panelFor, connectorsPanel, pendingPanel, focus, label, requestButton });
 })();

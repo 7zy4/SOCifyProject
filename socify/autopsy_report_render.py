@@ -3,15 +3,29 @@ import hashlib
 import html
 import io
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 from .autopsy_domain import canonical
 
 # Imported here, not on first use: the isolated renderer loads this module before it blocks file access.
+from .regulatory_reports import document as regulatory_document
 from .regulatory_reports import sections as regulatory_sections
 from .regulatory_reports import title as template_title
-from .report_brand import design_tokens, png_logo, report_fonts, report_style
-from .report_docx import add_report_run, configure_style, embed_report_fonts, set_direction
+from .report_brand import design_tokens, png_logo, print_font_files, report_fonts, report_style
+from .report_docx import (
+    add_report_run,
+    append_rows,
+    cell_xml,
+    configure_style,
+    embed_report_fonts,
+    is_arabic,
+    paragraph_xml,
+    row_xml,
+    run_xml,
+    set_direction,
+)
 from .task_titles import TITLES, task_title
 
 FORMATS = {
@@ -550,6 +564,10 @@ def sections(payload):
             yield LABELS[key], content
 
 
+SEPARATOR_PREFIX = re.compile(r"[-\u2013\u2014|:;,]+ +")
+SEPARATOR_SUFFIX = re.compile(r" +[-\u2013\u2014|:;,]+$")
+
+
 def directional_fragments(text):
     """Isolate printable Latin runs without inserting controls into retained text."""
     start = 0
@@ -563,7 +581,15 @@ def directional_fragments(text):
             leading = len(fragment) - len(fragment.lstrip(" "))
             if start and fragment[leading:].startswith(": "):
                 leading += 2
+            # A separator between Arabic and Latin text (" - ", " | ", ": ") stays outside the isolated Latin run, so it
+            # keeps its place between the two instead of travelling with the Latin text to the far side.
+            separator = SEPARATOR_PREFIX.match(fragment, leading)
+            if start and separator:
+                leading = separator.end()
             trailing = len(fragment) - len(fragment.rstrip(" "))
+            suffix = SEPARATOR_SUFFIX.search(fragment[: len(fragment) - trailing])
+            if end < len(text) and suffix and suffix.start() > leading:
+                trailing = len(fragment) - suffix.start()
             if leading:
                 yield fragment[:leading], False
             yield fragment[leading : len(fragment) - trailing], True
@@ -594,11 +620,28 @@ def integrity_reference(record, text):
     return None
 
 
-def line_html(text):
+# Bidi classes of a value that is right to left with no left-to-right character in it (Arabic letters and digits,
+# marks, spaces and punctuation): in a right-to-left line such a value reads the same with or without an isolate.
+RIGHT_TO_LEFT_ONLY = frozenset({"R", "AL", "AN", "NSM", "WS", "ON", "CS", "ET", "ES", "BN", "S"})
+
+
+def value_html(text, rtl=False):
+    """A line's value in one isolate. A value that is a single Latin run (an identifier, time, hash or URL) is one LTR
+    isolate: wrapping it in an auto isolate as well rendered the same but doubled the inline boxes the PDF lays out. In
+    a right-to-left document a purely right-to-left value needs no isolate at all."""
+    if rtl and text and all(unicodedata.bidirectional(character) in RIGHT_TO_LEFT_ONLY for character in text):
+        return html.escape(text)
+    fragments = list(directional_fragments(text))
+    if len(fragments) == 1 and fragments[0][1]:
+        return f'<bdi dir="ltr">{html.escape(text)}</bdi>'
+    return '<bdi dir="auto">' + "".join(f'<bdi dir="ltr">{html.escape(part)}</bdi>' if latin else html.escape(part) for part, latin in fragments) + "</bdi>"
+
+
+def line_html(text, rtl=False):
     label, separator, value = text.partition(": ")
     if separator:
-        return f'{directional_html(label)}: <bdi dir="auto">{directional_html(value)}</bdi>'
-    return f'<bdi dir="auto">{directional_html(text)}</bdi>'
+        return f"{directional_html(label)}: {value_html(value, rtl)}"
+    return value_html(text, rtl)
 
 
 LOGO_URL = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")
@@ -627,47 +670,171 @@ def brand_cover(payload, cover):
     return cover, footer
 
 
-def render_html(payload) -> str:
+REGULATORY_STYLE = (
+    ".report-section{break-before:auto}.report-section h2{margin-block-start:12pt;font-size:13pt}.report-cover{padding:14pt 18pt;margin-block-end:10pt}"
+    ".report-cover h1{font-size:17pt;margin-block-end:6pt}.report-cover p{margin-block-end:4pt}.report-wordmark{font-size:15pt}"
+    ".report-logo{display:block;max-height:36pt;max-width:180pt;width:auto;margin-block-end:6pt}.report-brand-header{font-size:10pt}"
+    ".report-type{font-size:11pt;margin:0 0 4pt}.report-text{margin:4pt 0 8pt;white-space:pre-wrap}.report-note{margin-block-end:4pt}"
+    ".report-time{white-space:nowrap}"
+    ".report-table{width:100%;table-layout:fixed;border-collapse:collapse;border:0.75pt solid var(--line);font-size:9.5pt;margin:6pt 0 10pt}"
+    ".report-table th,.report-table td{border:0.75pt solid var(--line);padding:5pt 7pt;vertical-align:top;overflow-wrap:anywhere;line-height:1.5}"
+    ".report-table thead th{background:var(--panel-2);color:var(--paper-text);font-weight:700}"
+    ".report-table tbody th[scope=row]{background:var(--panel-2);color:var(--paper-text);font-weight:600}"
+    ".report-table tr{break-inside:avoid}.report-table td bdi[dir=ltr]{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums}"
+    ".report-verification{margin-block-start:18pt;padding:10pt 12pt;border:1pt solid var(--line);border-inline-start:4pt solid #1E3A8A;border-radius:4pt;break-inside:avoid}"
+    ".report-verification h2{margin:0 0 4pt;padding:0;border:0;font-size:11pt}.report-verification p{margin:0 0 6pt;font-size:9.5pt;color:var(--paper-muted)}"
+    ".report-verification code{display:block;direction:ltr;unicode-bidi:isolate;text-align:left;word-break:break-all;font-size:9.5pt;padding:6pt 8pt;"
+    "border:0.75pt solid var(--line-soft);border-radius:3pt;background:var(--panel-2);color:var(--paper-text)}"
+)
+
+
+RECORDED_TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+LATIN_ALPHANUMERIC = re.compile(r"[A-Za-z0-9]")
+ARABIC_LETTER = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufefc]")
+
+
+def ltr_value(text: str) -> bool:
+    """Whether a value in a left-to-right column (address, hash, reference, time) really is left to right: Latin letters
+    or digits and no Arabic. A localized fallback such as «غير مسجل» keeps its own right-to-left direction."""
+    return bool(LATIN_ALPHANUMERIC.search(text)) and not ARABIC_LETTER.search(text)
+
+
+def regulatory_cell(cell, ltr=False) -> str:
+    text = display(cell)
+    if RECORDED_TIME.fullmatch(text):
+        # A recorded time stays on one line: "2026-11-27 17:17 UTC" never breaks before its zone.
+        return f'<bdi dir="ltr" class="report-time">{html.escape(text)}</bdi>'
+    if ltr and ltr_value(text):
+        return f'<bdi dir="ltr">{html.escape(text)}</bdi>'
+    return f'<bdi dir="auto">{directional_html(text)}</bdi>'
+
+
+def regulatory_block_html(block) -> str:
+    """One block of a regulatory document as a bordered table (or a paragraph)."""
+    if block["kind"] == "text":
+        return f'<p class="report-text">{regulatory_cell(block["text"])}</p>'
+    if block["kind"] == "facts":
+        rows = "".join(f'<tr><th scope="row">{directional_html(display(label))}</th><td>{regulatory_cell(cell)}</td></tr>' for label, cell in block["rows"])
+        return (
+            f'<table class="report-table report-facts-table"><colgroup><col style="width:32%"><col style="width:68%"></colgroup><tbody>{rows}</tbody></table>'
+        )
+    columns = "".join(f'<col style="width:{share}%">' for _, share in block["columns"])
+    head = "".join(f'<th scope="col">{directional_html(display(header))}</th>' for header, _ in block["columns"])
+    body = "".join(
+        "<tr>" + "".join(f"<td>{regulatory_cell(cell, index in block['ltr'])}</td>" for index, cell in enumerate(row)) + "</tr>" for row in block["rows"]
+    )
+    return f'<table class="report-table"><colgroup>{columns}</colgroup><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def verification_text(language):
+    if language == "en":
+        return (
+            "Verification",
+            "SHA-256 of the canonical JSON snapshot this report was drawn from. Compare it with the report record in SOCify; it covers the data, not the PDF bytes.",
+        )
+    return ("التحقق", "بصمة SHA-256 لنسخة JSON المعيارية التي أُعد منها هذا التقرير. طابقها مع سجل التقرير في المنصة؛ البصمة تخص البيانات لا بايتات PDF.")
+
+
+LABEL_TEXTS = frozenset(LABELS.values())
+
+
+def prepare(payload) -> dict:
+    """What every format of one report shares, computed once: the canonical snapshot, its digest and the document model
+    (the investigation's sections as blocks of lines, or the regulatory template's sections). The payload is read,
+    never changed."""
+    snapshot = canonical(payload)
+    template = payload.get("template") or "investigation"
+    model = {
+        "canonical": snapshot,
+        "digest": hashlib.sha256(snapshot.encode()).hexdigest(),
+        "template": template,
+        "language": payload.get("language") or "ar",
+    }
+    if template == "investigation":
+        model["sections"] = [(title, list(report_blocks(value))) for title, value in sections(payload)]
+    else:
+        model["document"] = list(regulatory_document(payload))
+    return model
+
+
+def regulatory_html(payload, print_fonts=False) -> str:
+    """A regulatory template: a compact cover, then each section as bordered tables, then the verification box. No
+    contents list and no forced page breaks, so the executive brief fits on one or two pages."""
+    return _regulatory_html(payload, prepare(payload), print_fonts)
+
+
+def _regulatory_html(payload, model, print_fonts) -> str:
     case = payload["case"]
+    template, language = model["template"], model["language"]
+    english = language == "en"
+    digest = model["digest"]
+    content = []
+    for index, part in enumerate(model["document"], 1):
+        blocks = "".join(regulatory_block_html(block) for block in part["blocks"])
+        content.append(f'<section id="report-section-{index}" class="report-section"><h2>{directional_html(part["title"])}</h2>{blocks}</section>')
+    name = (case.get("title_en") or case["title"]) if english else case["title"]
+    title_class = ' class="report-title-long"' if len(name) > 100 else ""
+    revision = f"Revision {payload['revision']}" if english else f"الإصدار {payload['revision']}"
+    note = (
+        "A fixed copy of the case at preparation time. Approval is recorded separately in SOCify."
+        if english
+        else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة."
+    )
+    cover = (
+        f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p class="report-type">{html.escape(template_title(template, language))}</p>'
+        f'<h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1><p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | {revision}</p></header>'
+        f'<p class="report-note">{html.escape(note)}</p>'
+    )
+    cover, footer = brand_cover(payload, cover)
+    heading, explanation = verification_text(language)
+    verification = f'<section class="report-verification"><h2>{heading}</h2><p>{html.escape(explanation)}</p><code>SHA-256: {digest}</code></section>'
+    style = report_style(print_fonts) + REGULATORY_STYLE
+    direction = "ltr" if english else "rtl"
+    return (
+        f'<!doctype html><html lang="{language}" dir="{direction}"><head><meta charset="utf-8"><title>{html.escape(case["reference"])}</title>'
+        f"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:\"><style>{style}</style></head>"
+        f"<body>{cover}{''.join(content)}{verification}{footer}</body></html>"
+    )
+
+
+def render_html(payload, print_fonts=False) -> str:
+    """The report page. ``print_fonts`` draws it from the TrueType files for the PDF instead of the inline WOFF2 faces."""
+    return _render_html(payload, prepare(payload), print_fonts)
+
+
+def _render_html(payload, model, print_fonts) -> str:
+    if model["template"] != "investigation":
+        return _regulatory_html(payload, model, print_fonts)
+    case = payload["case"]
+    rtl = model["language"] != "en"
     content = []
     outline = []
-    for index, (title, value) in enumerate(sections(payload), 1):
+    for index, (title, blocks) in enumerate(model["sections"], 1):
         outline.append(f'<li><a href="#report-section-{index}">{directional_html(title)}</a></li>')
         rows = []
-        for record, content_lines, compact in report_blocks(value):
+        for record, content_lines, compact in blocks:
             block = []
             for line_index, (depth, text) in enumerate(content_lines):
                 heading = " report-group-heading" if line_index + 1 < len(content_lines) and content_lines[line_index + 1][0] > depth else ""
-                row = f'<p class="report-line depth-{min(depth, 3)}{heading}">{line_html(text)}</p>'
+                row = f'<p class="report-line depth-{min(depth, 3)}{heading}">{line_html(text, rtl)}</p>'
                 reference = integrity_reference(record, text) if not compact else None
                 if reference:
-                    row = f'<div class="report-integrity"><p class="report-integrity-reference">{line_html(reference)}</p>{row}</div>'
+                    row = f'<div class="report-integrity"><p class="report-integrity-reference">{line_html(reference, rtl)}</p>{row}</div>'
                 block.append(row)
             record_class = "report-entry report-entry-compact" if compact else "report-entry"
             rows.append(f'<div class="{record_class}">{"".join(block)}</div>')
         content.append(f'<section id="report-section-{index}" class="report-section"><h2>{directional_html(title)}</h2>{"".join(rows)}</section>')
-    digest = hashlib.sha256(canonical(payload).encode()).hexdigest()
+    digest = model["digest"]
     title_class = ' class="report-title-long"' if len(case["title"]) > 100 else ""
-    template, language = payload.get("template") or "investigation", payload.get("language") or "ar"
+    language = model["language"]
     # The case keeps the English name its creator gave, under the Arabic one.
     english_title = f'<p class="report-title-en" lang="en" dir="ltr">{html.escape(case["title_en"])}</p>' if case.get("title_en") else ""
-    if template == "investigation":
-        cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>تقرير فرز وتحقيق سريع في حادثة أمنية</p><h1{title_class}><bdi dir="auto">{directional_html(display(case["title"]))}</bdi></h1>{english_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | الإصدار {payload["revision"]}</p></header><p class="report-note">نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF.</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
-    else:
-        english = language == "en"
-        name = (case.get("title_en") or case["title"]) if english else case["title"]
-        note = (
-            "A fixed copy of the case at preparation time. Approval is recorded separately in SOCify. The hash covers the canonical JSON, not the PDF bytes."
-            if english
-            else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة تخص JSON المعياري، لا بايتات PDF."
-        )
-        revision = f"Revision {payload['revision']}" if english else f"الإصدار {payload['revision']}"
-        cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>{html.escape(template_title(template, language))}</p><h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1><p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | {revision}</p></header><p class="report-note">{html.escape(note)}</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
+    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>تقرير فرز وتحقيق سريع في حادثة أمنية</p><h1{title_class}><bdi dir="auto">{directional_html(display(case["title"]))}</bdi></h1>{english_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | الإصدار {payload["revision"]}</p></header><p class="report-note">نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF.</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
     contents = ("Report sections", "Contents") if language == "en" else ("أقسام التقرير", "محتويات التقرير")
     navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{contents[1]}</h2><ul>' + "".join(outline) + "</ul></nav>"
     cover, footer = brand_cover(payload, cover)
     style = (
-        report_style()
+        report_style(print_fonts)
         + ".report-cover{break-inside:avoid}.report-cover h1.report-title-long{font-size:20pt;line-height:1.5}.report-section{break-before:auto}.report-section:first-of-type{break-before:page}.report-line{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10pt;font-size:14pt}.report-group-heading{break-after:avoid;font-weight:700}.depth-1{padding-inline-start:10pt}.depth-2,.depth-3{padding-inline-start:18pt}"
         + '.report-section + .report-section h2{margin-top:18pt}.report-entry-compact,.report-integrity{break-inside:avoid}.report-integrity-reference{font-size:12pt;font-weight:700;margin-bottom:4pt}.report-entry bdi[dir="ltr"],.report-section h2 bdi[dir="ltr"]{unicode-bidi:isolate;direction:ltr}'
     )
@@ -675,14 +842,60 @@ def render_html(payload) -> str:
     return f'<!doctype html><html lang="{language}" dir="{direction}"><head><meta charset="utf-8"><title>{html.escape(case["reference"])}</title><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><style>{style}</style></head><body>{cover}{navigation}{"".join(content)}{footer}</body></html>'
 
 
+# WeasyPrint does not resolve dir="auto": such an isolate took its parent's direction, so an English sentence in an
+# Arabic report (or an Arabic one in an English report) ended with its full stop on the wrong side, and an Arabic title
+# with a Latin reference read in the wrong order. The PDF therefore gets each auto isolate's direction from its first
+# strong character, skipping nested isolates and falling back to left-to-right, as a browser does for the HTML copy.
+AUTO_ISOLATE = re.compile(r'<bdi(?: dir="auto")?((?: (?!dir=)[\w-]+(?:="[^"]*")?)*)>((?:[^<]|<bdi dir="(?:ltr|rtl)"[^>]*>[^<]*</bdi>)*)</bdi>')
+NESTED_ISOLATE = re.compile(r"<bdi[^>]*>[^<]*</bdi>")
+
+
+def first_strong_direction(markup: str) -> str:
+    for character in html.unescape(NESTED_ISOLATE.sub("", markup)):
+        kind = unicodedata.bidirectional(character)
+        if kind == "L":
+            return "ltr"
+        if kind in ("R", "AL"):
+            return "rtl"
+    return "ltr"
+
+
+def printable_isolates(markup: str) -> str:
+    """The PDF's markup with every auto isolate given the direction a browser would resolve for it."""
+    return AUTO_ISOLATE.sub(lambda match: f'<bdi dir="{first_strong_direction(match[2])}"{match[1]}>{match[2]}</bdi>', markup)
+
+
+WOFF2_URL = "data:font/woff2;base64,"
+
+
+@lru_cache(maxsize=1)
+def bundled_woff2_faces() -> dict[str, bytes]:
+    """The bundled WOFF2 faces by their SHA-256, read once per process (the fetcher used to re-read and re-encode
+    every face on every request, seconds of the renderer's CPU budget)."""
+    root = Path(__file__).resolve().parent.parent / "static" / "fonts"
+    faces = {}
+    for filename in sorted({font["file"] for font in report_fonts()}):
+        content = (root / filename).read_bytes()
+        faces[hashlib.sha256(content).hexdigest()] = content
+    return faces
+
+
 def bundled_report_asset_fetcher(url, timeout=10, ssl_context=None):
     from weasyprint.urls import URLFetcherResponse, URLFetchingError
 
-    root = Path(__file__).resolve().parent.parent / "static" / "fonts"
-    for filename in {font["file"] for font in report_fonts()}:
-        content = (root / filename).read_bytes()
-        if url == "data:font/woff2;base64," + base64.b64encode(content).decode():
-            return URLFetcherResponse(url, body=content, headers={"Content-Type": "font/woff2"})
+    # The PDF's TrueType faces: only these exact files, by their file URL.
+    print_font = print_font_files().get(url)
+    if print_font is not None:
+        return URLFetcherResponse(url, body=print_font.read_bytes(), headers={"Content-Type": "font/ttf"})
+    # A bundled WOFF2 face inlined as a data URL: served only when its bytes are exactly one of the bundled files.
+    if url.startswith(WOFF2_URL):
+        try:
+            content = base64.b64decode(url[len(WOFF2_URL) :], validate=True)
+        except ValueError:
+            content = b""
+        face = bundled_woff2_faces().get(hashlib.sha256(content).hexdigest())
+        if face is not None and face == content:
+            return URLFetcherResponse(url, body=face, headers={"Content-Type": "font/woff2"})
     # The team logo travels in the snapshot as a data URL; it is checked again here before WeasyPrint reads it.
     if url.startswith("data:image/png;base64,") and len(url) <= 300 * 1024:
         try:
@@ -694,14 +907,117 @@ def bundled_report_asset_fetcher(url, timeout=10, ssl_context=None):
     raise URLFetchingError("Only bundled SOCify report fonts and the team logo are permitted")
 
 
+def run_fragments(text):
+    """A line's Word runs: each Latin fragment its own left-to-right run, and the text between them one run. Arabic
+    words and the spaces or punctuation between them stay one right-to-left run, instead of a run per word with the
+    spaces marked left to right."""
+    pending = ""
+    for fragment, latin in directional_fragments(text):
+        if not latin:
+            pending += fragment
+            continue
+        if pending:
+            yield pending
+            pending = ""
+        yield fragment
+    if pending:
+        yield pending
+
+
+def docx_text_xml(text, bold=False, size=None) -> str:
+    """Runs for one line of report text, as add_text writes them."""
+    return "".join(run_xml(fragment, bold, size) for fragment in run_fragments(text))
+
+
+def regulatory_docx_tables(document, model, add_text, rtl):
+    """A regulatory template's sections as bordered Word tables with a shaded header row and fitted column widths."""
+    from docx.enum.table import WD_TABLE_DIRECTION
+    from docx.shared import Pt
+
+    width = 507  # A4 width less the margins, in points
+
+    def cell(text, share, bold=False, ltr=False, shade=False, size=10):
+        shown = display(text)
+        # A left-to-right column sets its paragraph left to right only for a value that is; «غير مسجل» stays Arabic.
+        paragraph = paragraph_xml(docx_text_xml(shown, bold, size), rtl and not (ltr and ltr_value(shown)), after=2)
+        return cell_xml(width * share / 100, paragraph, shade=shade)
+
+    def table_for(shares):
+        table = document.add_table(rows=0, cols=len(shares))
+        table.style = "Table Grid"
+        table.table_direction = WD_TABLE_DIRECTION.RTL if rtl else WD_TABLE_DIRECTION.LTR
+        table.autofit = False
+        for column, share in zip(table.columns, shares, strict=True):
+            column.width = Pt(width * share / 100)
+        return table
+
+    for part in model["document"]:
+        heading = document.add_paragraph(style="Heading 2")
+        set_direction(heading, rtl)
+        heading.paragraph_format.keep_with_next = True
+        add_text(heading, part["title"], True)
+        for block in part["blocks"]:
+            if block["kind"] == "text":
+                paragraph = document.add_paragraph()
+                set_direction(paragraph, rtl)
+                add_text(paragraph, display(block["text"]))
+                continue
+            if block["kind"] == "facts":
+                table = table_for([32, 68])
+                append_rows(table, [row_xml(cell(label, 32, bold=True, shade=True) + cell(value, 68)) for label, value in block["rows"]])
+            else:
+                shares = [share for _, share in block["columns"]]
+                table = table_for(shares)
+                rows = [row_xml("".join(cell(title, share, bold=True, shade=True) for title, share in block["columns"]), header=True)]
+                rows.extend(
+                    row_xml("".join(cell(value, shares[index], ltr=index in block["ltr"]) for index, value in enumerate(values))) for values in block["rows"]
+                )
+                append_rows(table, rows)
+            document.add_paragraph().paragraph_format.space_after = Pt(2)
+    heading_text, explanation = verification_text(model["language"])
+    verification = (
+        paragraph_xml(docx_text_xml(heading_text, True, 10), rtl, after=2)
+        + paragraph_xml(docx_text_xml(explanation, size=10), rtl, after=2)
+        + paragraph_xml(run_xml("SHA-256: " + model["digest"], size=9), False)
+    )
+    append_rows(table_for([100]), [row_xml(cell_xml(width, verification, shade=True))])
+
+
+def investigation_docx_rows(blocks, rtl) -> list[str]:
+    """One section's lines as two-column rows (label, value); a group heading or a line without a known label spans both
+    columns. Short records keep together, and the row carrying a long record's digest repeats the record's identity."""
+    rows = []
+    for record, content_lines, compact in blocks:
+        for line_index, (depth, text) in enumerate(content_lines):
+            is_heading = line_index + 1 < len(content_lines) and content_lines[line_index + 1][0] > depth
+            keep_next = is_heading or (compact and line_index + 1 < len(content_lines))
+            label, separator, value = text.partition(": ")
+            digest_identity = integrity_reference(record, text)
+            if is_heading or not separator or label not in LABEL_TEXTS:
+                paragraph = paragraph_xml(docx_text_xml(text, is_heading), rtl, keep_next, before=8)
+                rows.append(row_xml(cell_xml(507, paragraph, span=2), cant_split=bool(digest_identity)))
+                continue
+            cells = []
+            for index, (content, width) in enumerate(((label, 145), (value, 362))):
+                runs = docx_text_xml(content, index == 0)
+                if index == 0 and digest_identity and not compact:
+                    runs += "<w:r><w:br/></w:r>" + docx_text_xml(digest_identity)
+                cells.append(cell_xml(width, paragraph_xml(runs, is_arabic(content) if rtl else False, keep_next, after=6)))
+            rows.append(row_xml("".join(cells), cant_split=bool(digest_identity)))
+    return rows
+
+
 def render_docx(payload) -> bytes:
+    return _render_docx(payload, prepare(payload))
+
+
+def _render_docx(payload, model) -> bytes:
     from docx import Document
     from docx.enum.table import WD_TABLE_DIRECTION
-    from docx.oxml import OxmlElement
     from docx.shared import Pt
 
     def add_text(paragraph, text, bold=False):
-        for fragment, _ in directional_fragments(text):
+        for fragment in run_fragments(text):
             add_report_run(paragraph, fragment, bold)
 
     document = Document()
@@ -723,7 +1039,7 @@ def render_docx(payload) -> bytes:
     wordmark = document.add_paragraph().add_run(display(brand.get("display_name") or "SOCify"))
     wordmark.font.name = tokens["typography"]["heading"]["family"]
     wordmark.font.size = Pt(26)
-    template, language = payload.get("template") or "investigation", payload.get("language") or "ar"
+    template, language = model["template"], model["language"]
     rtl = language != "en"
     if template == "investigation":
         document.add_heading("تقرير التحقيق | Investigation report", 0)
@@ -749,69 +1065,96 @@ def render_docx(payload) -> bytes:
         if not rtl
         else "نسخة ثابتة؛ راجع سجل الاعتماد في المنصة. تعرض الأوقات كما سجلت، ولا يعني وقت إعداد التقرير وقت اكتشاف الحادث.",
     )
-    for section_index, (title, value) in enumerate(sections(payload)):
-        heading = document.add_paragraph(style="Heading 1")
-        set_direction(heading, rtl)
-        add_text(heading, title, True)
-        if section_index == 0:
-            heading.paragraph_format.page_break_before = True
-        table = document.add_table(rows=0, cols=2)
-        table.table_direction = WD_TABLE_DIRECTION.RTL if rtl else WD_TABLE_DIRECTION.LTR
-        table.autofit = False
-        table.columns[0].width, table.columns[1].width = Pt(145), Pt(362)
-        for record, content_lines, compact in report_blocks(value):
-            for line_index, (depth, text) in enumerate(content_lines):
-                is_heading = line_index + 1 < len(content_lines) and content_lines[line_index + 1][0] > depth
-                keep_next = is_heading or (compact and line_index + 1 < len(content_lines))
-                label, separator, value = text.partition(": ")
-                reference = integrity_reference(record, text) if not compact else None
-                row = table.add_row()
-                if integrity_reference(record, text):
-                    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
-                cells = row.cells
-                if is_heading or not separator or (label not in LABELS.values() and template == "investigation"):
-                    cell = cells[0].merge(cells[1])
-                    paragraph = cell.paragraphs[0]
-                    set_direction(paragraph, rtl)
-                    paragraph.paragraph_format.keep_with_next = keep_next
-                    paragraph.paragraph_format.space_before = Pt(8)
-                    add_text(paragraph, text, is_heading)
-                else:
-                    for index, content in enumerate((label, value)):
-                        paragraph = cells[index].paragraphs[0]
-                        set_direction(paragraph, any("\u0600" <= character <= "\u06ff" for character in content) if rtl else False)
-                        paragraph.paragraph_format.keep_with_next = keep_next
-                        paragraph.paragraph_format.space_after = Pt(6)
-                        add_text(paragraph, content, index == 0)
-                        if index == 0 and reference:
-                            paragraph.add_run().add_break()
-                            add_text(paragraph, reference)
+    if template != "investigation":
+        regulatory_docx_tables(document, model, add_text, rtl)
+    else:
+        for section_index, (title_text, blocks) in enumerate(model["sections"]):
+            heading = document.add_paragraph(style="Heading 1")
+            set_direction(heading, rtl)
+            add_text(heading, title_text, True)
+            if section_index == 0:
+                heading.paragraph_format.page_break_before = True
+            table = document.add_table(rows=0, cols=2)
+            table.table_direction = WD_TABLE_DIRECTION.RTL if rtl else WD_TABLE_DIRECTION.LTR
+            table.autofit = False
+            table.columns[0].width, table.columns[1].width = Pt(145), Pt(362)
+            append_rows(table, investigation_docx_rows(blocks, rtl))
     output = io.BytesIO()
     document.save(output)
     return output.getvalue()
 
 
-def render_files(payload):
-    from weasyprint import HTML
+def markdown_cell(value) -> str:
+    """A table cell for Markdown: escaped like the rest of the copy, with pipes and line breaks kept inside the cell."""
+    return html.escape(display(value)).replace("`", "\\u0060").replace("|", "\\|").replace("\r", " ").replace("\n", "<br>")
 
-    html_document = render_html(payload)
+
+def render_markdown(payload) -> str:
+    return _render_markdown(payload, prepare(payload))
+
+
+def _render_markdown(payload, model) -> str:
+    template, language = model["template"], model["language"]
+    english = language == "en"
+    case = payload["case"]
+    name = (case.get("title_en") or case["title"]) if english and template != "investigation" else case["title"]
     markdown = [
         "# SOCify",
         "",
-        html.escape(display(payload["case"]["title"])).replace("`", "\\u0060"),
-        *([html.escape(display(payload["case"]["title_en"])).replace("`", "\\u0060"), ""] if payload["case"].get("title_en") else []),
+        *([html.escape(template_title(template, language)), ""] if template != "investigation" else []),
+        html.escape(display(name)).replace("`", "\\u0060"),
+        *([html.escape(display(case["title_en"])).replace("`", "\\u0060"), ""] if case.get("title_en") and template == "investigation" else []),
         "",
-        "نسخة ثابتة؛ راجع سجل الاعتماد في المنصة.",
+        "A fixed copy; see the approval record in SOCify." if english else "نسخة ثابتة؛ راجع سجل الاعتماد في المنصة.",
         "",
     ]
-    for title, value in sections(payload):
-        markdown.extend([f"## {title}", "", "```text"])
-        markdown.extend(text.replace("`", "\\u0060") for _, text in lines(value))
-        markdown.extend(["```", ""])
+    if template == "investigation":
+        for title, blocks in model["sections"]:
+            markdown.extend([f"## {title}", "", "```text"])
+            # The blocks' lines are exactly lines(value): one record per block, in order.
+            markdown.extend(text.replace("`", "\\u0060") for _, content_lines, _ in blocks for _, text in content_lines)
+            markdown.extend(["```", ""])
+        return "\n".join(markdown)
+    # Regulatory templates: each block as a Markdown table, the verification hash last.
+    for part in model["document"]:
+        markdown.extend([f"## {markdown_cell(part['title'])}", ""])
+        for block in part["blocks"]:
+            if block["kind"] == "text":
+                markdown.extend([markdown_cell(block["text"]), ""])
+                continue
+            if block["kind"] == "facts":
+                headers, rows = ["", ""], [[label, cell] for label, cell in block["rows"]]
+            else:
+                headers, rows = [header for header, _ in block["columns"]], block["rows"]
+            markdown.append("| " + " | ".join(markdown_cell(header) for header in headers) + " |")
+            markdown.append("|" + "|".join("---" for _ in headers) + "|")
+            markdown.extend("| " + " | ".join(markdown_cell(cell) for cell in row) + " |" for row in rows)
+            markdown.append("")
+    heading, explanation = verification_text(language)
+    markdown.extend([f"## {heading}", "", explanation, "", f"`SHA-256: {model['digest']}`", ""])
+    return "\n".join(markdown)
+
+
+def _pdf_bytes(printable: str) -> bytes:
+    from weasyprint import HTML
+
+    return HTML(string=printable_isolates(printable), url_fetcher=bundled_report_asset_fetcher).write_pdf()
+
+
+def render_pdf(payload) -> bytes:
+    # The PDF reads the TrueType faces directly instead of decompressing the HTML copy's WOFF2 fonts.
+    return _pdf_bytes(_render_html(payload, prepare(payload), True))
+
+
+def render_files(payload):
+    """Every format of one report from a single canonicalisation and document model: the snapshot is serialised and its
+    sections built once, not once per format."""
+    model = prepare(payload)
     return {
-        "json": canonical(payload).encode(),
-        "html": html_document.encode(),
-        "md": "\n".join(markdown).encode(),
-        "docx": render_docx(payload),
-        "pdf": HTML(string=html_document, url_fetcher=bundled_report_asset_fetcher).write_pdf(),
+        "json": model["canonical"].encode(),
+        "html": _render_html(payload, model, False).encode(),
+        "md": _render_markdown(payload, model).encode(),
+        "docx": _render_docx(payload, model),
+        # The PDF reads the TrueType faces directly instead of decompressing the HTML copy's WOFF2 fonts.
+        "pdf": _pdf_bytes(_render_html(payload, model, True)),
     }

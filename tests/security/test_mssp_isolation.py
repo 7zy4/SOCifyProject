@@ -1,6 +1,7 @@
 """MSSP isolation: a provider's staff reach a client team only through an active grant, see only that team while acting
 there, and lose access the moment the grant is revoked; linked accounts cannot be used any other way."""
 
+import json
 import sqlite3
 
 import bcrypt
@@ -84,8 +85,13 @@ def test_acting_in_a_client_shows_only_that_client_and_revoking_ends_it_at_once(
     references = {item["reference"] for item in client.get("/api/cases?page_size=100").json["items"]}
     assert "CASE-PROVIDER-1" not in references
     members = client.get("/api/team").json["members"]
-    assert any("(Provider SOC)" in member["name"] for member in members)
-    assert all(member.get("email", "").endswith(("@socify.local", "@delegate.invalid")) for member in members)
+    linked = [member for member in members if member["is_delegate"]]
+    # The linked account shows the person's own name and whom it acts for; its placeholder address is never sent.
+    assert [(member["name"], member["provider_name"], member["email"]) for member in linked] == [("MSSP Analyst", "Provider SOC", None)]
+    assert all(member["email"].endswith("@socify.local") for member in members if not member["is_delegate"])
+    assert "@delegate.invalid" not in client.get("/api/team").get_data(as_text=True)
+    me = client.get("/api/auth/me").json["user"]
+    assert me["name"] == "MSSP Analyst" and me["provider_name"] == "Provider SOC"
     # The linked account cannot hold an API token that would outlive the grant.
     assert client.post("/api/tokens", json={"name": "Linked token", "scopes": ["cases:read"]}).status_code == 403
     with app.app_context():
@@ -128,3 +134,259 @@ def test_a_linked_account_cannot_be_used_without_its_owner_session(app, client, 
     assert client.get("/api/auth/csrf").status_code == 200
     answer = client.post("/api/auth/login", json={"email": delegate["email"], "password": PASSWORD})
     assert answer.status_code in {401, 403}
+
+
+def _delegate_id(app, setup, tenant=1):
+    with app.app_context():
+        return get_db().execute("SELECT id FROM users WHERE delegate_of = ? AND workspace_id = ?", (setup["analyst"], tenant)).fetchone()["id"]
+
+
+def _act_in(client, app, setup, tenant):
+    _sign_in(client, app, setup["analyst"], setup["provider"], "l2_responder")
+    assert client.post("/api/mssp/switch", json={"workspace_id": tenant}).status_code == 200
+
+
+def test_a_client_team_cannot_change_a_linked_account_role(app, client, login_as, user_ids, mssp_setup, database):
+    """Vector 1: the provider's grant alone sets a linked account's role; neither the client's manager, its admin nor
+    another linked manager can raise an l1 linked account to manager."""
+    assert _grant(client, app, mssp_setup, role="l1_analyst").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    login_as("soc_manager")
+    answer = client.patch(f"/api/team/members/{delegate}", json={"role": "soc_manager"})
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "DELEGATE_ROLE_MANAGED"
+    login_as("admin")
+    for body in ({"role": "soc_manager"}, {"role": "admin"}, {"is_active": True}):
+        answer = client.patch(f"/api/admin/users/{delegate}", json=body)
+        assert answer.status_code == 409 and answer.json["error"]["code"] == "DELEGATE_ROLE_MANAGED"
+    roles = database.execute(
+        "SELECT u.role, m.role FROM users u JOIN workspace_memberships m ON m.user_id = u.id AND m.workspace_id = u.workspace_id WHERE u.id = ?", (delegate,)
+    ).fetchone()
+    assert tuple(roles) == ("l1_analyst", "l1_analyst")
+    grant = database.execute("SELECT role, revoked_at FROM tenant_grants WHERE delegate_user_id = ?", (delegate,)).fetchone()
+    assert tuple(grant) == ("l1_analyst", None)
+    # The team and admin lists mark the account as linked and never send its placeholder address.
+    team = client.get("/api/admin/users").json["items"]
+    row = next(item for item in team if item["id"] == delegate)
+    assert row["is_delegate"] is True and row["email"] is None and row["provider_name"] == "Provider SOC"
+
+
+def test_a_linked_manager_never_keeps_a_client_team_managed(app, client, login_as, user_ids, mssp_setup, database):
+    """Vector 2: the client's only own manager cannot step down or leave while a linked manager is active, and the
+    linked manager cannot remove them either, so revoking the grant never strands the team without a manager."""
+    other = mssp_setup["other"]
+    with app.app_context():
+        mssp.link(get_db(), mssp_setup["provider"], other)
+        get_db().commit()
+    assert _grant(client, app, mssp_setup, role="soc_manager", tenant=other).status_code == 201
+    _act_in(client, app, mssp_setup, other)
+    answer = client.patch(f"/api/team/members/{mssp_setup['other_manager']}", json={"role": "l1_analyst"})
+    assert answer.json["error"]["code"] == "LAST_MANAGER"
+    answer = client.post(f"/api/team/members/{mssp_setup['other_manager']}/deactivate", json={"reason": "Leaving the team"})
+    assert answer.json["error"]["code"] == "LAST_MANAGER"
+    _sign_in(client, app, mssp_setup["other_manager"], other, "soc_manager")
+    assert client.patch(f"/api/team/members/{mssp_setup['other_manager']}", json={"role": "l1_analyst"}).json["error"]["code"] == "LAST_MANAGER"
+    assert (
+        client.post(f"/api/team/members/{mssp_setup['other_manager']}/deactivate", json={"reason": "Leaving the team"}).json["error"]["code"] == "LAST_MANAGER"
+    )
+    native = database.execute(
+        "SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role = 'soc_manager' AND delegate_of IS NULL", (other,)
+    ).fetchone()[0]
+    assert native == 1
+    # The admin path keeps the same rule: the last own manager or admin of a team cannot be demoted or switched off.
+    login_as("admin")
+    for manager_id in [row[0] for row in database.execute("SELECT id FROM users WHERE workspace_id = 1 AND role = 'soc_manager' AND delegate_of IS NULL")]:
+        database.execute("UPDATE users SET role = 'l1_analyst' WHERE id = ?", (manager_id,))
+    answer = client.patch(f"/api/admin/users/{user_ids['admin']}", json={"role": "auditor"})
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "LAST_MANAGER"
+
+
+def test_withdrawing_a_linked_account_in_the_client_ends_the_grant_everywhere(app, client, login_as, user_ids, mssp_setup, autopsy_case, database):
+    """Vector 3: deactivating a linked account from the client team revokes the provider's grant in the same step, ends
+    its sessions, hands its cases over and records the revocation in both teams; another linked account cannot do it."""
+    grant_id = _grant(client, app, mssp_setup, role="soc_manager").json["id"]
+    delegate = _delegate_id(app, mssp_setup)
+    database.execute("UPDATE incident_cases SET assignee = ? WHERE id = ?", (delegate, autopsy_case))
+    # A second provider member acting in the client as manager cannot end a grant from the same provider.
+    second = database.execute(
+        "INSERT INTO users(email, password_hash, name, role, team, workspace_id, created_at, password_changed_at, is_active) "
+        "VALUES ('second@mssp.test', 'x', 'Second Analyst', 'l2_responder', 'Provider SOC', ?, '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', 1)",
+        (mssp_setup["provider"],),
+    ).lastrowid
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    assert client.post("/api/mssp/grants", json={"tenant_workspace_id": 1, "user_id": second, "role": "soc_manager"}).status_code == 201
+    _sign_in(client, app, second, mssp_setup["provider"], "l2_responder")
+    assert client.post("/api/mssp/switch", json={"workspace_id": 1}).status_code == 200
+    answer = client.post(f"/api/team/members/{delegate}/deactivate", json={"reason": "Withdraw provider access"})
+    assert answer.status_code == 403 and answer.json["error"]["code"] == "DELEGATE_GRANT_MANAGED"
+    # The linked account is in use: its owner switched in.
+    _act_in(client, app, mssp_setup, 1)
+    assert client.get("/api/cases").status_code == 200
+    delegate_cookie = client.get_cookie("session")
+    login_as("soc_manager")
+    answer = client.post(f"/api/team/members/{delegate}/deactivate", json={"reason": "Withdraw provider access"})
+    assert answer.json["error"]["code"] == "HANDOFF_REQUIRED"
+    answer = client.post(f"/api/team/members/{delegate}/deactivate", json={"reason": "Withdraw provider access", "handoff_to": user_ids["soc_manager"]})
+    assert answer.status_code == 200 and answer.json["grants_revoked"] == 1 and answer.json["cases_transferred"] == 1
+    grant = database.execute("SELECT revoked_at, revoked_by FROM tenant_grants WHERE id = ?", (grant_id,)).fetchone()
+    assert grant["revoked_at"] and grant["revoked_by"] == user_ids["soc_manager"]
+    assert database.execute("SELECT is_active FROM users WHERE id = ?", (delegate,)).fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL", (delegate,)).fetchone()[0] == 0
+    assert database.execute("SELECT assignee FROM incident_cases WHERE id = ?", (autopsy_case,)).fetchone()[0] == user_ids["soc_manager"]
+    for workspace in (1, mssp_setup["provider"]):
+        detail = database.execute(
+            "SELECT details FROM security_audit_logs WHERE action = 'revoke' AND resource_type = 'mssp_tenant' AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+            (workspace,),
+        ).fetchone()
+        assert detail is not None and json.loads(detail[0])["origin"] == "client"
+    # The provider's view no longer lists the grant, and the old linked session is gone.
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    assert grant_id not in {item["id"] for item in client.get("/api/mssp/grants").json["grants"]}
+    if delegate_cookie is not None:
+        client.set_cookie(delegate_cookie.key, delegate_cookie.value)
+        assert client.get("/api/cases").status_code == 401
+    _sign_in(client, app, mssp_setup["analyst"], mssp_setup["provider"], "l2_responder")
+    assert client.post("/api/mssp/switch", json={"workspace_id": 1}).status_code == 403
+
+
+def _second_delegate(client, app, setup, database, role="soc_manager"):
+    """A second provider member granted into the client team, so two linked accounts from one provider exist."""
+    second = database.execute(
+        "INSERT INTO users(email, password_hash, name, role, team, workspace_id, created_at, password_changed_at, is_active) "
+        "VALUES ('third@mssp.test', 'x', 'Third Analyst', 'l2_responder', 'Provider SOC', ?, '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', 1)",
+        (setup["provider"],),
+    ).lastrowid
+    _sign_in(client, app, setup["manager"], setup["provider"], "soc_manager")
+    assert client.post("/api/mssp/grants", json={"tenant_workspace_id": 1, "user_id": second, "role": role}).status_code == 201
+    return second
+
+
+def test_the_admin_page_cannot_be_used_by_one_linked_account_to_withdraw_another(app, client, mssp_setup, database):
+    """The administration endpoint applies the team page's rule: only the team's own manager withdraws a linked
+    account. Even a linked account that somehow holds users.manage (an admin role) cannot end a grant of its provider."""
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    target = _delegate_id(app, mssp_setup)
+    second = _second_delegate(client, app, mssp_setup, database)
+    _sign_in(client, app, second, mssp_setup["provider"], "l2_responder")
+    assert client.post("/api/mssp/switch", json={"workspace_id": 1}).status_code == 200
+    acting = database.execute("SELECT id FROM users WHERE delegate_of = ? AND workspace_id = 1", (second,)).fetchone()["id"]
+    database.execute("UPDATE users SET role = 'admin' WHERE id = ?", (acting,))
+    answer = client.patch(f"/api/admin/users/{target}", json={"is_active": False})
+    assert answer.status_code == 403 and answer.json["error"]["code"] == "DELEGATE_GRANT_MANAGED"
+    assert database.execute("SELECT is_active FROM users WHERE id = ?", (target,)).fetchone()[0] == 1
+    assert database.execute("SELECT COUNT(*) FROM tenant_grants WHERE delegate_user_id = ? AND revoked_at IS NULL", (target,)).fetchone()[0] == 1
+
+
+def test_the_admin_page_hands_open_work_over_before_deactivating_a_member(app, client, login_as, user_ids, autopsy_case, database):
+    """No live work is orphaned: a member holding a case, task, log assignment, corrective action or escalation is
+    deactivated only after a handoff, through the administration page exactly as through the team page."""
+    analyst = user_ids["analyst"]
+    database.execute("UPDATE incident_cases SET assignee = ? WHERE id = ?", (analyst, autopsy_case))
+    login_as("admin")
+    answer = client.patch(f"/api/admin/users/{analyst}", json={"is_active": False})
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "HANDOFF_REQUIRED"
+    details = answer.json["error"]["details"]
+    assert set(details) == {"open_cases", "open_tasks", "open_assignments", "open_corrective", "open_escalations"} and details["open_cases"] >= 1
+    assert database.execute("SELECT is_active FROM users WHERE id = ?", (analyst,)).fetchone()[0] == 1
+    # The team page answers the same counts for the same member.
+    login_as("soc_manager")
+    team = client.post(f"/api/team/members/{analyst}/deactivate", json={"reason": "Leaving the team"})
+    assert team.status_code == 409 and team.json["error"]["details"] == details
+    # Once the case is handed over, the administration page deactivates the member.
+    database.execute("UPDATE incident_cases SET assignee = ? WHERE assignee = ?", (user_ids["soc_manager"], analyst))
+    database.execute("DELETE FROM autopsy_case_members WHERE user_id = ? AND responsibility = 'owner'", (analyst,))
+    database.execute("UPDATE case_tasks SET assignee = ? WHERE assignee = ?", (user_ids["soc_manager"], analyst))
+    login_as("admin")
+    answer = client.patch(f"/api/admin/users/{analyst}", json={"is_active": False})
+    assert answer.status_code == 200, answer.json
+    assert answer.json["is_active"] == 0 and answer.json["email"].endswith("@socify.local")
+
+
+def test_a_log_assignment_alone_needs_a_handoff_on_both_pages(app, client, login_as, user_ids, autopsy_case, database):
+    analyst = user_ids["analyst"]
+    database.execute("UPDATE incident_cases SET assignee = ? WHERE id = ?", (user_ids["soc_manager"], autopsy_case))
+    database.execute("DELETE FROM autopsy_case_members WHERE user_id = ?", (analyst,))
+    database.execute("UPDATE case_tasks SET assignee = ? WHERE assignee = ?", (user_ids["soc_manager"], analyst))
+    job = database.execute(
+        "INSERT INTO ingestion_jobs(job_id, workspace_id, case_id, filename, format, content_hash, status, parser_version, created_by, created_at) "
+        "VALUES ('job-handoff-1', 1, ?, 'collected.jsonl', 'jsonl', ?, 'completed', 'test', ?, '2026-11-27T00:00:00Z')",
+        (autopsy_case, "0" * 64, user_ids["soc_manager"]),
+    ).lastrowid
+    # The review task itself belongs to the manager: the analyst holds only the log assignment.
+    task = database.execute(
+        "INSERT INTO case_tasks(case_id, title, status, assignee, created_at) VALUES (?, 'Review the collected logs', 'pending', ?, '2026-11-27T00:00:00Z')",
+        (autopsy_case, user_ids["soc_manager"]),
+    ).lastrowid
+    database.execute(
+        "INSERT INTO team_log_assignments(workspace_id, job_id, case_id, task_id, assignee, assigned_by, instructions, state, created_at) "
+        "VALUES (1, ?, ?, ?, ?, ?, 'Review the collected logs', 'assigned', '2026-11-27T00:00:00Z')",
+        (job, autopsy_case, task, analyst, user_ids["soc_manager"]),
+    )
+    login_as("admin")
+    answer = client.patch(f"/api/admin/users/{analyst}", json={"is_active": False})
+    assert answer.status_code == 409 and answer.json["error"]["details"]["open_assignments"] == 1
+    login_as("soc_manager")
+    answer = client.post(f"/api/team/members/{analyst}/deactivate", json={"reason": "Leaving the team"})
+    assert answer.status_code == 409 and answer.json["error"]["details"]["open_assignments"] == 1
+
+
+def test_admin_rows_share_one_shape_and_never_carry_a_placeholder_address(app, client, login_as, mssp_setup, database):
+    assert _grant(client, app, mssp_setup, role="l1_analyst").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    login_as("admin")
+    listed = next(item for item in client.get("/api/admin/users").json["items"] if item["id"] == delegate)
+    answer = client.patch(f"/api/admin/users/{delegate}", json={"is_active": False})
+    assert answer.status_code == 200, answer.json
+    assert "@delegate.invalid" not in answer.get_data(as_text=True)
+    updated = answer.json
+    assert (
+        set(updated)
+        == set(listed)
+        >= {"id", "email", "name", "role", "team", "is_active", "created_at", "last_login", "is_delegate", "provider_name", "mfa_enabled"}
+    )
+    assert (updated["email"], updated["is_delegate"], updated["provider_name"], updated["is_active"]) == (None, True, "Provider SOC", 0)
+    assert updated["mfa_enabled"] is False
+    native = next(item for item in client.get("/api/admin/users").json["items"] if not item["is_delegate"])
+    assert set(native) == set(listed) and native["provider_name"] is None and native["email"]
+    assert "@delegate.invalid" not in client.get("/api/admin/users").get_data(as_text=True)
+
+
+def test_a_linked_account_cannot_change_its_identity_or_credentials(app, client, login_as, mssp_setup, database):
+    """A linked account is a passwordless copy kept in step from the provider-side account: its name, password and MFA
+    are changed there. Every self-service change is refused up front, and an admin cannot reset its MFA either."""
+    assert _grant(client, app, mssp_setup).status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    before = tuple(database.execute("SELECT name, name_ar, name_en, password_hash FROM users WHERE id = ?", (delegate,)).fetchone())
+    _act_in(client, app, mssp_setup, 1)
+    me = client.get("/api/auth/me")
+    assert me.json["user"]["is_delegate"] is True and me.json["user"]["email"] is None
+    assert "@delegate.invalid" not in me.get_data(as_text=True)
+    attempts = [
+        ("put", "/api/profile/display-name", {"name_ar": "اسم آخر", "name_en": "Another name"}),
+        ("post", "/api/profile/password", {"current_password": PASSWORD, "new_password": "Another-long-pass-2026!"}),  # pragma: allowlist secret
+        ("post", "/api/auth/mfa/enroll", {"current_password": PASSWORD}),  # pragma: allowlist secret
+        ("post", "/api/auth/mfa/verify", {"code": "123456"}),
+        ("delete", "/api/auth/mfa", {"current_password": PASSWORD, "code": "123456"}),  # pragma: allowlist secret
+    ]
+    for method, path, body in attempts:
+        answer = getattr(client, method)(path, json=body)
+        assert answer.status_code == 409 and answer.json["error"]["code"] == "DELEGATE_ACCOUNT_MANAGED", (path, answer.json)
+    assert tuple(database.execute("SELECT name, name_ar, name_en, password_hash FROM users WHERE id = ?", (delegate,)).fetchone()) == before
+    assert database.execute("SELECT COUNT(*) FROM mfa_enrollments WHERE user_id = ?", (delegate,)).fetchone()[0] == 0
+    login_as("admin")
+    answer = client.delete(f"/api/admin/users/{delegate}/mfa", json={"reason": "Lost the authenticator device"})
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "DELEGATE_ACCOUNT_MANAGED"
+    # A team's own member keeps every self-service path.
+    login_as("analyst")
+    assert client.get("/api/auth/me").json["user"]["is_delegate"] is False
+    assert client.put("/api/profile/display-name", json={"name_ar": "محلل", "name_en": "Analyst"}).status_code == 200
+
+
+def test_renaming_the_provider_account_renames_its_linked_copies(app, client, mssp_setup, database):
+    """A linked account cannot change its own name; its owner's change reaches it at once, not at the next restart."""
+    assert _grant(client, app, mssp_setup).status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    _sign_in(client, app, mssp_setup["analyst"], mssp_setup["provider"], "l2_responder")
+    assert client.put("/api/profile/display-name", json={"name_ar": "محلل المزود", "name_en": "Provider analyst"}).status_code == 200
+    assert tuple(database.execute("SELECT name_ar, name_en FROM users WHERE id = ?", (delegate,)).fetchone()) == ("محلل المزود", "Provider analyst")
+    # Nobody else's account changes.
+    assert database.execute("SELECT COUNT(*) FROM users WHERE name_en = 'Provider analyst'").fetchone()[0] == 2

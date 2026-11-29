@@ -97,9 +97,10 @@ def test_signing_in_again_in_another_tab_preserves_the_original_draft(app, langu
         j.click("link", "التقارير والمراجعة")
         note = "Retain this assessment while I sign in again in another tab."
         fill_answers(j, note)
-        account_menu(j.page)
-        with j.page.context.expect_page() as opened:
-            j.page.locator(".account-menu a[href='/profile']").click(button="middle")
+        # Another tab of the same browser session. (A tab opened by a middle click loads, but Playwright keeps it at
+        # about:blank waiting for a navigation it never sees finish, on the committed code as well.)
+        with j.page.expect_popup() as opened:
+            j.page.evaluate("window.open('/profile', '_blank')")
         tab = opened.value
         tab.locator("#workspace[aria-busy=false]").wait_for()
         account_menu(tab)

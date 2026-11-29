@@ -387,6 +387,35 @@ def generate() -> dict[str, object]:
                 operation["description"] = (
                     "Available only with explicit DEMO_MODE in development and a signed-in account in the isolated demo registry. Switching is restricted to registered active accounts in the same workspace without MFA. The previous session is revoked, a new session is created and case selection is cleared. Production refuses demo mode."
                 )
+            # A linked MSSP account is a passwordless copy kept in step from its provider-side account.
+            if (path, method) in {
+                ("/api/profile/display-name", "PUT"),
+                ("/api/profile/password", "POST"),
+                ("/api/auth/mfa/enroll", "POST"),
+                ("/api/auth/mfa/verify", "POST"),
+                ("/api/auth/mfa", "DELETE"),
+                ("/api/admin/users/{user_id}/mfa", "DELETE"),
+            }:
+                operation["responses"]["409"] = {
+                    "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
+                }
+            if path == "/api/admin/users/{user_id}" and method == "PATCH":
+                operation["summary"] = "Change a team member's role or activation"
+                operation["description"] = (
+                    "Requires users.manage. Deactivation follows the team page's rules: a member who still holds cases, tasks, log "
+                    "assignments, corrective actions or escalations is refused with HANDOFF_REQUIRED and the counts of each; a linked "
+                    "MSSP account is withdrawn only by the team's own manager, never by another linked account, and its role and "
+                    "re-activation follow the provider's grant. The answer is the member's administration row, as the list returns "
+                    "it: a linked account's reserved placeholder address is never sent."
+                )
+                operation["responses"].update(
+                    {
+                        "403": {"description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account"},
+                        "404": {"description": "Member unavailable in this team"},
+                        "409": {"description": "HANDOFF_REQUIRED, LAST_MANAGER, SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"},
+                        "422": {"description": "Invalid role, state or no change"},
+                    }
+                )
             paths.setdefault(path, {})[method.lower()] = operation
     return {
         "openapi": "3.1.0",

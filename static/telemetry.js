@@ -30,14 +30,14 @@ window.SOCifyTelemetry = (() => {
         [t("مصدر الجمع","Collection source"),item.source],[t("المصدر","Source"),item.source_ip],[t("الوجهة","Destination"),item.destination_ip],
         [t("المنفذ","Port"),n(item.destination_port)],[t("البروتوكول","Protocol"),item.protocol],
         [t("الاتصالات","Connections"),n(item.connection_count)],[t("السجلات","Events"),n(item.event_count)],
-        [t("أول اتصال","First connection"),item.first_seen?formatTime(item.first_seen):"—"],[t("آخر اتصال","Last connection"),item.last_seen?formatTime(item.last_seen):"—"],
+        [t("أول اتصال","First connection"),item.first_seen?timeNode(item.first_seen):"—"],[t("آخر اتصال","Last connection"),item.last_seen?timeNode(item.last_seen):"—"],
         [t("وسيط الفاصل (ث)","Median interval (s)"),n(item.median_interval_seconds)],
         [t("تشتت الفواصل (ث)","Interval deviation (s)"),n(item.interval_mad_seconds)],
         [t("انتظام الفواصل","Interval regularity"),item.regularity_percent===null?"—":`${n(item.regularity_percent)}%`],
         [t("المرسل (بايت)","Sent (bytes)"),n(item.bytes_sent)],[t("المستقبل (بايت)","Received (bytes)"),n(item.bytes_received)],
         [t("اتصالات بقياس الحجم","Connections with size measurements"),n(item.byte_measurements)],
         [t("أطول اتصال (ث)","Longest connection (s)"),n(item.longest_connection_seconds)],
-        [t("النطاقات","Domains"),item.names.join(" | ") || "—"],
+        [t("النطاقات","Domains"),item.names.length?metaLine(item.names.map(name=>node("bdi",{dir:"ltr",text:name})),""):"—"],
         [t("الأدلة","Evidence"),node("div",{class:"evidence-links"},item.event_ids.map(id=>button(`#${id}`,()=>evidence(caseId,id),"ghost")))],
       ]));
       if(item.events_truncated)detail.append(linkedButton(t("جميع السجلات","All events"),autopsyCaseURL(caseId,{tab:"logs"})));
@@ -80,8 +80,8 @@ window.SOCifyTelemetry = (() => {
         const data=await api(`/api/cases/${caseId}/endpoint-queries?`+new URLSearchParams({page,host:host.value.trim(),action:action.value}));
         if(version!==generation)return;
         const items=data.items.map(item=>{
-          const entry=node("details",{class:"evidence-event"},node("summary",{"data-user-content":"true",text:`${item.hostname} | ${item.query} | ${actionName(item.action)}`}));
-          entry.append(facts(t("نتيجة الاستعلام","Query result"),[[t("الجهاز","Host"),item.hostname],[t("الاستعلام","Query"),item.query],[t("التغيير","Change"),actionName(item.action)],[t("الوقت","Time"),item.event_time_known?formatTime(item.event_time):"—"],...Object.entries(item.columns),[t("الدليل","Evidence"),button(`#${item.id}`,()=>evidence(caseId,item.id),"ghost")]]));
+          const entry=node("details",{class:"evidence-event"},node("summary",{},metaLine([node("bdi",{dir:"auto","data-user-content":"true",text:item.hostname}),node("bdi",{dir:"auto","data-user-content":"true",text:item.query}),actionName(item.action)],"")));
+          entry.append(facts(t("نتيجة الاستعلام","Query result"),[[t("الجهاز","Host"),item.hostname],[t("الاستعلام","Query"),item.query],[t("التغيير","Change"),actionName(item.action)],[t("الوقت","Time"),item.event_time_known?timeNode(item.event_time):"—"],...Object.entries(item.columns),[t("الدليل","Evidence"),button(`#${item.id}`,()=>evidence(caseId,item.id),"ghost")]]));
           return entry;
         });
         results.replaceChildren(...items);

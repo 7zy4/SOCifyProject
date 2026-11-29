@@ -61,6 +61,15 @@ def migrate(connection: sqlite3.Connection) -> None:
             connection.execute(statement)
     if "delegate_of" not in {row[1] for row in connection.execute("PRAGMA table_info(users)")}:
         connection.execute("ALTER TABLE users ADD COLUMN delegate_of INTEGER REFERENCES users(id)")
+    # A linked account carries its owner's own name; the provider is shown beside it, never inside it. Accounts created
+    # before this rule had " (<provider>)" appended to every name field.
+    connection.execute(
+        "UPDATE users SET name = (SELECT o.name FROM users o WHERE o.id = users.delegate_of), "
+        "name_ar = (SELECT o.name_ar FROM users o WHERE o.id = users.delegate_of), "
+        "name_en = (SELECT o.name_en FROM users o WHERE o.id = users.delegate_of) "
+        "WHERE delegate_of IS NOT NULL AND EXISTS (SELECT 1 FROM users o WHERE o.id = users.delegate_of AND "
+        "(o.name IS NOT users.name OR o.name_ar IS NOT users.name_ar OR o.name_en IS NOT users.name_en))"
+    )
 
 
 def link(connection: sqlite3.Connection, provider: int, tenant: int) -> None:
@@ -97,6 +106,19 @@ def delegate_allowed(user_row: Any) -> bool:
         .fetchone()
         is not None
     )
+
+
+def affiliations(user_ids: list[int]) -> dict[int, str]:
+    """For each linked account among ``user_ids``, the name of the provider team it acts for (its latest grant)."""
+    if not user_ids:
+        return {}
+    marks = ",".join("?" for _ in user_ids)
+    rows = get_db().execute(
+        f"SELECT g.delegate_user_id, w.name FROM tenant_grants g JOIN workspaces w ON w.id = g.provider_workspace_id "
+        f"WHERE g.delegate_user_id IN ({marks}) AND g.id = (SELECT MAX(x.id) FROM tenant_grants x WHERE x.delegate_user_id = g.delegate_user_id)",
+        list(user_ids),
+    )
+    return {int(row["delegate_user_id"]): row["name"] for row in rows}
 
 
 def _home_id(user: dict[str, Any]) -> int:
@@ -355,8 +377,7 @@ def grant_create():
             .fetchone()
         ):
             return error_response("TENANT_GRANT_EXISTS", "لهذا العضو صلاحية قائمة لدى العميل؛ ألغها ثم امنح الدور الجديد", 409)
-        provider_name = get_db().execute("SELECT name FROM workspaces WHERE id = ?", (provider,)).fetchone()["name"]
-        delegate = _delegate(member, provider_name, data["tenant_workspace_id"], data["role"])
+        delegate = _delegate(member, data["tenant_workspace_id"], data["role"])
         grant_id = inserted_id(
             get_db().execute(
                 "INSERT INTO tenant_grants(provider_workspace_id, tenant_workspace_id, user_id, delegate_user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -369,12 +390,12 @@ def grant_create():
     return jsonify({"id": grant_id}), 201
 
 
-def _delegate(member: sqlite3.Row, provider_name: str, tenant: int, role: str) -> int:
+def _delegate(member: sqlite3.Row, tenant: int, role: str) -> int:
     """The member's linked account in the client team, reused if they had one, with an unusable password."""
     existing = get_db().execute("SELECT id FROM users WHERE delegate_of = ? AND workspace_id = ?", (member["id"], tenant)).fetchone()
     unusable = bcrypt.hashpw(secrets.token_bytes(48), bcrypt.gensalt(rounds=12)).decode()
-    suffix = f" ({provider_name})"
-    names = (f"{member['name']}{suffix}"[:120], f"{member['name_ar'] or member['name']}{suffix}"[:120], f"{member['name_en'] or member['name']}{suffix}"[:120])
+    # The person's own name; the provider is shown beside it from the grant (``affiliations``), never appended to it.
+    names = (member["name"], member["name_ar"], member["name_en"])
     if existing:
         get_db().execute(
             "UPDATE users SET role = ?, is_active = 1, password_hash = ?, name = ?, name_ar = ?, name_en = ? WHERE id = ?",
@@ -415,14 +436,26 @@ def grant_revoke(grant_id: int):
     return jsonify({"revoked": True})
 
 
-def revoke(grant: sqlite3.Row, actor: int | None) -> None:
-    """End a grant now: the linked account is deactivated and every session it has is ended."""
+def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", reason: str | None = None) -> None:
+    """End a grant now: the linked account is deactivated and every session it has is ended, recorded in both teams.
+
+    ``origin`` says who ended it: the provider's manager, or the client team's own manager withdrawing the access."""
     now = iso_now()
     get_db().execute("UPDATE tenant_grants SET revoked_at = ?, revoked_by = ? WHERE id = ?", (now, actor, grant["id"]))
     get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (grant["delegate_user_id"],))
     get_db().execute(
         "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'grant_revoked' WHERE user_id = ? AND revoked_at IS NULL", (now, grant["delegate_user_id"])
     )
-    details = {"grant_id": grant["id"], "user_id": grant["user_id"]}
+    details: dict[str, Any] = {"grant_id": grant["id"], "user_id": grant["user_id"], "origin": origin}
+    if reason:
+        details["reason"] = reason
     record_audit(get_db(), "revoke", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=actor, workspace=grant["provider_workspace_id"])
     record_audit(get_db(), "revoke", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=actor, workspace=grant["tenant_workspace_id"])
+
+
+def revoke_delegate(delegate_user_id: int, actor: int | None, reason: str | None) -> int:
+    """The client team's manager withdraws a linked account: every active grant behind it ends, as a provider revoke would."""
+    grants = get_db().execute("SELECT * FROM tenant_grants WHERE delegate_user_id = ? AND revoked_at IS NULL", (delegate_user_id,)).fetchall()
+    for grant in grants:
+        revoke(grant, actor, origin="client", reason=reason)
+    return len(grants)

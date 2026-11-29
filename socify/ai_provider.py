@@ -20,6 +20,8 @@ import socket
 from typing import Any
 from urllib.parse import urlsplit
 
+from .triage_knowledge import static_risk
+
 RESPONSE_LIMIT = 512 * 1024
 
 
@@ -216,6 +218,35 @@ def offline_triage(pack: dict[str, Any]) -> dict[str, Any]:
                 "citations": attack_items[:4],
             }
         )
+    lolbin_items = [item["id"] for item in items if item.get("kind") == "lolbas"]
+    if lolbin_items:
+        findings.append(
+            {
+                "ar": "تظهر في الأدلة أدوات نظام مشروعة يُساء استخدامها (LOLBins)؛ راجع سطر الأوامر والعملية الأم.",
+                "en": "The evidence names legitimate system binaries that attackers abuse (LOLBins); review the command line and parent process.",
+                "citations": lolbin_items[:4],
+            }
+        )
+    # Risk from the finding's structured verdict or YARA match only: a file merely named "suspicious…" is not a verdict,
+    # and high_risk (the static engine's strongest verdict) must count.
+    static_items = [item["id"] for item in items if item.get("kind") == "static" and static_risk(str(item.get("text", "")))]
+    if static_items:
+        findings.append(
+            {
+                "ar": "نتيجة التحليل الساكن للعينة تشير إلى خطر (حكم أو تطابق YARA).",
+                "en": "The sample's static analysis points to risk (a verdict or a YARA match).",
+                "citations": static_items[:4],
+            }
+        )
+    defence_items = [item["id"] for item in items if item.get("kind") == "d3fend"]
+    if defence_items:
+        findings.append(
+            {
+                "ar": "تقنيات دفاعية من MITRE D3FEND تقابل التقنيات المرصودة؛ استخدمها لاختيار الاحتواء والمعالجة.",
+                "en": "MITRE D3FEND defensive techniques counter the observed techniques; use them to choose containment and remediation.",
+                "citations": defence_items[:4],
+            }
+        )
     if benign:
         findings.append(
             {
@@ -226,12 +257,14 @@ def offline_triage(pack: dict[str, Any]) -> dict[str, Any]:
         )
     if benign and not intel_items:
         verdict, confidence = "benign_positive", 0.55
-    elif intel_items and severity in {"critical", "high"}:
+    elif (intel_items or static_items) and severity in {"critical", "high"}:
         verdict, confidence = "true_positive", 0.6
     else:
         verdict, confidence = "needs_investigation", 0.35
-    basis = (class_items + intel_items + severity_items + attack_items)[:6] or [item["id"] for item in items[:1]]
-    attack_ids = sorted({value for item in items if item.get("kind") == "attack" for value in re.findall(r"\bT\d{4}(?:\.\d{3})?\b", str(item.get("text", "")))})
+    basis = (class_items + intel_items + static_items + lolbin_items + severity_items + attack_items)[:6] or [item["id"] for item in items[:1]]
+    attack_ids = sorted(
+        {value for item in items if item.get("kind") in {"attack", "lolbas"} for value in re.findall(r"\bT\d{4}(?:\.\d{3})?\b", str(item.get("text", "")))}
+    )
     playbooks = [entry for entry in pack.get("playbooks", []) if isinstance(entry, dict)]
     playbook = next(
         (entry.get("id") for entry in playbooks if classification != "undetermined_pending_evidence" and classification in str(entry.get("match", ""))), None

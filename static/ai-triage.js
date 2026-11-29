@@ -15,6 +15,8 @@ window.SOCifyAI = (() => {
   const errorLabels = {
     AI_DISABLED: () => t("المزود غير مفعّل"),
     AI_ENDPOINT_NOT_LOCAL: () => t("عنوان النموذج خارج الشبكة الداخلية"),
+    AI_ENDPOINT_INVALID: () => t("عنوان النموذج غير صالح"),
+    AI_ENDPOINT_UNRESOLVED: () => t("تعذر حل اسم خادم النموذج"),
     AI_ENDPOINT_UNREACHABLE: () => t("تعذر الوصول إلى النموذج"),
     AI_ENDPOINT_ERROR: () => t("رد النموذج بخطأ"),
     AI_RESPONSE_INVALID: () => t("رد النموذج غير صالح"),
@@ -43,7 +45,11 @@ window.SOCifyAI = (() => {
       case "asset": return SOCifyLocale.template`أصل ${number(target.label)}`;
       case "indicator": return SOCifyLocale.template`مؤشر ${number(target.label)}`;
       case "evidence": return SOCifyLocale.template`دليل ${number(target.label)}`;
-      case "intel": return t("قائمة المراقبة");
+      case "intel": return String(target.label).startsWith("local intelligence") ? t("الاستخبارات المحلية") : t("قائمة المراقبة");
+      // Offline knowledge: a living-off-the-land binary, a D3FEND countermeasure, a sample's static analysis.
+      case "lolbas": return SOCifyLocale.template`أداة نظام يُساء استخدامها: ${String(target.label).replace(/^LOLBin /, "")}`;
+      case "d3fend": return SOCifyLocale.template`دفاع D3FEND ${String(target.label).replace(/^D3FEND /, "")}`;
+      case "static": return SOCifyLocale.template`تحليل ساكن ${number(target.label)}`;
       default: return target.label;
     }
   }
@@ -85,7 +91,7 @@ window.SOCifyAI = (() => {
     const meta = [
       node("span", { "data-user-content": "true", text: run.automatic ? t("تلقائي") : run.requested_by_name }),
       node("span", {}, [`${t("المزود")}: `, node("bdi", { dir: "ltr", text: run.model || run.provider })]),
-      node("time", { datetime: run.completed_at, text: formatTime(run.completed_at) }),
+      timeNode(run.completed_at),
       run.rejected_claims ? node("span", { text: SOCifyLocale.template`استُبعد ${run.rejected_claims} ادعاء بلا دليل` }) : null,
     ];
     body.append(node("p", { class: "ai-meta" }, meta));
@@ -95,7 +101,12 @@ window.SOCifyAI = (() => {
   function decisionArea(run, canDecide, refresh) {
     if (run.decision) {
       const label = run.decision === "accepted" ? (run.edited ? t("اعتُمد بعد التعديل") : t("اعتُمد")) : t("استُبعد");
-      return node("p", { class: "ai-decision", "data-user-content": "true", text: [label, run.decided_by_name, formatTime(run.decided_at), run.decision_note].filter(Boolean).join(" | ") });
+      return node("p", { class: "ai-decision" }, metaLine([
+        label,
+        run.decided_by_name ? node("bdi", { "data-user-content": "true", text: run.decided_by_name }) : null,
+        run.decided_at ? timeNode(run.decided_at) : null,
+        run.decision_note ? node("bdi", { "data-user-content": "true", text: run.decision_note }) : null,
+      ], ""));
     }
     if (!canDecide) return null;
     const holder = node("div", { class: "ai-decision" });
@@ -128,6 +139,18 @@ window.SOCifyAI = (() => {
   async function panelFor(subjectType, subjectId, { canRun = false, heading = true } = {}) {
     const box = node("section", { class: "ai-panel", "aria-label": t("الفرز الذكي") });
     let timer = null;
+    let failures = 0;
+    // While a run is queued or running the status is polled. A failed poll is retried after 6 then 12 seconds; after a
+    // third failure in a row (or at once when signed out or forbidden) the panel says so and offers a retry, instead of
+    // showing "Analysing…" forever.
+    const poll = () => draw().then(() => { failures = 0; }).catch((error) => {
+      if (error.name === "AbortError") return;
+      failures += 1;
+      if (failures < 3 && ![401, 403].includes(error.status)) { timer = window.setTimeout(poll, 3000 * 2 ** failures); return; }
+      console.error("AI_TRIAGE_POLL_FAILED", error.status || "", error.code || "");
+      const retry = button(t("إعادة المحاولة"), () => { failures = 0; poll(); }, "ghost compact");
+      box.querySelector(".ai-progress")?.replaceWith(node("p", { class: "notice ai-progress-failed", role: "alert" }, [t("تعذر تحديث حالة الفرز"), " ", retry]));
+    });
     const draw = async () => {
       window.clearTimeout(timer);
       const data = await api(routes[subjectType](subjectId), { background: true });
@@ -149,9 +172,11 @@ window.SOCifyAI = (() => {
       if (!run) { if (heading) parts.push(node("p", { class: "cell-meta", text: hint })); }
       else if (busy) {
         parts.push(node("p", { class: "ai-progress", role: "status", text: t("جارٍ التحليل…") }));
-        timer = window.setTimeout(() => draw().catch(() => {}), 3000);
+        timer = window.setTimeout(poll, 3000);
       } else if (run.state === "failed") {
-        parts.push(node("p", { class: "notice", role: "alert", text: `${t("تعذر الفرز")}: ${(errorLabels[run.error_code] || (() => run.error_code))()}` }));
+        // The reason in words; an unknown code is shown as data, isolated left to right, never as the sentence.
+        const reason = errorLabels[run.error_code] ? errorLabels[run.error_code]() : node("bdi", { dir: "ltr", text: run.error_code || "—" });
+        parts.push(node("p", { class: "notice", role: "alert" }, metaPair(t("تعذر الفرز"), reason)));
       } else {
         parts.push(result(run, run.citations || {}));
         const decision = decisionArea(run, canRun, draw);

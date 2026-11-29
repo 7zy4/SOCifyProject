@@ -1,0 +1,553 @@
+"""Visual geometry and bidi audit of every screen, in Arabic and English, light and dark, on a desktop and a phone.
+
+It fails on what a reviewer would otherwise have to catch by eye:
+1. occlusion: the selection toolbar, sidebar footer, top bar or MSSP banner overlapping a case card or panel, or a card's
+   checkbox or Open button not being the element under its own centre;
+2. sliced badges and buttons: content taller or wider than the box that clips it;
+3. uneven case cards: cards on one row ending at different heights, or Open buttons of different heights;
+4. sidebar: a repeated group label, or the last link not clear of the account footer when the navigation is scrolled down;
+   on a phone the open drawer is modal (the workspace behind it inert, the drawer inside the viewport with nothing
+   clipped or under its footer) and Escape closes it with focus back on the menu button;
+5. raw keys and bidi leaks: a visible ``snake_case`` key, a permission or role shown by its internal name, a
+   placeholder delegate address, a regulator code glued to a colon, a formatted time outside its own ``<time>``, facts
+   joined with " | " in one text run, sideways page overflow, or an axe violation;
+6. runtime: an uncaught error, a console error, a server error (5xx) or a request storm on any page;
+7. a word of a table cell broken letter by letter across lines (only a long hash, URL or key may break inside itself).
+
+With SOCIFY_GEOMETRY_SHOTS set to a folder, every audited screen is saved there for review.
+"""
+
+import json
+import os
+import re
+import sqlite3
+import threading
+from pathlib import Path
+
+import pytest
+from conftest import DEMO_LOGIN_VALUE
+from playwright.sync_api import sync_playwright
+from werkzeug.serving import make_server
+
+from scripts.bootstrap_team import create_manager
+from socify import mssp
+from socify.containment import connectors
+from socify.db import get_db
+from socify.security import ROLE_PERMISSIONS
+from tests.e2e.browser_helpers import assert_accessible, launch_browser
+
+PROVIDER_PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
+FEED_NAME = "Geometry partner feed"
+VIEWPORTS = {"desktop": {"width": 1440, "height": 900}, "mobile": {"width": 390, "height": 844}}
+
+AUDIT = r"""
+() => {
+  const problems = [];
+  const INTERNAL_KEYS = new Set(__INTERNAL_KEYS__);
+  const shown = (element) => {
+    if (!element.isConnected) return false;
+    const box = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0;
+  };
+  const describe = (element) => `${element.tagName.toLowerCase()}.${[...element.classList].join(".")} "${(element.innerText || element.value || "").trim().replace(/\s+/g, " ").slice(0, 50)}"`;
+  const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+
+  // 0. The navigation drawer. Below the compact breakpoint the open drawer is modal: the workspace behind its shade is
+  //    inert, and the drawer itself must fit the viewport with nothing clipped or under its account footer. Closed, or
+  //    on a wide screen, the workspace is never inert and the account footer never sits on a panel or a visible link.
+  const workspace = document.getElementById("workspace");
+  const navigation = document.getElementById("workspace-navigation");
+  const compact = matchMedia(document.body.classList.contains("autopsy-shell") ? "(max-width:1099px)" : "(max-width:900px)").matches;
+  const drawerOpen = Boolean(compact && navigation && navigation.classList.contains("open"));
+  const foot = navigation && navigation.querySelector(".sidebar-foot");
+  if (workspace && workspace.inert !== drawerOpen) problems.push(`inert: #workspace inert=${workspace.inert} while the navigation drawer is ${drawerOpen ? "open" : "closed"}`);
+  if (drawerOpen) {
+    const shade = document.querySelector(".navigation-shade");
+    if (!shade || !shown(shade)) problems.push("drawer: the navigation shade is not shown behind the open drawer");
+    const box = navigation.getBoundingClientRect();
+    if (box.left < -1 || box.right > window.innerWidth + 1 || box.top < -1 || box.bottom > window.innerHeight + 1) problems.push(`drawer: the open drawer leaves the viewport at ${Math.round(box.left)},${Math.round(box.top)} to ${Math.round(box.right)},${Math.round(box.bottom)}`);
+    if (navigation.scrollWidth > navigation.clientWidth + 1) problems.push(`drawer: the open drawer overflows sideways: ${navigation.scrollWidth} > ${navigation.clientWidth}`);
+    const footBox = foot && shown(foot) ? foot.getBoundingClientRect() : null;
+    const nav = document.getElementById("primary-nav");
+    const navBox = nav.getBoundingClientRect();
+    for (const item of [...navigation.querySelectorAll("#primary-nav a, .sidebar-head .brand, .investigation-context select")].filter(shown)) {
+      const own = item.getBoundingClientRect();
+      // A link scrolled out of the navigation list is hidden by the list, not clipped: measure only what is visible.
+      const visible = nav.contains(item) ? { left: own.left, right: own.right, top: Math.max(own.top, navBox.top), bottom: Math.min(own.bottom, navBox.bottom) } : own;
+      if (visible.bottom - visible.top <= 1) continue;
+      if (item.scrollWidth > item.clientWidth + 2 && getComputedStyle(item).display !== "inline") problems.push(`drawer: clipped ${describe(item)}`);
+      if (own.left < box.left - 1 || own.right > box.right + 1) problems.push(`drawer: ${describe(item)} runs outside the drawer`);
+      if (footBox && overlap(visible, footBox)) problems.push(`drawer: ${describe(item)} is under the account footer`);
+    }
+  } else if (foot && shown(foot)) {
+    const footBox = foot.getBoundingClientRect();
+    const nav = document.getElementById("primary-nav");
+    const navBox = nav.getBoundingClientRect();
+    for (const link of [...nav.querySelectorAll("a")].filter(shown)) {
+      const own = link.getBoundingClientRect();
+      const visible = { left: own.left, right: own.right, top: Math.max(own.top, navBox.top), bottom: Math.min(own.bottom, navBox.bottom) };
+      if (visible.bottom - visible.top > 1 && overlap(visible, footBox)) problems.push(`overlap: ${describe(foot)} covers the link ${describe(link)}`);
+    }
+  }
+
+  // 1. Occlusion at the top of the page. The inert workspace behind an open drawer is not compared with the drawer.
+  window.scrollTo(0, 0);
+  const behindDrawer = (element) => drawerOpen && workspace && workspace.contains(element);
+  const overlays = [...document.querySelectorAll(".case-chooser-bar, .sidebar-foot, .topbar, .mssp-banner")].filter(shown).filter((element) => !behindDrawer(element));
+  const blocks = [...document.querySelectorAll(".case-selection-card, .panel")].filter(shown).filter((element) => !behindDrawer(element));
+  for (const overlay of overlays) {
+    for (const block of blocks) {
+      if (overlay.contains(block) || block.contains(overlay)) continue;
+      if (overlap(overlay.getBoundingClientRect(), block.getBoundingClientRect())) problems.push(`overlap: ${describe(overlay)} covers ${describe(block)}`);
+    }
+  }
+
+  // 2. Sliced badges and buttons.
+  for (const element of document.querySelectorAll(".badge, .compliance-badge, .button")) {
+    if (!shown(element) || getComputedStyle(element).display === "inline") continue;
+    if (element.scrollHeight > element.clientHeight + 2 || element.scrollWidth > element.clientWidth + 2) {
+      problems.push(`sliced: ${describe(element)} content ${element.scrollWidth}x${element.scrollHeight} in ${element.clientWidth}x${element.clientHeight}`);
+    }
+  }
+
+  // 3. Case cards: one bottom line per row, one button height.
+  const cards = [...document.querySelectorAll(".case-selection-card")].filter(shown);
+  const rows = new Map();
+  for (const card of cards) {
+    const box = card.getBoundingClientRect();
+    const key = Math.round(box.top + window.scrollY);
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push(box.bottom);
+  }
+  for (const [top, bottoms] of rows) {
+    if (Math.max(...bottoms) - Math.min(...bottoms) > 1) problems.push(`uneven cards in the row at ${top}: bottoms ${bottoms.map(Math.round).join(", ")}`);
+  }
+  const opens = [...document.querySelectorAll(".case-card-foot .button")].filter(shown);
+  const heights = opens.map((button) => button.getBoundingClientRect().height);
+  if (heights.length && (Math.max(...heights) - Math.min(...heights) > 1 || Math.max(...heights) > 36)) problems.push(`open buttons: heights ${heights.join(", ")}`);
+  const footBottoms = new Map();
+  for (const button of opens) {
+    const card = button.closest(".case-selection-card");
+    const key = Math.round(card.getBoundingClientRect().top + window.scrollY);
+    if (!footBottoms.has(key)) footBottoms.set(key, []);
+    footBottoms.get(key).push(button.getBoundingClientRect().bottom);
+  }
+  for (const [top, bottoms] of footBottoms) {
+    if (Math.max(...bottoms) - Math.min(...bottoms) > 1) problems.push(`open buttons not on one line in the row at ${top}`);
+  }
+
+  // 1b. Each card's checkbox and Open button is the element at its own centre, wherever the page is scrolled.
+  for (const control of [...document.querySelectorAll(".case-selection-card input[type=checkbox], .case-card-foot .button")].filter(shown).filter((element) => !behindDrawer(element))) {
+    control.scrollIntoView({ block: "center", inline: "center" });
+    const box = control.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    if (!hit || !(hit === control || control.contains(hit) || (hit.tagName === "LABEL" && hit.control === control))) {
+      problems.push(`occluded control: ${describe(control)} is under ${hit ? describe(hit) : "nothing"}`);
+    }
+  }
+  window.scrollTo(0, 0);
+
+  // 5. Raw keys, delegate placeholders, regulator codes with colons, sideways overflow.
+  const text = document.body.innerText;
+  if (text.includes("@delegate.invalid")) problems.push("a linked account's placeholder address is visible");
+  if (/:\s*(SAMA|NCA)\b|\b(SAMA|NCA)\s*:/.test(text)) problems.push("a regulator code is joined to a colon");
+  for (const badge of [...document.querySelectorAll(".compliance-badge")].filter(shown)) {
+    if (badge.innerText.includes(":")) problems.push(`colon inside ${describe(badge)}`);
+  }
+  // 6. Bidi leaks in the interface's own text (not what a person typed): a formatted time outside its own <time> or
+  //    another isolate, whose "UTC" the bidi algorithm can move, and facts joined into one run with " | ", where a
+  //    Latin reference or name swaps places with its Arabic neighbours (a meta line isolates each part instead).
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let item;
+  while ((item = walker.nextNode())) {
+    const value = item.textContent.trim();
+    const parent = item.parentElement;
+    if (!value || !parent || !shown(parent) || parent.closest("script, style, code, pre, .mono, .raw-log, [data-user-content], option, select, textarea")) continue;
+    if (/\d{1,2}:\d{2}.*\bUTC\b/.test(value) && !parent.closest("time, bdi")) problems.push(`time outside <time>: "${value.slice(0, 48)}" in ${describe(parent)}`);
+    if (value.includes(" | ")) problems.push(`joined with " | ": "${value.slice(0, 60)}" in ${describe(parent)}`);
+    // A permission or role shown by its internal name ("cases.read", "instructor"), even inside a left-to-right isolate.
+    if (INTERNAL_KEYS.has(value)) problems.push(`internal key "${value}" in ${describe(parent)}`);
+    if (!/^[a-z]+_[a-z_]+$/.test(value) || parent.closest("bdi[dir=ltr]")) continue;
+    problems.push(`raw key "${value}" in ${describe(parent)}`);
+  }
+  // 7. Words broken letter by letter in a table cell. Only a long unbroken token (a hash, URL or key, which table()
+  //    marks .token-cell) may break inside itself; a word of the interface or a name wraps between words. A line may
+  //    end after a hyphen ("INV-" then "042", "gateway-export-" then "1.json"), an ordinary break opportunity, so each
+  //    part between hyphens is checked on its own: a part split between two of its letters is still reported.
+  for (const cell of [...document.querySelectorAll("td, th")].filter(shown)) {
+    if (cell.closest(".token-cell, code, pre, .mono, .raw-log")) continue;
+    const cells = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = cells.nextNode())) {
+      if (!node.parentElement || !shown(node.parentElement) || node.parentElement.closest(".mono, code, pre")) continue;
+      for (const match of node.textContent.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}_'’]{3,22}(?![\p{L}\p{N}\p{M}_'’])/gu)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const lines = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top)));
+        if (lines.size > 1) problems.push(`word split: "${match[0]}" breaks across ${lines.size} lines in ${describe(cell)}`);
+      }
+    }
+  }
+  if (document.documentElement.scrollWidth > window.innerWidth) problems.push(`page overflows sideways: ${document.documentElement.scrollWidth} > ${window.innerWidth}`);
+  return problems;
+}
+"""
+# Every permission and role by its internal name: the interface shows each by its label.
+INTERNAL_KEYS = sorted((set().union(*ROLE_PERMISSIONS.values()) | set(ROLE_PERMISSIONS)) - {"*"})
+AUDIT = AUDIT.replace("__INTERNAL_KEYS__", json.dumps(INTERNAL_KEYS))
+
+SIDEBAR = r"""
+() => {
+  const problems = [];
+  const shown = (element) => { const box = element.getBoundingClientRect(); const style = getComputedStyle(element); return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none"; };
+  const labels = [...document.querySelectorAll("#workspace-navigation .nav-group-label, #workspace-navigation .scope-caption")].filter(shown).map((label) => label.innerText.trim());
+  const repeated = labels.filter((label, index) => labels.indexOf(label) !== index);
+  if (repeated.length) problems.push(`repeated sidebar labels: ${repeated.join(", ")} in ${labels.join(" / ")}`);
+  const nav = document.getElementById("primary-nav");
+  nav.scrollTop = nav.scrollHeight;
+  const links = [...nav.querySelectorAll("a")].filter(shown);
+  const last = links[links.length - 1];
+  const foot = document.querySelector(".sidebar-foot");
+  if (last && foot && shown(foot)) {
+    const linkBox = last.getBoundingClientRect(), footBox = foot.getBoundingClientRect();
+    if (linkBox.bottom > footBox.top - 4) problems.push(`last link "${last.innerText.trim()}" ends at ${Math.round(linkBox.bottom)}, footer starts at ${Math.round(footBox.top)}`);
+  }
+  nav.scrollTop = 0;
+  return { problems, labels };
+}
+"""
+
+
+def _seed(app, client, login_as, user_ids, database):
+    """Cases with regulatory deadlines and badges, a pending containment request, an MSSP provider with a grant."""
+    app.config.update(CONTAINMENT_CONNECTORS={"edge-fw": {"kind": "webhook", "actions": list(connectors.ACTIONS)}})
+    login_as("soc_manager")
+    settings = {
+        "regulators": ["nca", "sama"],
+        "cloud_role": "none",
+        "deadlines": {"nca": {"initial": 60, "report": 4320, "closure": 43200}, "sama": {"initial": 30, "report": 7200, "closure": None}},
+    }
+    assert client.put("/api/compliance/settings", json=settings).status_code == 200
+    assert client.put("/api/containment/connectors/edge-fw", json={"enabled": True, "dry_run": True}).status_code == 200
+    # An uploaded STIX 2.1 feed that names the case indicator below: the indicators page must say which feed matched.
+    feed = client.post(
+        "/api/autopsy/intelligence",
+        json={
+            "name": FEED_NAME,
+            "version": "1",
+            "source": "Uploaded file",
+            "license": "TLP:CLEAR",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "format": "stix21",
+            "content": {
+                "type": "bundle",
+                "id": "bundle--0b6f5f0e-6a7e-4b55-9d1e-2f8c1b6d9a01",
+                "objects": [
+                    {
+                        "type": "indicator",
+                        "spec_version": "2.1",
+                        "id": "indicator--6f1b9a4e-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+                        "pattern": "[ipv4-addr:value = '198.51.100.40']",
+                        "pattern_type": "stix",
+                        "valid_from": "2026-01-01T00:00:00Z",
+                        "confidence": 85,
+                    }
+                ],
+            },
+        },
+    )
+    assert feed.status_code == 201, feed.json
+    assert client.post(f"/api/autopsy/intelligence/{feed.json['id']}/activate").status_code == 200
+    login_as("analyst")
+    titles = [
+        ("Suspicious invoice message INV-042 with a deliberately long title that wraps onto a second line", "critical"),
+        ("Account activity linked to the invoice campaign", "high"),
+        ("Independent backup review", "low"),
+        ("Mail gateway review request", "medium"),
+    ]
+    cases = []
+    for title, severity in titles:
+        created = client.post("/api/cases", json={"title": title, "reason": "alert_review", "objective": "Scope the impact from retained evidence"})
+        assert created.status_code == 201, created.json
+        cases.append(created.json["id"])
+        database.execute("UPDATE incident_cases SET severity = ?, assignee = ? WHERE id = ?", (severity, user_ids["analyst"], created.json["id"]))
+    asset = client.post(f"/api/cases/{cases[0]}/records/asset", json={"name": "FIN-WS-07", "type": "workstation", "role": "affected", "importance": "high"})
+    assert asset.status_code == 201, asset.json
+    indicator = client.post(
+        f"/api/cases/{cases[0]}/records/indicator",
+        json={"value": "198.51.100.40", "type": "ip", "classification": "observable", "confidence": 80, "source": "Mail gateway"},
+    )
+    assert indicator.status_code == 201, indicator.json
+    request = client.post(
+        f"/api/cases/{cases[0]}/containment",
+        json={
+            "action": "isolate_host",
+            "connector": "edge-fw",
+            "target_type": "host",
+            "target_value": "FIN-WS-07",
+            "record_id": asset.json["id"],
+            "reason": "Ransomware spreading from the workstation",
+        },
+    )
+    assert request.status_code == 201, request.json
+    # An MSSP provider whose manager holds a grant in this team, so the Clients page has a client to show.
+    provider_manager = create_manager(app, "lead@geometry-mssp.test", "Provider Lead", "Geometry Managed SOC", PROVIDER_PASSWORD)
+    connection = sqlite3.connect(str(app.config["DATABASE"]))
+    provider = connection.execute("SELECT workspace_id FROM users WHERE id = ?", (provider_manager,)).fetchone()[0]
+    connection.close()
+    with app.app_context():
+        mssp.link(get_db(), provider, 1)
+        get_db().commit()
+    from tests.conftest import issue_session
+
+    with client.session_transaction() as browser:
+        browser.clear()
+        browser.update({"user_id": provider_manager, "workspace_id": provider, "user_role": "soc_manager", "session_id": issue_session(app, provider_manager)})
+    granted = client.post("/api/mssp/grants", json={"tenant_workspace_id": 1, "user_id": provider_manager, "role": "l2_responder"})
+    assert granted.status_code == 201, granted.json
+    return cases
+
+
+# More API requests than this for one page load is a request storm (a render that calls itself, a poll without a bound).
+REQUEST_STORM = 80
+
+
+def _watch(page, where, problems):
+    """Runtime health of every page: no uncaught error, no console error, no server error and no request storm. ``where``
+    is a one-item list holding the page being audited, so each problem names it."""
+    requests = {"count": 0}
+    page.on("pageerror", lambda error: problems.append(f"{where[0]}: uncaught {error}"))
+    page.on("console", lambda message: problems.append(f"{where[0]}: console error {message.text[:160]}") if message.type == "error" else None)
+    page.on("response", lambda response: problems.append(f"{where[0]}: HTTP {response.status} {response.url}") if response.status >= 500 else None)
+
+    def counted(request):
+        if "/api/" in request.url:
+            requests["count"] += 1
+
+    page.on("request", counted)
+    return requests
+
+
+def _open(page, base, path, where=None, requests=None):
+    if where is not None:
+        where[0] = path
+    if requests is not None:
+        requests["count"] = 0
+    page.goto(base + path)
+    page.locator('#workspace[aria-busy="false"]').wait_for()
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(250)
+    if requests is not None and requests["count"] > REQUEST_STORM:
+        raise AssertionError(f"{path}: request storm, {requests['count']} API requests for one page load")
+
+
+def _login(browser, base, email, password, language, viewport, theme):
+    context = browser.new_context(locale="ar-SA" if language == "ar" else "en-US", viewport=VIEWPORTS[viewport], color_scheme=theme)
+    # The interface opens dark when nothing is saved: the theme is set explicitly so both are audited.
+    context.add_init_script(
+        f"try{{localStorage.setItem('socify-interface-language','{language}');localStorage.setItem('socify-interface-theme','{theme}')}}catch(e){{}}"
+    )
+    page = context.new_page()
+    page.set_default_timeout(20000)
+    page.add_init_script(path="node_modules/axe-core/axe.min.js")
+    page.goto(base + "/login")
+    page.locator("#email").fill(email)
+    page.locator("#password").fill(password)
+    page.locator("button[type=submit]").click()
+    page.wait_for_url("**/cases")
+    return context, page
+
+
+def _check(page, where, problems):
+    found = page.evaluate(AUDIT)
+    problems.extend(f"{where}: {problem}" for problem in found)
+    try:
+        assert_accessible(page)
+    except AssertionError as error:
+        problems.append(f"{where}: axe {error}")
+
+
+WORKSPACE_INERT = "document.getElementById('workspace').inert"
+
+
+def _sidebar(page, where, viewport, problems):
+    toggle = page.locator("#menu-toggle")
+    if viewport == "mobile":
+        assert page.evaluate(WORKSPACE_INERT) is False, f"{where}: the workspace is inert before the drawer opens"
+        toggle.click()
+        page.locator(".sidebar.open").wait_for()
+        page.wait_for_timeout(300)
+        # The open drawer is modal: the page behind it is inert, and the drawer passes the audit on its own.
+        assert page.evaluate(WORKSPACE_INERT) is True, f"{where}: the workspace stays interactive behind the open drawer"
+        problems.extend(f"{where} (drawer open): {problem}" for problem in page.evaluate(AUDIT))
+    result = page.evaluate(SIDEBAR)
+    problems.extend(f"{where}: {problem}" for problem in result["problems"])
+    if viewport == "mobile":
+        page.keyboard.press("Escape")
+        page.wait_for_function("!document.querySelector('.sidebar.open')")
+        assert page.evaluate(WORKSPACE_INERT) is False, f"{where}: the workspace stays inert after the drawer closes"
+        assert page.evaluate("document.activeElement && document.activeElement.id") == "menu-toggle", f"{where}: Escape did not return focus to the menu button"
+        page.wait_for_timeout(300)
+    return result["labels"]
+
+
+# Every page of the shell. The case tabs are audited separately, on a case chosen into the investigation.
+PAGES = (
+    "/my-tasks",
+    "/monitoring",
+    "/log-management",
+    "/endpoint-security",
+    "/threat-intel",
+    "/email-security",
+    "/sandbox",
+    "/reports",
+    "/analysis-library",
+    "/performance",
+    "/playbooks",
+    "/team",
+    "/integrations",
+    "/audit",
+    "/admin",
+    "/profile",
+)
+CASE_TABS = ("summary", "investigation", "response", "compliance", "reports", "activity")
+
+
+def _shot(page, where, language, theme, viewport):
+    """With SOCIFY_GEOMETRY_SHOTS set to a folder, the audited screen is also saved there, after its checks passed."""
+    folder = os.environ.get("SOCIFY_GEOMETRY_SHOTS")
+    if not folder:
+        return
+    slug = re.sub(r"[^a-z0-9]+", "-", where.lower()).strip("-") or "root"
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(Path(folder) / f"{slug}-{language}-{theme}-{viewport}.png"), full_page=True)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("viewport", ["desktop", "mobile"])
+@pytest.mark.parametrize("language", ["ar", "en"])
+def test_every_screen_passes_the_geometry_and_bidi_audit(app, client, login_as, user_ids, database, language, viewport, theme):
+    cases = _seed(app, client, login_as, user_ids, database)
+    # The production setting: the case list is the card chooser, and a case opens once chosen into the investigation.
+    app.config.update(WTF_CSRF_ENABLED=True, REQUIRE_INVESTIGATION_SELECTION=True)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    problems: list[str] = []
+    where = ["/login"]
+
+    def check(label):
+        _check(page, label, problems)
+        _shot(page, label, language, theme, viewport)
+
+    try:
+        with sync_playwright() as playwright:
+            browser = launch_browser(playwright)
+            base = f"http://127.0.0.1:{server.server_port}"
+            context, page = _login(browser, base, "manager@socify.local", DEMO_LOGIN_VALUE, language, viewport, theme)
+            requests = _watch(page, where, problems)
+            assert page.evaluate("document.documentElement.dataset.theme") == theme
+            # The case list with nothing chosen, then with one case chosen: the toolbar appears above the cards.
+            _open(page, base, "/cases", where, requests)
+            page.locator(".case-selection-card .compliance-badge").first.wait_for()
+            assert page.locator(".case-chooser-bar").is_hidden()
+            check("/cases (none chosen)")
+            labels = _sidebar(page, "/cases", viewport, problems)
+            expected = ["مساحة العمل", "التحقيق النشط", "الفريق", "الإدارة"] if language == "ar" else ["Workspace", "Active case", "Team", "Administration"]
+            assert labels == expected, labels
+            page.locator(f".case-selection-card input[type=checkbox][value='{cases[0]}']").check()
+            bar = page.locator(".case-chooser-bar")
+            assert bar.is_visible()
+            grid_top = page.locator(".case-selection-grid").bounding_box()["y"]
+            bar_box = bar.bounding_box()
+            assert bar_box["y"] + bar_box["height"] <= grid_top + 0.5, (bar_box, grid_top)
+            check("/cases (one chosen)")
+            bar.locator(".button.primary").click()
+            page.wait_for_url(f"**/cases/{cases[0]}")
+            for tab in CASE_TABS:
+                _open(page, base, f"/cases/{cases[0]}?tab={tab}", where, requests)
+                check(f"/cases/{cases[0]}?tab={tab}")
+            for path in PAGES:
+                _open(page, base, path, where, requests)
+                if path == "/threat-intel":
+                    # The local match names its feed, isolated as the feed's own text.
+                    feed = page.locator(".enrichment-list bdi[data-user-content]", has_text=FEED_NAME)
+                    feed.first.wait_for()
+                    assert feed.first.is_visible(), "the matched local feed is not named on the indicators page"
+                check(path)
+                if viewport == "desktop":
+                    _sidebar(page, path, viewport, problems)
+            context.close()
+            # The provider's Clients page, then acting in the client team with the banner on every page.
+            context, page = _login(browser, base, "lead@geometry-mssp.test", PROVIDER_PASSWORD, language, viewport, theme)
+            requests = _watch(page, where, problems)
+            _open(page, base, "/mssp", where, requests)
+            assert page.locator(".mssp-tenant").count() == 1
+            check("/mssp")
+            page.locator(".mssp-tenant .button.primary").click()
+            page.wait_for_url("**/cases")
+            page.locator('#workspace[aria-busy="false"]').wait_for()
+            page.locator(".mssp-banner").wait_for()
+            where[0] = "/cases (acting for a client)"
+            check("/cases (acting for a client)")
+            for path in ("/team", "/profile"):
+                _open(page, base, path, where, requests)
+                page.locator(".mssp-banner").wait_for()
+                check(f"{path} (acting for a client)")
+            # The banner never depends on the context call alone: with that call failing, the linked account still sees
+            # it with the way back, and the failure is reported instead of swallowed.
+            before = len(problems)
+            page.route("**/api/mssp/context", lambda route: route.abort())
+            _open(page, base, "/cases", where, requests)
+            banner = page.locator(".mssp-banner")
+            banner.wait_for()
+            assert banner.locator(".button").is_visible()
+            assert banner.locator("bdi[data-user-content]", has_text="Geometry Managed SOC").count() == 1
+            reported = [problem for problem in problems[before:] if "MSSP_CONTEXT_UNAVAILABLE" in problem]
+            assert reported, "a failed MSSP context call must be reported"
+            problems[before:] = [problem for problem in problems[before:] if "MSSP_CONTEXT_UNAVAILABLE" not in problem and "net::ERR_FAILED" not in problem]
+            page.unroute("**/api/mssp/context")
+            context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    assert not problems, "\n".join(problems)
+
+
+def test_the_audit_covers_the_reported_defects():
+    """The checks above name each defect the owner reported, so a regression cannot pass unnoticed."""
+    for clause in (
+        "overlap:",
+        "sliced:",
+        "uneven cards",
+        "open buttons",
+        "occluded control",
+        "repeated sidebar labels",
+        "last link",
+        "raw key",
+        "@delegate.invalid",
+        "regulator code",
+        "overflows sideways",
+        "inert:",
+        "drawer: the navigation shade",
+        "drawer: clipped",
+        "under the account footer",
+        "time outside <time>",
+        'joined with " | "',
+        "internal key",
+        "word split:",
+    ):
+        assert clause in AUDIT + SIDEBAR, clause
+    assert re.search(r"scrollHeight > element\.clientHeight \+ 2", AUDIT)
+    # Runtime health and coverage: both themes, every page and case tab, and the watchers that fail a page.
+    source = Path(__file__).read_text(encoding="utf-8")
+    for clause in ("uncaught", "console error", "response.status >= 500", "request storm", '"theme", ["light", "dark"]'):
+        assert clause in source, clause
+    assert {"/profile", "/my-tasks", "/reports", "/sandbox", "/analysis-library"} <= set(PAGES)
+    assert "activity" in CASE_TABS
+    assert {"cases.read", "users.read", "instructor", "soc_manager"} <= set(INTERNAL_KEYS)
+    assert "__INTERNAL_KEYS__" not in AUDIT
