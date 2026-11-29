@@ -158,7 +158,8 @@ def test_hidden_case_selection_recovery(app, language, scenario):
             if scenario == "scope-remove-hidden-selection":
                 selected.get_by_role("button", name=peer.text("إلغاء الاختيار") + ": " + PRIMARY, exact=True).click()
                 expect(selected).to_be_hidden()
-                expect(page.get_by_role("button", name=peer.text("بدء التحقيق"), exact=True)).to_be_disabled()
+                # The selection bar shows only while something is chosen: with nothing chosen there is no way to start.
+                expect(page.get_by_role("button", name=peer.text("بدء التحقيق"), exact=True)).to_be_hidden()
                 search(peer, SECOND)
                 page.get_by_role("checkbox", name=SECOND, exact=True).check()
                 expected_case = second

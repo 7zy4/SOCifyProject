@@ -37,6 +37,8 @@ KINDS = (
     "containment_requested",
     "containment_decided",
     "containment_completed",
+    "regulatory_due_soon",
+    "regulatory_overdue",
 )
 MANAGER_ROLES = {"soc_manager", "admin"}
 RETENTION_DAYS = 90
@@ -65,6 +67,9 @@ def migrate(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA.split(";"):
         if statement.strip():
             connection.execute(statement)
+    # What a notification is about beyond its case (the regulator and step of a regulatory deadline), as fixed keys.
+    if "detail" not in {row[1] for row in connection.execute("PRAGMA table_info(notifications)")}:
+        connection.execute("ALTER TABLE notifications ADD COLUMN detail TEXT CHECK (detail IS NULL OR json_valid(detail))")
 
 
 # Writing --------------------------------------------------------------------------------------------------------
@@ -120,6 +125,7 @@ def notify(
     actor: int | None = None,
     dedup_key: str | None = None,
     permission: str | None = None,
+    detail: dict[str, str] | None = None,
 ) -> int:
     """Notify active team members (all of them when recipients is None) who may see the subject; never the actor."""
     if kind not in KINDS:
@@ -137,8 +143,8 @@ def notify(
         sent += (
             get_db()
             .execute(
-                "INSERT OR IGNORE INTO notifications(workspace_id, user_id, kind, case_id, intake_alert_id, actor_id, dedup_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (workspace, principal["id"], kind, case_id, intake_alert_id, actor, dedup_key, now),
+                "INSERT OR IGNORE INTO notifications(workspace_id, user_id, kind, case_id, intake_alert_id, actor_id, dedup_key, created_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (workspace, principal["id"], kind, case_id, intake_alert_id, actor, dedup_key, now, json.dumps(detail, sort_keys=True) if detail else None),
             )
             .rowcount
         )
@@ -206,6 +212,9 @@ def check_sla_deadlines(now=None) -> int:
                 )
             elif ratio >= 0.8:
                 sent += notify(case_people(case_id), "sla_warning", workspace=workspace, case_id=case_id, dedup_key=f"sla80:{case_id}:{version}")
+    from .compliance import check_regulatory_deadlines
+
+    sent += check_regulatory_deadlines(now)
     with transaction():
         cutoff = (now - timedelta(days=RETENTION_DAYS)).isoformat().replace("+00:00", "Z")
         get_db().execute("DELETE FROM notifications WHERE created_at < ?", (cutoff,))
@@ -255,6 +264,7 @@ def _view(row: sqlite3.Row) -> dict[str, Any]:
         "actor_name": row["actor_name"],
         "case": {"id": row["case_id"], "reference": row["reference"], "title": row["case_title"]} if row["case_id"] else None,
         "alert": {"id": row["intake_alert_id"], "title": row["alert_title"], "severity": row["alert_severity"]} if row["intake_alert_id"] else None,
+        "detail": json.loads(row["detail"]) if row["detail"] else None,
     }
 
 

@@ -306,7 +306,7 @@ def serve(settings: EgressSettings, once: bool = False, sleep=time.sleep) -> Non
     connection = connect_outbox(settings.outbox)
     heartbeat = Heartbeat("egress")
     if settings.relay_token and not once:
-        server = ThreadingHTTPServer(("0.0.0.0", settings.relay_port), relay_handler(settings))  # noqa: S104  # nosec B104 - the app reaches the relay on the internal network; no port is published
+        server = ThreadingHTTPServer(("0.0.0.0", settings.relay_port), relay_handler(settings))  # noqa: S104  # nosec B104  # the app reaches the relay on the internal network; no port is published
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         heartbeat.beat(connection, "ready", force=True)

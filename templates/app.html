@@ -45,11 +45,13 @@
       <a class="brand" href="/cases" aria-label="{{ product_name }}" translate="no">{{ brand_mark() }}<span class="brand-wordmark" lang="en" dir="ltr">SOCify</span></a>
       <div class="notification-holder" data-notifications></div>
     </div>
-    <div class="investigation-context" data-investigation-context hidden></div>
     <nav id="primary-nav">
+      <span class="nav-group-label" data-nav-group="workspace" data-ui-copy>مساحة العمل</span>
       <a data-section="cases" data-nav-permission="cases.read" href="/cases" data-ui-copy>{{ nav_icon("cases") }}القضايا</a>
       <a data-section="my-tasks" data-nav-permission="cases.read" href="/my-tasks" data-ui-copy>{{ nav_icon("my-tasks") }}مهامي</a>
-      <span class="nav-group-label" data-ui-copy>القضية</span>
+      <a data-section="mssp" href="/mssp" hidden data-ui-copy>{{ nav_icon("clients") }}العملاء</a>
+      <span class="nav-group-label" data-nav-group="case" data-ui-copy>التحقيق النشط</span>
+      <div class="investigation-context" data-investigation-context hidden></div>
       <a data-section="monitoring" data-nav-permission="cases.read" href="/monitoring" data-ui-copy>{{ nav_icon("monitoring") }}التنبيهات</a>
       <a data-section="log-management" data-nav-permission="cases.read" href="/log-management" data-ui-copy>{{ nav_icon("log-management") }}السجلات</a>
       <a data-section="endpoint-security" data-nav-permission="cases.read" href="/endpoint-security" data-ui-copy>{{ nav_icon("endpoint-security") }}الأجهزة</a>
@@ -57,14 +59,13 @@
       <a data-section="email-security" data-nav-permission="cases.read" href="/email-security" data-ui-copy>{{ nav_icon("email-security") }}البريد</a>
       <a data-section="sandbox" data-nav-permission="cases.read" href="/sandbox" data-ui-copy>{{ nav_icon("sandbox") }}الملفات</a>
       <a data-section="reports" data-nav-permission="cases.read" href="/reports" data-ui-copy>{{ nav_icon("reports") }}التقارير</a>
-      <span class="nav-group-label" data-ui-copy>الفريق</span>
+      <span class="nav-group-label" data-nav-group="team" data-ui-copy>الفريق</span>
       <a data-section="performance" data-nav-permission="cases.read" href="/performance" data-ui-copy>{{ nav_icon("dashboard") }}الأداء</a>
       <a data-section="playbooks" data-nav-permission="cases.read" href="/playbooks" data-ui-copy>{{ nav_icon("playbooks") }}الكتيبات</a>
       <a data-section="analysis-library" data-nav-permission="cases.read" href="/analysis-library" data-ui-copy>{{ nav_icon("analysis-library") }}مكتبة القواعد</a>
       <a data-section="team" data-nav-permission="cases.read" href="/team" data-ui-copy>{{ nav_icon("team") }}الفريق</a>
       <span class="nav-group-label" data-nav-group="admin" data-ui-copy>الإدارة</span>
       <a data-section="integrations" data-nav-permission="integrations.manage" href="/integrations" data-ui-copy>{{ nav_icon("integrations") }}التكاملات</a>
-      <a data-section="mssp" href="/mssp" hidden data-ui-copy>{{ nav_icon("team") }}العملاء</a>
       <a data-section="audit" data-nav-permission="audit.read" href="/audit" data-ui-copy>{{ nav_icon("audit") }}التدقيق</a>
       <a data-section="admin" data-nav-permission="users.read" href="/admin" data-ui-copy>{{ nav_icon("admin") }}الصلاحيات</a>
     </nav>

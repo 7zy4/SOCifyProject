@@ -10,8 +10,18 @@ const teamPermissionLabels = {
   "graph.read": "عرض علاقات الأدلة", "hunt.execute": "تنفيذ بحث التحقيق",
   "hunt.save": "حفظ بحث التحقيق", "hunt.share": "مشاركة بحث التحقيق",
   "notes.add": "إضافة الملاحظات", "playbooks.request": "طلب تشغيل إجراءات الاستجابة",
-  "reports.approve": "اعتماد التقارير", "rules.read": "عرض قواعد الكشف", "sources.read": "عرض مصادر السجلات"
+  "reports.approve": "اعتماد التقارير", "rules.read": "عرض قواعد الكشف", "sources.read": "عرض مصادر السجلات",
+  "*": "كل الصلاحيات", "cases.assign": "إسناد القضايا", "cases.close": "إغلاق القضايا",
+  "cases.override": "اعتماد القضايا وربطها", "integrations.manage": "إدارة التكاملات",
+  "intel.manage": "إدارة مصادر الاستخبارات", "playbooks.manage": "إدارة إجراءات الاستجابة",
+  "rules.manage": "إدارة قواعد الكشف", "samples.download": "تنزيل العينات المحجورة",
+  "sources.manage": "إدارة مصادر السجلات", "users.read": "عرض المستخدمين"
 };
+
+// A permission as a person reads it, never its internal key.
+function permissionLabel(name) {
+  return SOCifyLocale.text(teamPermissionLabels[name] || name);
+}
 
 async function autopsyAssignmentQueue(mine = false) {
   const params = new URLSearchParams(window.location.search);
@@ -87,13 +97,13 @@ async function teamSlaPanel() {
   const policy = data.policy;
   const duration = (value) => (value % 60 === 0 ? SOCifyLocale.template`${value / 60} ساعة` : SOCifyLocale.template`${value} دقيقة`);
   const calendarText = (calendar) => (calendar.mode === "business"
-    ? `${autopsyLabel(calendar.weekdays.includes(6) ? "sun_thu" : "mon_fri")} | ${calendar.start_hour}:00–${calendar.end_hour}:00 | ${calendar.timezone}`
-    : `${autopsyLabel("24x7")} | ${calendar.timezone}`);
+    ? [autopsyLabel(calendar.weekdays.includes(6) ? "sun_thu" : "mon_fri"), node("bdi", { dir: "ltr", text: `${calendar.start_hour}:00–${calendar.end_hour}:00` }), node("bdi", { dir: "ltr", text: calendar.timezone })]
+    : [autopsyLabel("24x7"), node("bdi", { dir: "ltr", text: calendar.timezone })]);
   const body = node("div", { class: "panel-body" });
   if (policy) {
     body.append(
       node("ul", { class: "sla-policy-grid" }, severities.map((severity) => node("li", {}, [autopsyBadge(severity), node("strong", { text: duration(policy.minutes[severity]) })]))),
-      node("p", { class: "panel-caption" }, [node("span", { text: calendarText(policy.calendar) }), " | ", node("span", { text: SOCifyLocale.template`الإصدار ${policy.version}، للقضايا الجديدة` })]),
+      node("p", { class: "panel-caption" }, metaLine([...calendarText(policy.calendar), SOCifyLocale.template`الإصدار ${policy.version}، للقضايا الجديدة`], "")),
     );
   } else {
     body.append(node("p", { class: "panel-caption", text: t("لا توجد سياسة؛ تُحسب المهلة بساعات ثابتة حسب الأولوية") }));
@@ -152,11 +162,26 @@ window.SOCifyAutopsy.team = async () => {
   const data = await api("/api/team");
   autopsy.team = data;
   const root = node("div", {}, pageHead(SOCifyLocale.text("الفريق"), null));
-  root.append(panel(SOCifyLocale.text("أعضاء الفريق"), table([{ label: SOCifyLocale.text("الاسم"), value: "name" }, { label: SOCifyLocale.text("البريد"), value: "email" }, { label: SOCifyLocale.text("الدور"), value: (row) => autopsyLabel(row.role) }, { label: SOCifyLocale.text("الحالة"), value: (row) => row.is_active ? SOCifyLocale.text("نشط") : SOCifyLocale.text("موقوف") }, { label: SOCifyLocale.text("إدارة"), value: (row) => data.can_manage && row.is_active && row.role !== "admin" ? button(SOCifyLocale.text("إدارة العضو"), () => {
-    const roleForm = autopsyForm({ role: { label: SOCifyLocale.text("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => { await api(`/api/team/members/${row.id}`, { method: "PATCH", body }); dialog.close(); await window.SOCifyAutopsy.team(); }, row);
-    const handoff = autopsyForm({ handoff_to: { user: true }, reason: { required: true, max: 1000 } }, async (body) => { await api(`/api/team/members/${row.id}/deactivate`, { method: "POST", body }); dialog.close(); await window.SOCifyAutopsy.team(); });
-    const dialog = autopsyModal(SOCifyLocale.template`إدارة ${row.name}`, node("div", {}, [panel(SOCifyLocale.text("تغيير الدور وسحب الجلسات الحالية"), roleForm, true), panel(SOCifyLocale.text("إيقاف الوصول وتسليم المسؤوليات"), handoff, true)]));
-  }) : "—" }], data.members), true));
+  const t = (value) => SOCifyLocale.text(value);
+  // A linked MSSP account: the person's name, and in place of an address the provider it acts for. Its role and access
+  // come from the provider's grant, so the only action here is withdrawing it, which ends the grant too.
+  const contact = (row) => (row.is_delegate ? delegateBadge(row.provider_name) : row.email);
+  const manage = (row) => {
+    let dialog = null;
+    const reload = async () => { dialog?.close(); await window.SOCifyAutopsy.team(); };
+    const handoff = autopsyForm({ handoff_to: { user: true }, reason: { required: true, max: 1000 } }, async (body) => { await api(`/api/team/members/${row.id}/deactivate`, { method: "POST", body }); await reload(); }, {}, row.is_delegate ? { submitLabel: t("سحب الوصول") } : {});
+    const sections = row.is_delegate
+      ? [node("p", { class: "notice", text: t("دور هذا الحساب يحدده مزود الخدمة المدارة. سحب الوصول ينهي صلاحية المزود ويوقف الحساب وجلساته فورًا.") }), panel(t("سحب وصول الحساب المرتبط"), handoff, true)]
+      : [panel(t("تغيير الدور وسحب الجلسات الحالية"), autopsyForm({ role: { label: t("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => { await api(`/api/team/members/${row.id}`, { method: "PATCH", body }); await reload(); }, row), true), panel(t("إيقاف الوصول وتسليم المسؤوليات"), handoff, true)];
+    dialog = autopsyModal(SOCifyLocale.template`إدارة ${row.name}`, node("div", {}, sections));
+  };
+  root.append(panel(t("أعضاء الفريق"), table([
+    { label: t("الاسم"), value: (row) => node("span", { "data-user-content": "true", text: row.name }) },
+    { label: t("البريد"), value: contact },
+    { label: t("الدور"), value: (row) => autopsyLabel(row.role) },
+    { label: t("الحالة"), value: (row) => (row.is_active ? t("نشط") : t("موقوف")) },
+    { label: t("إدارة"), value: (row) => (data.can_manage && row.is_active && row.role !== "admin" && !(row.is_delegate && state.user?.delegate_of) ? button(t("إدارة العضو"), () => manage(row)) : "—") },
+  ], data.members), true));
   if (permission("cases.read")) root.append(await teamSlaPanel());
   if (permission("cases.read") && window.SOCifyCompliance) root.append(await window.SOCifyCompliance.settingsPanel());
   if (window.SOCifyBranding) root.append(await window.SOCifyBranding.panel());
@@ -165,14 +190,14 @@ window.SOCifyAutopsy.team = async () => {
       const invitation = await api("/api/team/invitations", { method: "POST", body });
       const url = new URL("/register", window.location.origin);
       url.hash = new URLSearchParams({ invitation_token: invitation.invitation_token }).toString();
-      autopsyModal(SOCifyLocale.text("رابط دعوة سري؛ سلّمه داخليًا لصاحب البريد المحدد"), node("div", {}, [node("p", { text: SOCifyLocale.template`ينتهي: ${formatTime(invitation.expires_at)}` }), field(SOCifyLocale.text("رابط التسجيل بالدعوة"), node("input", { readonly: true, value: url.toString(), dir: "ltr" }))]));
+      autopsyModal(SOCifyLocale.text("رابط دعوة سري؛ سلّمه داخليًا لصاحب البريد المحدد"), node("div", {}, [node("p", {}, metaPair(SOCifyLocale.text("ينتهي"), timeNode(invitation.expires_at))), field(SOCifyLocale.text("رابط التسجيل بالدعوة"), node("input", { readonly: true, value: url.toString(), dir: "ltr" }))]));
     }, {}, { submitLabel: SOCifyLocale.text("إنشاء دعوة") })), true));
     const policies = node("div", { class: "panel-body" });
     for (const role of data.roles.filter((item) => item.role !== "soc_manager")) {
       const choices = node("div", { class: "check-grid" });
       const inputs = role.available.map((value) => {
         const input = node("input", { type: "checkbox", checked: role.permissions.includes(value), value });
-        choices.append(field(SOCifyLocale.text(teamPermissionLabels[value] || value), input));
+        choices.append(field(permissionLabel(value), input));
         return input;
       });
       policies.append(node("details", { class: "team-role-policy", "data-role": role.role }, [node("summary", { text: SOCifyLocale.template`صلاحيات ${autopsyLabel(role.role)}` }), node("div", { class: "panel-body" }, [choices, button(SOCifyLocale.text("حفظ حدود الدور"), async () => { try { await api(`/api/team/roles/${role.role}`, { method: "PUT", body: { permissions: inputs.filter((input) => input.checked).map((input) => input.value) } }); await window.SOCifyAutopsy.team(); } catch (error) { handleError(error); } })])]));

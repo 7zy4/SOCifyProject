@@ -13,8 +13,21 @@ window.SOCifyNotifications = (() => {
 
   const icon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10.3 20a1.9 1.9 0 0 0 3.4 0"/></svg>';
 
+  // Placeholders the sentence is built with, replaced by left-to-right isolates once it is in the reader's language:
+  // inside an Arabic sentence "CASE-2026-000001" and "NCA" then keep their own order and place.
+  const REFERENCE = "\ue000";
+  const REGULATOR = "\ue001";
+  const REGULATORS = { nca: "NCA", sama: "SAMA" };
+
+  // "Initial notification (NCA)": the step in words and the regulator's code, from the notification's fixed detail.
+  function regulatoryStep(item) {
+    const steps = { initial: t("الإشعار الأولي"), report: t("التقرير التفصيلي"), closure: t("تقرير الإغلاق") };
+    const step = steps[item.detail?.step] || t("خطوة تنظيمية");
+    return REGULATORS[item.detail?.regulator] ? `${step} (${REGULATOR})` : step;
+  }
+
   function sentence(item) {
-    const ref = item.case?.reference || "";
+    const ref = REFERENCE;
     switch (item.kind) {
       case "case_assigned": return SOCifyLocale.template`أُسندت إليك القضية ${ref}`;
       case "case_member_added": return SOCifyLocale.template`أُضفت إلى القضية ${ref}`;
@@ -31,8 +44,16 @@ window.SOCifyNotifications = (() => {
       case "containment_requested": return SOCifyLocale.template`طلب احتواء في ${ref} بانتظار اعتمادك`;
       case "containment_decided": return SOCifyLocale.template`قُرر في طلب الاحتواء في ${ref}`;
       case "containment_completed": return SOCifyLocale.template`انتهى تنفيذ احتواء في ${ref}`;
+      case "regulatory_due_soon": return SOCifyLocale.template`يقترب موعد ${regulatoryStep(item)} في ${ref}`;
+      case "regulatory_overdue": return SOCifyLocale.template`تجاوز ${regulatoryStep(item)} موعده في ${ref}`;
       default: return t("إشعار");
     }
+  }
+
+  function sentenceNode(item) {
+    const values = { [REFERENCE]: item.case?.reference || "", [REGULATOR]: REGULATORS[item.detail?.regulator] || "" };
+    const parts = sentence(item).split(/([\ue000\ue001])/u).filter(Boolean);
+    return node("span", { class: "notification-text" }, parts.map((part) => (part in values ? node("bdi", { dir: "ltr", text: values[part] }) : part)));
   }
 
   function target(item) {
@@ -42,6 +63,7 @@ window.SOCifyNotifications = (() => {
     if (["review_requested", "report_approved", "escalated", "escalation_decided"].includes(item.kind)) return `${base}?tab=reports`;
     if (["sla_warning", "sla_breached"].includes(item.kind)) return `${base}?tab=response`;
     if (item.kind.startsWith("containment_")) return `${base}?tab=response#containment`;
+    if (item.kind.startsWith("regulatory_")) return `${base}?tab=compliance`;
     return base;
   }
 
@@ -102,9 +124,9 @@ window.SOCifyNotifications = (() => {
       markAll.disabled = !data.unread;
       list.replaceChildren(...(data.items.length ? data.items.map((item) => {
         const link = node("a", { href: target(item), class: item.read ? "" : "unread" }, [
-          node("span", { class: "notification-text", text: sentence(item) }),
+          sentenceNode(item),
           item.case?.title || item.alert?.title ? node("span", { class: "notification-subject", "data-user-content": "true", text: item.case?.title || item.alert?.title }) : null,
-          node("span", { class: "notification-meta" }, [item.actor_name ? node("span", { "data-user-content": "true", text: item.actor_name }) : null, node("time", { datetime: item.created_at, text: formatTime(item.created_at) })]),
+          node("span", { class: "notification-meta" }, [item.actor_name ? node("span", { "data-user-content": "true", text: item.actor_name }) : null, timeNode(item.created_at)]),
         ]);
         link.addEventListener("click", async (event) => {
           if (item.read) return;

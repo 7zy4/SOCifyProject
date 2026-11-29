@@ -1,6 +1,10 @@
 """Portable typography and direction for retained investigation documents."""
 
 import hashlib
+import html
+import re
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -10,6 +14,9 @@ from docx.opc.part import Part
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.oxml.xmlchemy import serialize_for_reading
+from docx.shared import Pt
+from docx.text.run import Run
+from lxml import etree
 
 
 def embed_report_fonts(document):
@@ -57,14 +64,98 @@ def set_direction(paragraph, rtl=True):
     paragraph._p.get_or_add_pPr().append(bidi)
 
 
-def add_report_run(paragraph, text, bold=False):
-    run = paragraph.add_run(text)
+def _report_run_properties(run, bold, arabic):
     run.bold = run.font.cs_bold = bold
-    arabic = any("\u0600" <= character <= "\u06ff" for character in text)
     # One family draws both scripts, so mixed Arabic and Latin lines keep one texture.
     run.font.name = "IBM Plex Sans Arabic"
     run._r.get_or_add_rPr().get_or_add_rFonts().set(qn("w:cs"), run.font.name)
     run.font.complex_script = run.font.rtl = arabic
+
+
+def is_arabic(text: str) -> bool:
+    return any("\u0600" <= character <= "\u06ff" for character in text)
+
+
+@lru_cache(maxsize=16)
+def run_properties(bold: bool, arabic: bool, size: int | None = None):
+    """A report run's w:rPr, built once per (bold, Arabic, size) through python-docx's own setters so the element order
+    stays schema-valid, then copied: setting properties one by one on every run re-walked the schema order each time,
+    seconds of CPU on a long report. A size sets both w:sz and w:szCs, since Word sizes Arabic runs by w:szCs."""
+    run = Run(OxmlElement("w:r"), None)  # type: ignore[arg-type]  # font setters need no story parent
+    _report_run_properties(run, bold, arabic)
+    properties = run._r.get_or_add_rPr()
+    if size:
+        run.font.size = Pt(size)
+        complex_size = OxmlElement("w:szCs")
+        complex_size.set(qn("w:val"), str(size * 2))
+        properties.get_or_add_sz().addnext(complex_size)
+    return properties
+
+
+@lru_cache(maxsize=16)
+def run_properties_xml(bold: bool, arabic: bool, size: int | None = None) -> str:
+    return etree.tostring(run_properties(bold, arabic, size), encoding="unicode").replace(f' xmlns:w="{W_NAMESPACE}"', "")
+
+
+def add_report_run(paragraph, text, bold=False):
+    run = paragraph.add_run(text)
+    run._r.insert(0, deepcopy(run_properties(bool(bold), is_arabic(text))))
+    return run
+
+
+# Long reports write their table rows as WordprocessingML text parsed once per table: python-docx builds every cell,
+# paragraph and run element by element, which cost several CPU seconds on a demo-sized investigation.
+W_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+# Characters XML 1.0 cannot carry are shown as \uXXXX, as display() shows bidi controls, instead of failing the render.
+XML_UNSAFE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+RUN_BREAKS = re.compile(r"([\t\r\n])")
+
+
+def xml_text(text: str) -> str:
+    return html.escape(XML_UNSAFE.sub(lambda match: f"\\u{ord(match[0]):04x}", text), quote=False)
+
+
+def twips(points: float) -> int:
+    """Points as twentieths of a point, rounded as python-docx rounds its Pt lengths."""
+    return round(int(points * 12700) / 635)
+
+
+def run_xml(text: str, bold: bool = False, size: int | None = None) -> str:
+    """One run as python-docx writes it: tabs and line breaks become w:tab and w:br, edge spaces are preserved."""
+    content = []
+    for piece in RUN_BREAKS.split(text):
+        if piece == "\t":
+            content.append("<w:tab/>")
+        elif piece in ("\r", "\n"):
+            content.append("<w:br/>")
+        elif piece:
+            preserve = ' xml:space="preserve"' if piece.strip() != piece else ""
+            content.append(f"<w:t{preserve}>{xml_text(piece)}</w:t>")
+    return f"<w:r>{run_properties_xml(bool(bold), is_arabic(text), size)}{''.join(content)}</w:r>"
+
+
+def paragraph_xml(runs: str, rtl: bool, keep_next: bool | None = None, before: float | None = None, after: float | None = None) -> str:
+    keep = "" if keep_next is None else ("<w:keepNext/>" if keep_next else '<w:keepNext w:val="0"/>')
+    spacing = "".join(f' w:{name}="{twips(points)}"' for name, points in (("before", before), ("after", after)) if points is not None)
+    return f'<w:p><w:pPr>{keep}<w:bidi w:val="{1 if rtl else 0}"/>{f"<w:spacing{spacing}/>" if spacing else ""}</w:pPr>{runs}</w:p>'
+
+
+def cell_xml(width: float, paragraphs: str, span: int = 1, shade: bool = False) -> str:
+    grid = f'<w:gridSpan w:val="{span}"/>' if span > 1 else ""
+    fill = '<w:shd w:val="clear" w:color="auto" w:fill="F1F1F2"/>' if shade else ""
+    return f'<w:tc><w:tcPr><w:tcW w:w="{twips(width)}" w:type="dxa"/>{grid}{fill}</w:tcPr>{paragraphs}</w:tc>'
+
+
+def row_xml(cells: str, cant_split: bool = False, header: bool = False) -> str:
+    properties = ("<w:cantSplit/>" if cant_split else "") + ("<w:tblHeader/>" if header else "")
+    return f"<w:tr>{f'<w:trPr>{properties}</w:trPr>' if properties else ''}{cells}</w:tr>"
+
+
+def append_rows(table, rows: list[str]) -> None:
+    if rows:
+        container = parse_xml(f'<w:tbl xmlns:w="{W_NAMESPACE}">' + "".join(rows) + "</w:tbl>")
+        for row in list(container):
+            table._tbl.append(row)
 
 
 def configure_style(style, family, arabic_family, size, ink, bold=False):

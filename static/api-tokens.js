@@ -60,8 +60,8 @@ window.SOCifyApiTokens = (() => {
       { label: t("الاسم"), value: (item) => node("span", { "data-user-content": "true", text: item.name }) },
       { label: t("البادئة"), value: (item) => node("bdi", { class: "mono", dir: "ltr", text: `${item.display_prefix}…` }) },
       { label: t("نطاقات الصلاحية"), value: (item) => node("div", { class: "tag-list" }, item.scopes.map((scope) => node("span", { class: "badge", text: scopeLabel(scope) }))) },
-      { label: t("ينتهي"), value: (item) => formatTime(item.expires_at) },
-      { label: t("آخر استخدام"), value: (item) => (item.last_used_at ? formatTime(item.last_used_at) : t("لم يُستخدم")) },
+      { label: t("ينتهي"), value: (item) => timeNode(item.expires_at) },
+      { label: t("آخر استخدام"), value: (item) => (item.last_used_at ? timeNode(item.last_used_at) : t("لم يُستخدم")) },
       { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: status(item) }) },
       { label: t("إجراء"), value: (item) => (item.active ? button(t("إلغاء الرمز"), async () => {
         if (!window.confirm(t("إلغاء الرمز يوقف كل نظام يستخدمه فورًا. هل تريد المتابعة؟"))) return;

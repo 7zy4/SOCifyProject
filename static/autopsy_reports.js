@@ -88,8 +88,62 @@ const autopsyReportLabels = {
   status_at_preparation: SOCifyLocale.text("حالة القضية عند إعداد النسخة"),
   closed_at: SOCifyLocale.text("وقت الإغلاق"),
   legal_hold: SOCifyLocale.text("الحجز القانوني"),
-  retention_until: SOCifyLocale.text("الاحتفاظ حتى")
+  retention_until: SOCifyLocale.text("الاحتفاظ حتى"),
+  // Regulatory and branded snapshots.
+  compliance: SOCifyLocale.text("الامتثال التنظيمي"),
+  containment: SOCifyLocale.text("إجراءات الاحتواء"),
+  brand: SOCifyLocale.text("هوية التقرير"),
+  template: SOCifyLocale.text("قالب التقرير"),
+  language: SOCifyLocale.text("لغة التقرير"),
+  regulators: SOCifyLocale.text("الجهات التنظيمية"),
+  regulator: SOCifyLocale.text("الجهة التنظيمية"),
+  deadlines: SOCifyLocale.text("المهل"),
+  gates: SOCifyLocale.text("الخطوات التنظيمية"),
+  figures: SOCifyLocale.text("أرقام الأثر لتقرير البنك المركزي"),
+  customers_impacted: SOCifyLocale.text("عدد العملاء المتأثرين"),
+  estimated_cost: SOCifyLocale.text("إجمالي التكلفة التقديرية للحادثة"),
+  corrective_cost: SOCifyLocale.text("التكلفة التقديرية للإجراءات التصحيحية"),
+  currency: SOCifyLocale.text("العملة"),
+  impact: SOCifyLocale.text("وصف الأثر"),
+  clock_started_at: SOCifyLocale.text("بدء العد"),
+  controls: SOCifyLocale.text("الضوابط المتأثرة"),
+  step: SOCifyLocale.text("الخطوة"),
+  due_at: SOCifyLocale.text("الموعد"),
+  done_at: SOCifyLocale.text("وقت الإنجاز"),
+  occurred_at: SOCifyLocale.text("وقت الحدوث"),
+  recorded_at: SOCifyLocale.text("وقت التسجيل"),
+  recorded_by_name: SOCifyLocale.text("سجّله"),
+  note: SOCifyLocale.text("ملاحظة"),
+  action: SOCifyLocale.text("الإجراء"),
+  target_type: SOCifyLocale.text("نوع الهدف"),
+  target_value: SOCifyLocale.text("هدف الإجراء"),
+  state: SOCifyLocale.text("الحالة"),
+  dry_run: SOCifyLocale.text("محاكاة"),
+  executed_at: SOCifyLocale.text("وقت التنفيذ"),
+  rolled_back_at: SOCifyLocale.text("وقت التراجع"),
+  display_name: SOCifyLocale.text("الاسم على التقارير"),
+  accent: SOCifyLocale.text("لون الهوية"),
+  header: SOCifyLocale.text("سطر الترويسة"),
+  footer: SOCifyLocale.text("سطر التذييل"),
+  logo: SOCifyLocale.text("الشعار"),
+  catalog: SOCifyLocale.text("الكتالوج"),
+  code: SOCifyLocale.text("الإطار"),
+  text: SOCifyLocale.text("النص"),
+  value: SOCifyLocale.text("القيمة")
 };
+
+// Recorded enumerations in words: report templates, languages, regulators, deadline states, containment actions.
+function autopsyReportValue(key, value) {
+  if (typeof value === "boolean") return SOCifyLocale.text(value ? "نعم" : "لا");
+  if (typeof value !== "string") return null;
+  if (key === "template") return { investigation: SOCifyLocale.text("تقرير التحقيق"), executive_brief: SOCifyLocale.text("موجز تنفيذي"), nca_notification: SOCifyLocale.text("تقرير إبلاغ الهيئة وإغلاق الحادثة"), sama_formal: SOCifyLocale.text("التقرير الرسمي للبنك المركزي") }[value] || null;
+  if (key === "language") return { ar: "العربية", en: "English" }[value] || null;
+  if (key === "profile") return { full: SOCifyLocale.text("كامل للاستخدام الداخلي المصرح"), metadata_only_v1: SOCifyLocale.text("منقح: بيانات إحصائية وحالة فقط") }[value] || null;
+  if (["regulator", "step", "reason"].includes(key) || (key === "status" && window.SOCifyCompliance?.label("status", value))) return window.SOCifyCompliance?.label(key, value) || null;
+  if (["action", "state", "target_type"].includes(key)) return window.SOCifyContainment?.label(key, value) || null;
+  if (key === "value") return window.SOCifyCompliance?.label("value", value) || null;
+  return null;
+}
 
 function autopsyReportHasContent(value) {
   if (value === null || value === undefined || value === "") return false;
@@ -98,19 +152,21 @@ function autopsyReportHasContent(value) {
 }
 
 function autopsyReportFieldLabel(key) {
-  return autopsyReportLabels[key] || (autopsy.catalog.report_labels?.[key] ? SOCifyLocale.text(autopsy.catalog.report_labels[key]) : autopsyLabel(key));
+  return autopsyReportLabels[key] || (autopsy.catalog.report_labels?.[key] ? SOCifyLocale.text(autopsy.catalog.report_labels[key]) : window.SOCifyCompliance?.gateLabel(key) || auditLabel(key));
 }
 
 function autopsyReportPreview(value, depth = 0, fieldKey = "", view = null, path = [], recordContext = "") {
   if (value === null || typeof value !== "object") {
     let text = value === null ? "—" : String(value);
+    const worded = autopsyReportValue(fieldKey, value);
+    if (worded) text = worded;
     if (fieldKey === "basis" && typeof value === "string") {
       const translated = SOCifyLocale.text(value);
       if (typeof translated === "string") text = translated;
     }
     if (["phase", "status"].includes(fieldKey) && typeof value === "string" && Object.prototype.hasOwnProperty.call(autopsyLabels, value)) text = autopsyLabel(value);
     if (fieldKey === "profile") text = value === "full" ? SOCifyLocale.text("كامل للاستخدام الداخلي المصرح") : value === "metadata_only_v1" ? SOCifyLocale.text("منقح: بيانات إحصائية وحالة فقط") : text;
-    if (["created_at", "updated_at", "generated_at", "event_time", "performed_at", "closed_at"].includes(fieldKey) && typeof value === "string" && Number.isFinite(Date.parse(value))) text = formatTime(value);
+    if ((["generated_at", "event_time", "retention_until"].includes(fieldKey) || /_at$/.test(fieldKey)) && typeof value === "string" && Number.isFinite(Date.parse(value))) return timeNode(value);
     return node("span", { "data-user-content": "true", text });
   }
   if (depth >= 8) return node("p", { text: SOCifyLocale.text("تفاصيل إضافية متاحة في ملف JSON الكامل.") });
@@ -185,10 +241,11 @@ async function autopsyQuickDropdownReportPanel(caseId) {
   const grid = node("form", { class: "form-grid", "aria-label": SOCifyLocale.text("قرارات التحقيق") });
 
   const sum = data.auto_summary;
-  grid.append(node("p", {
-    class: "span-2",
-    text: SOCifyLocale.template`${sum.logs_count} سجل | ${sum.alerts_count} تنبيه | ${sum.static_triage_items.length} فحص`,
-  }));
+  grid.append(node("p", { class: "span-2" }, metaLine([
+    SOCifyLocale.template`${sum.logs_count} سجل`,
+    SOCifyLocale.template`${sum.alerts_count} تنبيه`,
+    SOCifyLocale.template`${sum.static_triage_items.length} فحص`,
+  ], "")));
 
   for (const q of data.questions) {
     const sel = node(
@@ -349,11 +406,11 @@ window.SOCifyAutopsy.reports = async (caseId) => {
     if (!autopsyReportViews.has(viewKey)) autopsyReportViews.set(viewKey, new Set());
     const view = autopsyReportViews.get(viewKey);
     const card = node("article", { class: "card report-revision" }, [
-      node("h3", { text: report.payload?.template && report.payload.template !== "investigation" ? `${SOCifyLocale.template`تقرير ${report.revision}`} | ${templates[report.payload.template] || report.payload.template}${report.payload.language === "en" ? " | English" : ""}` : SOCifyLocale.template`تقرير ${report.revision}` }),
+      node("h3", {}, metaLine([SOCifyLocale.template`تقرير ${report.revision}`, report.payload?.template && report.payload.template !== "investigation" ? templates[report.payload.template] || report.payload.template : null, report.payload?.language === "en" ? node("bdi", { dir: "ltr", lang: "en", text: "English" }) : null], "")),
       node("p", { class: "report-sharing", text: autopsyReportSharingLabel(report.profile) }),
-      node("p", { class: "report-status", text: `${autopsyQuickReportLabel(report.state)} | ${autopsyReportProcessingLabel(report.job.state)}` }),
+      node("p", { class: "report-status" }, metaLine([autopsyQuickReportLabel(report.state), autopsyReportProcessingLabel(report.job.state)], "")),
       node("p", { text: SOCifyLocale.text(stale ? "تغيرت القضية بعد إعداد هذا التقرير" : "يتضمن أحدث بيانات القضية") }),
-      node("p", { text: SOCifyLocale.template`أُعد: ${formatTime(report.created_at)}${report.approved_at ? SOCifyLocale.template` | اعتُمد: ${formatTime(report.approved_at)}` : ""}` }),
+      node("p", {}, metaLine([metaPair(SOCifyLocale.text("تاريخ الإعداد"), timeNode(report.created_at)), report.approved_at ? metaPair(SOCifyLocale.text("تاريخ الاعتماد"), timeNode(report.approved_at)) : null], "")),
       node("details", {}, [node("summary", { text: SOCifyLocale.text("بصمة الملف") }), node("bdi", { text: `SHA-256: ${report.sha256}` })]),
     ]);
     const links = node("div", { class: "action-row report-downloads" });

@@ -25,8 +25,7 @@ window.SOCifyEnrichment = (() => {
       return SOCifyLocale.template`${number(summary.malicious)} من ${total} محركًا عدّته ضارًا، و${number(summary.suspicious)} مشبوهًا`;
     }
     if (result.provider === "abuseipdb") {
-      const where = [summary.country, summary.isp].filter(Boolean).join(" | ");
-      return SOCifyLocale.template`ثقة البلاغات ${number(summary.abuse_confidence)}% من ${number(summary.total_reports)} بلاغًا` + (where ? ` | ${where}` : "");
+      return metaLine([SOCifyLocale.template`ثقة البلاغات ${number(summary.abuse_confidence)}% من ${number(summary.total_reports)} بلاغًا`, summary.country ? node("bdi", { dir: "ltr", text: summary.country }) : null, summary.isp ? node("bdi", { dir: "auto", text: summary.isp }) : null], "");
     }
     if (result.provider === "threatfox") return SOCifyLocale.template`${number(summary.matches)} مؤشرًا مطابقًا: ${(summary.malware || []).join("، ") || "—"}`;
     if (result.provider === "urlhaus") return SOCifyLocale.template`${number(summary.url_count)} رابطًا ضارًا على هذا المضيف، ${number(summary.online)} منها نشط`;
@@ -34,46 +33,64 @@ window.SOCifyEnrichment = (() => {
     return "";
   }
 
+  // Local intelligence: "nothing configured" and "no match" are quiet one-liners; a match names the verdict and count.
   function local(entry) {
     if (!entry) return null;
     if (entry.status === "not_configured") return t("لا توجد حزمة استخبارات محلية مفعّلة");
     if (entry.status === "no_match") return t("لا مطابقة في الاستخبارات المحلية");
-    return SOCifyLocale.template`${autopsyLabel(entry.verdict)} | مطابقات الاستخبارات المحلية: ${entry.matches}`;
+    // The server names the matched feeds (an uploaded STIX 2.1 bundle or MISP event) in ``sources``; each name is the
+    // feed's own text, isolated so an English feed name keeps its order in Arabic.
+    const feeds = entry.sources || [];
+    return metaLine([
+      autopsyLabel(entry.verdict),
+      metaPair(t("مطابقات"), node("strong", { text: String(entry.matches) })),
+      feeds.length ? metaPair(t("موجز محلي"), metaLine(feeds.map((name) => node("bdi", { dir: "auto", "data-user-content": "true", text: name })), "")) : null,
+    ], "");
   }
 
   function kev(entry, status) {
     if (!status || status.state !== "ready") return t("لا توجد نسخة من كتالوج الثغرات المستغلة؛ أضفها من صفحة التكاملات");
     if (!entry) return t("غير مدرجة في نسخة الكتالوج الحالية");
-    const ransomware = entry.ransomware === "Known" ? t(" | استُخدمت في حملات فدية") : "";
-    return SOCifyLocale.template`مستغلة فعليًا: ${entry.name || entry.cve} | ${entry.vendor || ""} ${entry.product || ""} | أُدرجت ${entry.date_added || "—"} | الموعد ${entry.due_date || "—"}` + ransomware;
+    return metaLine([
+      metaPair(t("مستغلة فعليًا"), node("bdi", { dir: "ltr", text: entry.name || entry.cve })),
+      entry.vendor || entry.product ? node("bdi", { dir: "ltr", text: `${entry.vendor || ""} ${entry.product || ""}`.trim() }) : null,
+      metaPair(t("أُدرجت"), node("bdi", { dir: "ltr", text: entry.date_added || "—" })),
+      metaPair(t("الموعد"), node("bdi", { dir: "ltr", text: entry.due_date || "—" })),
+      entry.ransomware === "Known" ? t("استُخدمت في حملات فدية") : null,
+    ], "");
   }
 
+  // One row per indicator: the value and its type, a one-line state (skipped, no local match, nothing requested yet) and
+  // the action at the end. Provider claims and KEV entries, when there are any, follow as a compact list under it.
   function itemCard(item, data, request) {
     const rows = [];
+    let note = null;
     if (item.type === "cve") rows.push([t("كتالوج CISA KEV"), kev(item.kev, data.kev)]);
     else {
       const text = local(item.local);
-      if (text) rows.push([t("الاستخبارات المحلية"), text]);
+      const quiet = ["not_configured", "no_match"].includes(item.local?.status);
+      if (text && quiet && !item.results.length) note = text;
+      else if (text) rows.push([t("الاستخبارات المحلية"), text]);
       for (const result of item.results) {
-        rows.push([names[result.provider] || result.provider, node("span", {}, [
-          node("span", { text: claim(result) }),
-          result.completed_at ? node("time", { class: "cell-meta enrichment-time", datetime: result.completed_at, text: formatTime(result.completed_at) }) : null,
+        rows.push([names[result.provider] || result.provider, node("span", { class: "enrichment-claim" }, [
+          typeof claim(result) === "string" ? node("span", { text: claim(result) }) : claim(result),
+          result.completed_at ? timeNode(result.completed_at, { class: "cell-meta enrichment-time" }) : null,
         ].filter(Boolean))]);
       }
     }
+    if (item.skip_reason) note = skipLabels[item.skip_reason] ? skipLabels[item.skip_reason]() : item.skip_reason;
     const supported = data.providers.some((provider) => provider.types.includes(item.type));
-    const actions = [];
-    if (!item.skip_reason && item.type !== "cve" && supported && data.can_request && data.egress_enabled) {
-      actions.push(button(t("إثراء"), () => request({ type: item.type, value: item.value })));
-    }
-    return node("li", { class: "enrichment-item" }, [
+    const action = !item.skip_reason && item.type !== "cve" && supported && data.can_request && data.egress_enabled ? button(t("إثراء"), () => request({ type: item.type, value: item.value }), "ghost compact") : null;
+    return node("li", { class: `enrichment-item${rows.length ? "" : " compact"}` }, [
       node("div", { class: "enrichment-head" }, [
-        node("bdi", { class: "mono", dir: "ltr", "data-user-content": "true", text: item.value }),
-        node("span", { class: "badge", text: typeLabels[item.type] ? typeLabels[item.type]() : item.type }),
-        item.skip_reason ? node("span", { class: "badge", text: skipLabels[item.skip_reason] ? skipLabels[item.skip_reason]() : item.skip_reason }) : null,
+        node("span", { class: "enrichment-subject" }, [
+          node("bdi", { class: "mono", dir: "ltr", "data-user-content": "true", text: item.value }),
+          node("span", { class: "badge", text: typeLabels[item.type] ? typeLabels[item.type]() : item.type }),
+        ]),
+        note ? node("span", { class: "cell-meta enrichment-note", text: note }) : null,
+        action,
       ].filter(Boolean)),
       rows.length ? node("dl", { class: "enrichment-facts" }, rows.flatMap(([label, value]) => [node("dt", { text: label }), node("dd", {}, value)])) : null,
-      actions.length ? node("div", { class: "action-row" }, actions) : null,
     ].filter(Boolean));
   }
 
@@ -91,8 +108,8 @@ window.SOCifyEnrichment = (() => {
       let status;
       if (!data.egress_enabled) status = t("الإثراء الخارجي غير متاح لأن الإرسال الخارجي معطّل في الخادم. تظهر هنا الاستخبارات المحلية وكتالوج الثغرات.");
       else if (!data.providers.length) status = t("لم يفعّل مدير الفريق مزود إثراء خارجيًا بعد.");
-      else status = SOCifyLocale.template`المزودون: ${data.providers.map((provider) => names[provider.name] || provider.name).join("، ")} | تبقى النتائج ${data.ttl_hours} ساعة`;
-      const parts = [node("p", { class: "panel-caption", text: status })];
+      else status = metaLine([metaPair(t("المزودون"), data.providers.map((provider) => names[provider.name] || provider.name).join("، ")), SOCifyLocale.template`تبقى النتائج ${data.ttl_hours} ساعة`], "");
+      const parts = [node("p", { class: "panel-caption" }, status)];
       const any = data.items.some((item) => !item.skip_reason && item.type !== "cve");
       if (any && data.can_request && data.egress_enabled && data.providers.length) parts.push(node("div", { class: "action-row" }, button(t("إثراء كل المؤشرات"), () => request({ all: true }), "primary")));
       parts.push(data.items.length
@@ -120,7 +137,7 @@ window.SOCifyEnrichment = (() => {
         const form = node("form", { class: "form-grid" }, [
           node("fieldset", { class: "span-2 check-grid" }, [
             node("legend", { text: t("المزودون") }),
-            ...current.providers.map((provider, index) => field(`${names[provider.name] || provider.name} | ${provider.types.map((type) => typeLabels[type]()).join("، ")}`, boxes[index])),
+            ...current.providers.map((provider, index) => field(metaLine([node("bdi", { dir: "auto", text: names[provider.name] || provider.name }), provider.types.map((type) => typeLabels[type]()).join("، ")], ""), boxes[index])),
           ]),
           field(t("النطاقات الداخلية التي لا تُرسل، نطاق في كل سطر"), domains, true),
           node("p", { class: "field-hint span-2", text: t("VirusTotal بمفتاحك المرخص: الواجهة العامة لا تُستخدم في منتج أو خدمة تجارية. ThreatFox وURLhaus وMalwareBazaar تحتاج مفتاح abuse.ch، والاستخدام التجاري قد يحتاج اشتراكًا.") }),
@@ -142,10 +159,78 @@ window.SOCifyEnrichment = (() => {
         parts.push(form);
       }
       parts.push(kevSection(current, render));
+      parts.push(feedsSection());
       body.replaceChildren(...parts);
     };
     render(data);
     return panel(t("إثراء المؤشرات"), body, true);
+  }
+
+  // Threat-intelligence feeds the team uploads itself (STIX 2.1 bundles, MISP event exports): nothing is fetched, so
+  // this works with outbound delivery off. Active feeds are matched against case logs as they are imported, against
+  // case indicators on the Indicators view, and against alert and case evidence in AI triage.
+  function feedsSection() {
+    const section = node("section", { class: "enrichment-kev" }, [
+      node("h3", { text: t("موجزات استخبارات التهديد المحلية (STIX 2.1 وMISP)") }),
+      node("p", { class: "panel-caption", text: t("ارفع حزمة STIX 2.1 أو تصدير حدث MISP بصيغة JSON (حتى 2 MiB). لا يُجلب شيء من الشبكة؛ يُتحقق من كل مؤشر ويُحفظ إصدارًا ثابتًا لفريقك وحده.") }),
+    ]);
+    const list = node("div");
+    section.append(list);
+    const load = async () => {
+      const data = await api("/api/autopsy/intelligence");
+      const feeds = data.items;
+      list.replaceChildren(feeds.length ? stackedTable([
+        { label: t("الموجز"), value: (item) => node("div", { class: "cell-title" }, [node("strong", { "data-user-content": "true", text: item.name }), node("small", { dir: "ltr", text: item.version })]) },
+        { label: t("المؤشرات"), value: (item) => String(item.entries) },
+        { label: t("تنتهي"), value: (item) => timeNode(item.expires_at) },
+        { label: t("الحالة"), value: (item) => (item.active ? node("span", { class: "badge low", text: t("مفعّل") }) : permission("intel.manage") ? button(t("تفعيل"), async () => {
+          try { await api(`/api/autopsy/intelligence/${item.id}/activate`, { method: "POST", body: {} }); await load(); } catch (error) { handleError(error); }
+        }, "ghost compact") : t("غير مفعّل")) },
+      ], feeds) : node("p", { class: "panel-caption", text: t("لا توجد موجزات مرفوعة بعد.") }));
+    };
+    if (permission("intel.manage")) {
+      const file = node("input", { type: "file", name: "feed", accept: "application/json,.json", hidden: true });
+      const license = node("input", { name: "license", maxlength: 500, required: true, autocomplete: "off", value: "TLP:CLEAR" });
+      const days = node("input", { name: "days", inputmode: "numeric", dir: "ltr", "data-numeric": "", value: "90", maxlength: 3 });
+      const activate = node("input", { type: "checkbox", name: "activate", checked: true });
+      const errors = node("p", { class: "notice", role: "alert", hidden: true });
+      file.addEventListener("change", async () => {
+        if (!file.files.length) return;
+        errors.hidden = true;
+        const chosen = file.files[0];
+        try {
+          if (chosen.size > 2 * 1024 * 1024) throw new Error(t("الملف أكبر من 2 MiB"));
+          const content = JSON.parse(await chosen.text());
+          // The format follows the file: a STIX bundle, or a MISP event export.
+          const format = content?.type === "bundle" ? "stix21" : content?.Event ? "misp" : null;
+          if (!format) throw new Error(t("الملف ليس حزمة STIX 2.1 ولا تصدير حدث MISP"));
+          const span = Number.parseInt(westernDigits(days.value), 10);
+          if (!Number.isSafeInteger(span) || span < 1 || span > 365) throw new Error(t("مدة الصلاحية من 1 إلى 365 يومًا"));
+          const name = chosen.name.replace(/\.json$/i, "").slice(0, 160) || (format === "stix21" ? "STIX 2.1" : "MISP");
+          const version = (format === "stix21" ? content.id : content.Event.uuid || content.Event.id) || new Date().toISOString();
+          const body = {
+            name, version: String(version).slice(0, 80), format, content,
+            source: format === "stix21" ? t("حزمة STIX 2.1 مرفوعة") : t("تصدير حدث MISP مرفوع"),
+            license: license.value.trim() || "TLP:CLEAR",
+            expires_at: new Date(Date.now() + span * 86400000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+          };
+          const created = await api("/api/autopsy/intelligence", { method: "POST", body });
+          if (activate.checked) await api(`/api/autopsy/intelligence/${created.id}/activate`, { method: "POST", body: {} });
+          showMessage(SOCifyLocale.template`استُورد ${created.entries} مؤشرًا`, "success");
+          await load();
+        } catch (error) { errors.textContent = error instanceof SyntaxError ? t("الملف ليس JSON صالحًا") : error.message; errors.hidden = false; }
+        finally { file.value = ""; }
+      });
+      section.append(node("div", { class: "form-grid" }, [
+        field(t("الرخصة أو علامة المشاركة"), license),
+        field(t("الصلاحية بالأيام"), days),
+        field(t("فعّله بعد الاستيراد"), activate),
+        node("div", { class: "action-row span-2" }, [button(t("رفع موجز STIX أو MISP"), () => file.click()), file]),
+        errors,
+      ]));
+    }
+    load().catch((error) => list.replaceChildren(node("p", { class: "notice", role: "alert", text: error.message })));
+    return section;
   }
 
   function kevSection(current, render) {
@@ -153,8 +238,14 @@ window.SOCifyEnrichment = (() => {
     let text = t("لا توجد نسخة من الكتالوج بعد.");
     if (status?.state === "pending") text = t("تجري المزامنة عبر خدمة الإرسال.");
     else if (status?.state === "failed") text = SOCifyLocale.template`تعذرت آخر مزامنة (${status.error_code || "KEV_FAILED"}).`;
-    if (status?.entry_count) text = SOCifyLocale.template`الإصدار ${status.catalog_version || "—"} | ${status.entry_count} ثغرة | حُدّث ${formatTime(status.updated_at)} | ${status.source === "upload" ? t("رفع يدوي") : t("مزامنة")}` + (status.state === "pending" ? ` | ${t("تجري المزامنة عبر خدمة الإرسال.")}` : "");
-    const parts = [node("h3", { text: t("كتالوج الثغرات المستغلة (CISA KEV)") }), node("p", { class: "panel-caption", text })];
+    if (status?.entry_count) text = metaLine([
+      metaPair(t("الإصدار"), node("bdi", { dir: "ltr", text: status.catalog_version || "—" })),
+      SOCifyLocale.template`${status.entry_count} ثغرة`,
+      metaPair(t("حُدّث"), timeNode(status.updated_at)),
+      status.source === "upload" ? t("رفع يدوي") : t("مزامنة"),
+      status.state === "pending" ? t("تجري المزامنة عبر خدمة الإرسال.") : null,
+    ], "");
+    const parts = [node("h3", { text: t("كتالوج الثغرات المستغلة (CISA KEV)") }), node("p", { class: "panel-caption" }, text)];
     if (current.can_manage) {
       const actions = node("div", { class: "action-row" });
       if (current.egress_enabled) actions.append(button(t("مزامنة الآن"), async () => {

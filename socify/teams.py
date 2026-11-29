@@ -25,19 +25,85 @@ def manager():
     return (current_user() or {}).get("role") in {"admin", "soc_manager"}
 
 
+DELEGATE_GRANT_MESSAGE = "سحب وصول حساب مرتبط لمدير الفريق نفسه أو لمدير المزود"
+HANDOFF_MESSAGE = "حدد بديلًا قبل سحب الوصول والمهام"
+
+
+def delegate_withdrawal_refused(member, actor) -> bool:
+    """The team's own manager may withdraw a linked MSSP account at once; another linked account may not, since its
+    authority comes from the same provider whose grant it would end. Every way of deactivating a member applies it."""
+    return member["delegate_of"] is not None and bool((actor or {}).get("delegate_of"))
+
+
+def member_open_work(workspace: int, user_id: int) -> tuple[list, dict[str, int]]:
+    """What a member still holds in the team: the cases to hand over (assigned, owned, or holding the member's open tasks,
+    corrective actions or escalations) and a count of each kind of open work. A member who holds any of it is not
+    deactivated without a handoff, through the team page or the administration page, so no live work is orphaned."""
+    database = get_db()
+    cases = database.execute(
+        "SELECT DISTINCT c.id FROM incident_cases c WHERE c.workspace_id = ? AND (c.assignee = ? OR EXISTS (SELECT 1 FROM case_tasks t WHERE t.case_id = c.id AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed')) OR EXISTS (SELECT 1 FROM autopsy_case_members m WHERE m.case_id = c.id AND m.user_id = ? AND m.responsibility = 'owner') OR EXISTS (SELECT 1 FROM autopsy_records r WHERE r.case_id = c.id AND ((r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated') OR (r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged'))))) ORDER BY c.id LIMIT 2001",
+        (workspace, user_id, user_id, user_id, user_id, user_id),
+    ).fetchall()
+
+    def count(sql: str, *parameters) -> int:
+        return int(database.execute(sql, (workspace, user_id, *parameters)).fetchone()[0])
+
+    counts = {
+        "open_cases": len(cases),
+        "open_tasks": count(
+            "SELECT COUNT(*) FROM case_tasks t JOIN incident_cases c ON c.id = t.case_id WHERE c.workspace_id = ? AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed')"
+        ),
+        "open_assignments": count("SELECT COUNT(*) FROM team_log_assignments WHERE workspace_id = ? AND assignee = ? AND state != 'completed'"),
+        "open_corrective": count(
+            "SELECT COUNT(*) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id WHERE c.workspace_id = ? AND r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated'"
+        ),
+        "open_escalations": count(
+            "SELECT COUNT(*) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id WHERE c.workspace_id = ? AND r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged')"
+        ),
+    }
+    return cases, counts
+
+
+def native_managers(workspace: int, excluding: int | None = None) -> int:
+    """Active managers and admins of a team who are its own members. A linked MSSP account never counts: it lasts only as
+    long as the provider's grant, so a team kept managed only by one would be left with no manager once it is revoked."""
+    return int(
+        get_db()
+        .execute(
+            "SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role IN ('soc_manager', 'admin') AND delegate_of IS NULL AND id IS NOT ?",
+            (workspace, excluding),
+        )
+        .fetchone()[0]
+    )
+
+
+DELEGATE_ROLE_MESSAGE = "دور الحساب المرتبط يحدده مزود الخدمة المدارة في صلاحيته، ويُغيَّر من هناك"
+
+
 @teams_api.get("/api/team")
 @login_required
 def team_detail():
+    from .mssp import affiliations
     from .security import effective_permissions
 
-    members = [
-        dict(row)
-        for row in get_db()
+    rows = (
+        get_db()
         .execute(
-            "SELECT id, socify_user_name(name,name_ar,name_en) AS name, email, role, is_active FROM users WHERE workspace_id = ? ORDER BY id", (workspace_id(),)
+            "SELECT id, socify_user_name(name,name_ar,name_en) AS name, email, role, is_active, delegate_of FROM users WHERE workspace_id = ? ORDER BY id",
+            (workspace_id(),),
         )
         .fetchall()
-    ]
+    )
+    providers = affiliations([row["id"] for row in rows if row["delegate_of"] is not None])
+    members = []
+    for row in rows:
+        member = {key: row[key] for key in ("id", "name", "email", "role", "is_active")}
+        # A linked MSSP account has a placeholder address nobody can receive mail at; show whom it acts for instead.
+        member["is_delegate"] = row["delegate_of"] is not None
+        if member["is_delegate"]:
+            member["email"] = None
+            member["provider_name"] = providers.get(row["id"])
+        members.append(member)
     roles = []
     for role in sorted(MEMBER_ROLES):
         if role == "instructor":
@@ -168,15 +234,14 @@ def change_member(user_id):
     if not isinstance(data, dict) or not isinstance(data.get("role"), str) or data["role"] not in allowed_roles() or set(data) != {"role"}:
         return error_response("INVALID_ROLE", "الدور غير مسموح", 422)
     with transaction():
-        member = get_db().execute("SELECT role FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (user_id, workspace_id())).fetchone()
+        member = (
+            get_db().execute("SELECT role, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (user_id, workspace_id())).fetchone()
+        )
         if not member or member["role"] == "admin":
             return error_response("MEMBER_NOT_FOUND", "العضو غير متاح", 404)
-        count = (
-            get_db()
-            .execute("SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role IN ('soc_manager', 'admin')", (workspace_id(),))
-            .fetchone()[0]
-        )
-        if member["role"] == "soc_manager" and data["role"] != "soc_manager" and count <= 1:
+        if member["delegate_of"] is not None:
+            return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
+        if member["role"] == "soc_manager" and data["role"] != "soc_manager" and native_managers(workspace_id(), excluding=user_id) < 1:
             return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
         get_db().execute("UPDATE users SET role = ? WHERE id = ?", (data["role"], user_id))
         get_db().execute("UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (data["role"], workspace_id(), user_id))
@@ -368,29 +433,22 @@ def deactivate_member(user_id: int):
     except ValueError as exc:
         return error_response("INVALID_HANDOFF", public_error_message(exc, "تحقق من أعضاء التسليم والمسؤوليات"), 422)
     with transaction():
-        member = get_db().execute("SELECT id, role FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (user_id, workspace_id())).fetchone()
+        member = (
+            get_db()
+            .execute("SELECT id, role, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (user_id, workspace_id()))
+            .fetchone()
+        )
         if not member or member["role"] == "admin":
             return error_response("MEMBER_NOT_FOUND", "العضو غير متاح", 404)
-        if (
-            member["role"] == "soc_manager"
-            and get_db()
-            .execute("SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role IN ('soc_manager', 'admin')", (workspace_id(),))
-            .fetchone()[0]
-            <= 1
-        ):
+        if delegate_withdrawal_refused(member, current_user()):
+            return error_response("DELEGATE_GRANT_MANAGED", DELEGATE_GRANT_MESSAGE, 403)
+        if member["role"] == "soc_manager" and member["delegate_of"] is None and native_managers(workspace_id(), excluding=user_id) < 1:
             return error_response("LAST_MANAGER", "لا يمكن إيقاف آخر مدير", 409)
-        cases = (
-            get_db()
-            .execute(
-                "SELECT DISTINCT c.id FROM incident_cases c WHERE c.workspace_id = ? AND (c.assignee = ? OR EXISTS (SELECT 1 FROM case_tasks t WHERE t.case_id = c.id AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed')) OR EXISTS (SELECT 1 FROM autopsy_case_members m WHERE m.case_id = c.id AND m.user_id = ? AND m.responsibility = 'owner') OR EXISTS (SELECT 1 FROM autopsy_records r WHERE r.case_id = c.id AND ((r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated') OR (r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged'))))) ORDER BY c.id LIMIT 2001",
-                (workspace_id(), user_id, user_id, user_id, user_id, user_id),
-            )
-            .fetchall()
-        )
+        cases, open_work = member_open_work(workspace_id(), user_id)
         if len(cases) > 2000:
             return error_response("HANDOFF_TOO_LARGE", "انقل المسؤوليات على دفعات قبل إيقاف العضو", 409)
-        if cases and target is None:
-            return error_response("HANDOFF_REQUIRED", "حدد بديلًا قبل سحب الوصول والمهام", 409)
+        if any(open_work.values()) and target is None:
+            return error_response("HANDOFF_REQUIRED", HANDOFF_MESSAGE, 409, open_work)
         if target is not None:
             replacement = (
                 get_db()
@@ -441,10 +499,20 @@ def deactivate_member(user_id: int):
                 "UPDATE team_log_assignments SET assignee = ? WHERE workspace_id = ? AND assignee = ? AND state != 'completed'",
                 (target, workspace_id(), user_id),
             )
+        grants_ended = 0
+        if member["delegate_of"] is not None:
+            from .mssp import revoke_delegate
+
+            # Same effect as the provider revoking: the grant ends, recorded in both teams, so neither view keeps a
+            # grant for an account that can no longer act.
+            grants_ended = revoke_delegate(user_id, actor_id(), reason)
         get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
         get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
-        record_audit(get_db(), "deactivate", "user", user_id, details={"handoff_to": target, "reason": reason, "cases": len(cases)})
-    return jsonify({"deactivated": True, "handoff_to": target, "cases_transferred": len(cases)})
+        details = {"handoff_to": target, "reason": reason, "cases": len(cases)}
+        if member["delegate_of"] is not None:
+            details["grants_revoked"] = grants_ended
+        record_audit(get_db(), "deactivate", "user", user_id, details=details)
+    return jsonify({"deactivated": True, "handoff_to": target, "cases_transferred": len(cases), "grants_revoked": grants_ended})
 
 
 @teams_api.post("/api/cases/<int:case_id>/handoff")

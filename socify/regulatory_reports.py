@@ -33,6 +33,7 @@ STATUS = {
     "rolling_back": ("قيد التراجع", "Rolling back"),
     "rolled_back": ("تم التراجع", "Rolled back"),
     "rollback_failed": ("فشل التراجع", "Rollback failed"),
+    "not_applicable": ("لا ينطبق", "Not applicable"),
 }
 CONTAINMENT = {
     "isolate_host": ("عزل جهاز", "Isolate device"),
@@ -89,6 +90,13 @@ ROLE = {
 }  # fmt: skip
 IMPORTANCE = {**SEVERITY, "unknown": ("غير مسجلة", "Not recorded")}
 INDICATOR_CLASS = {"observable": ("قيمة مرصودة", "Observable"), "ioc": ("مؤشر اختراق", "IoC")}
+INDICATOR_TYPE = {
+    "ip": ("عنوان IP", "IP address"), "domain": ("نطاق", "Domain"), "url": ("رابط", "URL"), "sha256": ("بصمة SHA-256", "SHA-256 hash"),
+    "sha1": ("بصمة SHA-1", "SHA-1 hash"), "md5": ("بصمة MD5", "MD5 hash"), "email": ("بريد إلكتروني", "Email address"), "cve": ("ثغرة CVE", "CVE"),
+    "hostname": ("اسم جهاز", "Host name"), "file_path": ("مسار ملف", "File path"), "cidr": ("نطاق شبكة", "Network range"), "file_name": ("اسم ملف", "File name"), "user": ("حساب", "Account"),
+    "registry": ("مفتاح سجل", "Registry key"), "process": ("عملية", "Process"), "other": ("أخرى", "Other"),
+}  # fmt: skip
+REGULATORS = {"nca": "NCA", "sama": "SAMA"}
 # Asset types, phases and root-cause categories with the interface's own Arabic labels.
 ASSET_TYPE = {
     "web_server": ("خادم ويب", "Web server"), "application_server": ("خادم تطبيق", "Application server"), "database": ("قاعدة بيانات", "Database"),
@@ -99,6 +107,7 @@ ASSET_TYPE = {
     "other": ("أخرى", "Other"), "unknown": ("غير معروف", "Unknown"),
 }  # fmt: skip
 PHASE = {
+    "acknowledgement": ("إقرار الاستلام", "Acknowledgement"), "detection": ("الرصد", "Detection"),
     "triage": ("الفرز", "Triage"), "analysis": ("التحليل", "Analysis"), "containment": ("الاحتواء", "Containment"), "eradication": ("الإزالة", "Eradication"),
     "recovery": ("التعافي", "Recovery"), "validation": ("التحقق من الفاعلية", "Validation"), "review": ("المراجعة", "Review"),
 }  # fmt: skip
@@ -143,214 +152,318 @@ def _records(payload: dict[str, Any], kind: str) -> list[dict[str, Any]]:
     return [record.get("payload", {}) for record in payload.get("records", {}).get(kind, [])]
 
 
-def sections(payload: dict[str, Any]) -> list[tuple[str, Any]]:
-    """The ordered sections of a regulatory template, with labels already in the report's language."""
+# A document is a list of sections; a section holds blocks the renderers draw as bordered tables:
+#   {"kind": "facts", "rows": [(label, value), ...]}                    two columns, label and value
+#   {"kind": "table", "columns": [(header, share), ...], "rows": [[cell, ...], ...], "ltr": {column, ...}}
+#   {"kind": "text", "text": str}
+# ``share`` is the column's share of the page width (the columns of one table add up to 100), so a 64-character hash
+# or a URL gets the wide column it needs. ``ltr`` lists columns that hold left-to-right values (addresses, hashes,
+# references) even in an Arabic report.
+
+
+def _facts(rows: list[tuple[str, Any]]) -> dict[str, Any]:
+    return {"kind": "facts", "rows": rows}
+
+
+def _table(columns: list[tuple[str, int]], rows: list[list[Any]], ltr: set[int] | None = None) -> dict[str, Any]:
+    return {"kind": "table", "columns": columns, "rows": rows, "ltr": ltr or set()}
+
+
+def _text(text: Any) -> dict[str, Any]:
+    return {"kind": "text", "text": text}
+
+
+def document(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sections of a regulatory template, every label and enumerated value already in the report's language."""
     language = payload.get("language", "ar")
     pick = _choose(language)
     missing = pick(("غير مسجل", "Not recorded"))
+    none_recorded = pick(("لا توجد عناصر مسجلة", "Nothing recorded"))
     case = payload["case"]
     milestones = (payload.get("metrics") or {}).get("milestones") or {}
     compliance = payload.get("compliance") or {}
     figures = compliance.get("figures") or {}
     gates = compliance.get("gates") or {}
+    context = payload.get("context") or {}
 
     def value(item: Any) -> Any:
         return missing if item in (None, "", []) else item
 
+    def enum(table: dict[str, tuple[str, str]], item: Any) -> str:
+        if item in table:
+            return pick(table[item])
+        return missing if item in (None, "") else str(item)
+
     def name() -> str:
         return (case.get("title_en") or case["title"]) if language == "en" else case["title"]
 
-    def severity() -> str:
-        return pick(SEVERITY.get(case.get("severity"), (str(case.get("severity")), str(case.get("severity")))))
+    def section(heading: tuple[str, str] | str, *blocks: dict[str, Any]) -> dict[str, Any]:
+        return {"title": heading if isinstance(heading, str) else pick(heading), "blocks": list(blocks)}
 
-    def gate(key: str) -> str:
-        entry = gates.get(key)
-        if not entry:
-            return missing
-        shown = pick(CHOICES[entry["value"]]) if entry.get("value") in CHOICES else entry.get("value") or pick(("تم", "Done"))
-        return f"{shown} | {when(entry['occurred_at'])}"
+    def table_or_empty(columns, rows, ltr=None) -> dict[str, Any]:
+        return _table(columns, rows, ltr) if rows else _text(none_recorded)
 
-    def enum(table: dict[str, tuple[str, str]], item: Any) -> str:
-        return pick(table[item]) if item in table else value(item)
+    def percent(item: Any) -> str | None:
+        return f"{item['confidence']}%" if item.get("confidence") is not None else None
 
-    def joined(*parts: Any) -> str:
-        return " | ".join(str(part) for part in parts if part not in (None, "", missing)) or missing
-
-    # Each list is one line per item, keyed by its name, so a report reads as a register rather than nested records.
-    def assets() -> dict[str, str] | str:
-        items = {
-            str(item.get("name")): joined(
-                enum(ASSET_TYPE, item.get("type")), enum(ROLE, item.get("role")), enum(IMPORTANCE, item.get("importance") or "unknown"), item.get("owner")
-            )
+    def assets() -> dict[str, Any]:
+        rows = [
+            [
+                value(item.get("name")),
+                enum(ASSET_TYPE, item.get("type")),
+                enum(ROLE, item.get("role")),
+                enum(IMPORTANCE, item.get("importance") or "unknown"),
+                value(item.get("owner")),
+            ]
             for item in _records(payload, "asset")
-        }
-        return items or missing
+        ]
+        columns = [
+            (pick(("الأصل", "Asset")), 26),
+            (pick(("النوع", "Type")), 18),
+            (pick(("الدور", "Role")), 18),
+            (pick(("الأهمية", "Importance")), 14),
+            (pick(("المالك", "Owner")), 24),
+        ]
+        return table_or_empty(columns, rows, {0})
 
-    def indicators() -> dict[str, str] | str:
-        items = {
-            str(item.get("value")): joined(
-                item.get("type"),
+    def indicators() -> dict[str, Any]:
+        rows = [
+            [
+                value(item.get("value")),
+                enum(INDICATOR_TYPE, item.get("type")),
                 enum(INDICATOR_CLASS, item.get("classification")),
-                f"{item['confidence']}%" if item.get("confidence") is not None else None,
-                item.get("source"),
-            )
+                percent(item) or missing,
+                value(item.get("source")),
+            ]
             for item in _records(payload, "indicator")
-        }
-        return items or missing
+        ]
+        columns = [
+            (pick(("القيمة", "Value")), 44),
+            (pick(("النوع", "Type")), 14),
+            (pick(("التصنيف", "Classification")), 14),
+            (pick(("الثقة", "Confidence")), 10),
+            (pick(("المصدر", "Source")), 18),
+        ]
+        return table_or_empty(columns, rows, {0})
 
-    def containment() -> dict[str, str] | str:
-        items = {}
-        for item in payload.get("containment") or []:
-            label = f"{pick(CONTAINMENT.get(item['action'], (item['action'], item['action'])))}: {item['target_value']}"
-            items[label] = joined(
-                pick(STATUS.get(item["state"], (item["state"], item["state"]))),
-                when(item.get("executed_at")),
-                pick(("محاكاة", "Simulation")) if item.get("dry_run") else None,
-            )
-        for item in _records(payload, "response"):
-            status = item.get("status")
-            items[str(item.get("title"))] = joined(
-                enum(PHASE, item.get("phase")), pick(STATUS.get(str(status), (str(status), str(status)))), when(item.get("performed_at"))
-            )
-        return items or missing
+    def containment() -> list[dict[str, Any]]:
+        actions = [
+            [
+                enum(CONTAINMENT, item.get("action")),
+                value(item.get("target_value")),
+                enum(STATUS, item.get("state")),
+                value(when(item.get("rolled_back_at") or item.get("executed_at"))),
+                pick(("محاكاة", "Simulation")) if item.get("dry_run") else pick(("تنفيذ فعلي", "Live")),
+            ]
+            for item in payload.get("containment") or []
+        ]
+        responses = [
+            [value(item.get("title")), enum(PHASE, item.get("phase")), enum(STATUS, item.get("status")), value(when(item.get("performed_at")))]
+            for item in _records(payload, "response")
+        ]
+        blocks = []
+        if actions:
+            columns = [
+                (pick(("الإجراء", "Action")), 20),
+                (pick(("الهدف", "Target")), 26),
+                (pick(("الحالة", "State")), 15),
+                (pick(("الوقت", "Time")), 25),
+                (pick(("الوضع", "Mode")), 14),
+            ]
+            blocks.append(_table(columns, actions, {1, 3}))
+        if responses:
+            columns = [
+                (pick(("إجراء الاستجابة", "Response action")), 43),
+                (pick(("المرحلة", "Phase")), 16),
+                (pick(("الحالة", "Status")), 16),
+                (pick(("الوقت", "Time")), 25),
+            ]
+            blocks.append(_table(columns, responses, {3}))
+        return blocks or [_text(none_recorded)]
 
-    def corrective(states: set[str] | None = None) -> dict[str, str] | str:
-        items = {}
-        for item in _records(payload, "corrective"):
-            if states is not None and item.get("status") not in states:
-                continue
-            status = item.get("status")
-            items[str(item.get("title"))] = joined(pick(STATUS.get(str(status), (str(status), str(status)))), when(item.get("due_at")))
-        return items or missing
+    def corrective(states: set[str] | None = None) -> dict[str, Any]:
+        rows = [
+            [value(item.get("title")), enum(STATUS, item.get("status")), value(when(item.get("due_at")))]
+            for item in _records(payload, "corrective")
+            if states is None or item.get("status") in states
+        ]
+        return table_or_empty([(pick(("الإجراء", "Action")), 55), (pick(("الحالة", "Status")), 20), (pick(("الموعد", "Due")), 25)], rows, {2})
 
-    def causes() -> dict[str, str] | str:
-        items = {
-            enum(CAUSE, item.get("category")): joined(item.get("conclusion"), f"{item['confidence']}%" if item.get("confidence") is not None else None)
-            for item in _records(payload, "root_cause")
-        }
-        return items or missing
+    def causes() -> dict[str, Any]:
+        rows = [[enum(CAUSE, item.get("category")), value(item.get("conclusion")), percent(item) or missing] for item in _records(payload, "root_cause")]
+        return table_or_empty([(pick(("الفئة", "Category")), 26), (pick(("الاستنتاج", "Conclusion")), 60), (pick(("الثقة", "Confidence")), 14)], rows)
 
-    def controls(authority: str | None) -> dict[str, str] | str:
-        items = {}
+    def controls(authority: str | None) -> dict[str, Any]:
+        rows = []
         for item in compliance.get("controls") or []:
             if authority is not None and item.get("authority") != authority:
                 continue
             text = item.get("text") or item.get("name") or {}
-            items[f"{item['code']} {item['id']}"] = text.get(language) or text.get("ar") or missing
-        return items or missing
+            rows.append([f"{item['code']} {item['id']}", text.get(language) or text.get("ar") or missing])
+        return table_or_empty([(pick(("الضابط", "Control")), 24), (pick(("المتطلب", "Requirement")), 76)], rows, {0})
 
-    def deadlines(regulator: str | None = None) -> dict[str, str] | str:
-        items = {}
-        for item in compliance.get("deadlines") or []:
-            if regulator is not None and item["regulator"] != regulator:
+    def deadlines(regulator: str | None = None) -> dict[str, Any]:
+        rows = [
+            [
+                enum(STEPS, item.get("step")),
+                REGULATORS.get(item.get("regulator"), str(item.get("regulator"))),
+                enum(DEADLINE_STATUS, item.get("status")),
+                value(when(item.get("due_at"))),
+                value(when(item.get("done_at"))) if item.get("done_at") else "—",
+            ]
+            for item in compliance.get("deadlines") or []
+            if regulator is None or item.get("regulator") == regulator
+        ]
+        columns = [
+            (pick(("الخطوة", "Step")), 21),
+            (pick(("الجهة", "Regulator")), 11),
+            (pick(("الحالة", "Status")), 18),
+            (pick(("الموعد", "Due")), 25),
+            (pick(("أُنجز", "Done")), 25),
+        ]
+        return table_or_empty(columns, rows, {1, 3, 4})
+
+    def gate_rows(keys: tuple[str, ...]) -> dict[str, Any]:
+        rows = []
+        for key in keys:
+            entry = gates.get(key)
+            if not entry:
+                rows.append([pick(GATE_TITLES[key]), pick(("لم يُسجل", "Not recorded")), "—"])
                 continue
-            due, done = when(item.get("due_at")), when(item.get("done_at"))
-            items[f"{pick(STEPS[item['step']])} ({item['regulator'].upper()})"] = joined(
-                pick(DEADLINE_STATUS.get(item["status"], (item["status"], item["status"]))),
-                f"{pick(('الموعد', 'Due'))} {due}" if due else None,
-                f"{pick(('أُنجز', 'Done'))} {done}" if done else None,
-            )
-        return items or missing
+            shown = pick(CHOICES[entry["value"]]) if entry.get("value") in CHOICES else entry.get("value") or pick(("تم", "Done"))
+            rows.append([pick(GATE_TITLES[key]), shown, value(when(entry.get("occurred_at")))])
+        return _table([(pick(("الخطوة", "Step")), 45), (pick(("المسجل", "Recorded")), 30), (pick(("الوقت", "Time")), 25)], rows, {2})
 
-    summary = {
-        pick(("الحادثة", "Incident")): name(),
-        pick(("المرجع", "Reference")): case["reference"],
-        pick(("الخطورة", "Severity")): severity(),
-        pick(("الحالة", "Status")): enum(CASE_STATUS, case.get("status")),
-        pick(("وقت الاكتشاف", "Detected")): value(when(compliance.get("clock_started_at") or milestones.get("detection"))),
-    }
+    def timeline() -> dict[str, Any]:
+        rows = [
+            [pick(("أقدم نشاط مثبت", "Earliest evidenced activity")), value(when(milestones.get("first_evidenced_activity")))],
+            [pick(("الاكتشاف", "Detection")), value(when(compliance.get("clock_started_at") or milestones.get("detection")))],
+            [pick(("الاحتواء", "Containment")), value(when(milestones.get("containment")))],
+            [pick(("التعافي", "Recovery")), value(when(milestones.get("recovery")))],
+            [pick(("الإغلاق", "Closure")), value(when(case.get("closed_at")))],
+        ]
+        return _table([(pick(("المرحلة", "Milestone")), 50), (pick(("الوقت", "Time")), 50)], rows, {1})
+
+    summary = _facts(
+        [
+            (pick(("الحادثة", "Incident")), name()),
+            (pick(("المرجع", "Reference")), case["reference"]),
+            (pick(("الخطورة", "Severity")), enum(SEVERITY, case.get("severity"))),
+            (pick(("الحالة", "Status")), enum(CASE_STATUS, case.get("status"))),
+            (pick(("وقت الاكتشاف", "Detected")), value(when(compliance.get("clock_started_at") or milestones.get("detection")))),
+        ]
+    )
     template = payload.get("template")
     if template == "executive_brief":
         assessment = payload.get("investigation_assessment") or {}
+        impact = _facts(
+            [
+                (pick(("وصف الأثر", "Impact")), value(figures.get("impact"))),
+                (pick(("العملاء المتأثرون", "Customers impacted")), value(figures.get("customers_impacted"))),
+                (pick(("التكلفة التقديرية", "Estimated cost")), _money(figures.get("estimated_cost"), figures.get("currency"), missing)),
+                (pick(("الأصول المتأثرة", "Assets affected")), len(_records(payload, "asset"))),
+            ]
+        )
         return [
-            (pick(("ملخص الحادثة", "Incident summary")), summary),
-            (
-                pick(("ما حدث", "What happened")),
-                {pick(("الخلاصة", "Summary")): value(assessment.get("executive_note") or (payload.get("context") or {}).get("objective"))},
-            ),
-            (pick(("السبب الجذري", "Root cause")), causes()),
-            (
-                pick(("الأثر", "Impact")),
-                {
-                    pick(("وصف الأثر", "Impact")): value(figures.get("impact")),
-                    pick(("العملاء المتأثرون", "Customers impacted")): value(figures.get("customers_impacted")),
-                    pick(("التكلفة التقديرية", "Estimated cost")): _money(figures.get("estimated_cost"), figures.get("currency"), missing),
-                    pick(("الأصول المتأثرة", "Assets affected")): len(_records(payload, "asset")),
-                },
-            ),
-            (pick(("ما نُفذ", "Actions taken")), containment()),
-            (pick(("الموقف التنظيمي", "Regulatory status")), deadlines()),
-            (pick(("الخطوات التالية", "Next steps")), corrective({"open", "in_progress"})),
+            section(("ملخص الحادثة", "Incident summary"), summary),
+            section(("ما حدث", "What happened"), _text(value(assessment.get("executive_note") or context.get("objective")))),
+            section(("السبب الجذري", "Root cause"), causes()),
+            section(("الأثر", "Impact"), impact),
+            section(("ما نُفذ", "Actions taken"), *containment()),
+            section(("الموقف التنظيمي", "Regulatory status"), deadlines()),
+            section(("الخطوات التالية", "Next steps"), corrective({"open", "in_progress", "planned"})),
         ]
     if template == "nca_notification":
-        timeline = {
-            pick(("أقدم نشاط مثبت", "Earliest evidenced activity")): value(when(milestones.get("first_evidenced_activity"))),
-            pick(("الاكتشاف", "Detection")): value(when(compliance.get("clock_started_at") or milestones.get("detection"))),
-            pick(("الاحتواء", "Containment")): value(when(milestones.get("containment"))),
-            pick(("التعافي", "Recovery")): value(when(milestones.get("recovery"))),
-            pick(("الإغلاق", "Closure")): value(when(case.get("closed_at"))),
-        }
+        classification = _facts(
+            [
+                *summary["rows"],
+                (pick(("تصنيف المعلومات", "Information classification")), enum(CLASSIFICATION, context.get("classification"))),
+                (pick(("نتيجة الهجوم", "Attack outcome")), enum(OUTCOME, context.get("attack_outcome"))),
+            ]
+        )
         return [
-            (
-                pick(("التصنيف", "Classification")),
-                {
-                    **summary,
-                    pick(("تصنيف المعلومات", "Information classification")): enum(CLASSIFICATION, (payload.get("context") or {}).get("classification")),
-                    pick(("نتيجة الهجوم", "Attack outcome")): enum(OUTCOME, (payload.get("context") or {}).get("attack_outcome")),
-                },
+            section(("التصنيف", "Classification"), classification),
+            section(("الخط الزمني", "Timeline"), timeline()),
+            section(("الأصول المتأثرة", "Affected assets"), assets()),
+            section(("حزمة مؤشرات الاختراق", "IoC package"), indicators()),
+            section(("الاحتواء والتعافي", "Containment and recovery"), *containment()),
+            section(("ضوابط الهيئة المتأثرة", "Impacted NCA controls"), controls("NCA")),
+            section(("الإجراءات التصحيحية", "Corrective actions"), corrective()),
+            section(
+                ("سجل الإبلاغ", "Reporting record"),
+                gate_rows(("nca_initial_notification", "nca_haseen_reference", "nca_ioc_sharing", "nca_detailed_report", "nca_closure_report")),
             ),
-            (pick(("الخط الزمني", "Timeline")), timeline),
-            (pick(("الأصول المتأثرة", "Affected assets")), assets()),
-            (pick(("حزمة مؤشرات الاختراق", "IoC package")), indicators()),
-            (pick(("الاحتواء والتعافي", "Containment and recovery")), containment()),
-            (pick(("ضوابط الهيئة المتأثرة", "Impacted NCA controls")), controls("NCA")),
-            (pick(("الإجراءات التصحيحية", "Corrective actions")), corrective()),
-            (
-                pick(("سجل الإبلاغ", "Reporting record")),
-                {
-                    pick(GATE_TITLES[key]): gate(key)
-                    for key in ("nca_initial_notification", "nca_haseen_reference", "nca_ioc_sharing", "nca_detailed_report", "nca_closure_report")
-                },
-            ),
-            (pick(("المهل", "Deadlines")), deadlines("nca")),
+            section(("المهل", "Deadlines"), deadlines("nca")),
         ]
     if template == "sama_formal":
         fields = {field: pick(names) for field, names in SAMA_FIELDS.items()}
-        classification = {"critical": ("عالية", "High"), "high": ("عالية", "High"), "medium": ("متوسطة", "Medium")}.get(case.get("severity"))
-        performed = corrective({"completed", "validated"})
-        planned = corrective({"open", "in_progress"})
+        level = {"critical": ("عالية", "High"), "high": ("عالية", "High"), "medium": ("متوسطة", "Medium")}.get(case.get("severity"))
+        footholds = [[value(item.get("title")), value(when(item.get("first_observed_at")))] for item in _records(payload, "foothold")]
+        technical = [
+            _facts([(pick(("الهدف والنطاق", "Objective and scope")), value(context.get("objective")))]),
+            table_or_empty([(pick(("نقطة الدخول", "Foothold")), 70), (pick(("أول نشاط مثبت", "First observed")), 30)], footholds, {1}),
+            *containment(),
+        ]
         return [
-            (fields["a"], name()),
-            (fields["b"], pick(classification) if classification else pick(("دون حد الإبلاغ (منخفضة)", "Below the reporting threshold (low)"))),
-            (fields["c"], value(when(milestones.get("first_evidenced_activity")))),
-            (fields["d"], value(when(compliance.get("clock_started_at") or milestones.get("detection")))),
-            (fields["e"], assets()),
-            (
-                fields["f"],
-                {
-                    pick(("الهدف والنطاق", "Objective and scope")): value((payload.get("context") or {}).get("objective")),
-                    pick(("نقاط الدخول", "Footholds")): [item.get("title") for item in _records(payload, "foothold")] or missing,
-                    pick(("الإجراءات", "Actions")): containment(),
-                },
+            section(fields["a"], _text(name())),
+            section(fields["b"], _text(pick(level) if level else pick(("دون حد الإبلاغ (منخفضة)", "Below the reporting threshold (low)")))),
+            section(fields["c"], _text(value(when(milestones.get("first_evidenced_activity"))))),
+            section(fields["d"], _text(value(when(compliance.get("clock_started_at") or milestones.get("detection"))))),
+            section(fields["e"], assets()),
+            section(fields["f"], *technical),
+            section(fields["g"], causes()),
+            section(
+                fields["h"],
+                _text(pick(("المنفذة", "Performed"))),
+                corrective({"completed", "validated"}),
+                _text(pick(("المخطط لها", "Planned"))),
+                corrective({"open", "in_progress", "planned"}),
             ),
-            (fields["g"], causes()),
-            (fields["h"], {pick(("المنفذة", "Performed")): performed, pick(("المخطط لها", "Planned")): planned}),
-            (
+            section(
                 fields["i"],
-                {
-                    pick(("الوصف", "Description")): value(figures.get("impact")),
-                    pick(("العملاء المتأثرون", "Customers impacted")): value(figures.get("customers_impacted")),
-                },
+                _facts(
+                    [
+                        (pick(("الوصف", "Description")), value(figures.get("impact"))),
+                        (pick(("العملاء المتأثرون", "Customers impacted")), value(figures.get("customers_impacted"))),
+                    ]
+                ),
             ),
-            (fields["j"], _money(figures.get("estimated_cost"), figures.get("currency"), missing)),
-            (fields["k"], _money(figures.get("corrective_cost"), figures.get("currency"), missing)),
-            (
-                pick(("الإبلاغ وعدم الممانعة", "Notification and media clearance")),
-                {pick(GATE_TITLES[key]): gate(key) for key in ("sama_it_risk_notified", "sama_media_no_objection", "sama_formal_report")},
+            section(fields["j"], _text(_money(figures.get("estimated_cost"), figures.get("currency"), missing))),
+            section(fields["k"], _text(_money(figures.get("corrective_cost"), figures.get("currency"), missing))),
+            section(
+                ("الإبلاغ وعدم الممانعة", "Notification and media clearance"),
+                gate_rows(("sama_it_risk_notified", "sama_media_no_objection", "sama_formal_report")),
             ),
-            (pick(("المهل", "Deadlines")), deadlines("sama")),
+            section(("المهل", "Deadlines"), deadlines("sama")),
         ]
     raise ValueError("unknown report template")
+
+
+def block_lines(block: dict[str, Any]) -> list[str]:
+    """A block as plain lines (label: value), for the Markdown copy and the investigation-style fallbacks."""
+    if block["kind"] == "text":
+        return [str(block["text"])]
+    if block["kind"] == "facts":
+        return [f"{label}: {cell}" for label, cell in block["rows"]]
+    headers = [header for header, _ in block["columns"]]
+    return [" | ".join(f"{header}: {cell}" for header, cell in zip(headers, row, strict=True)) for row in block["rows"]]
+
+
+def sections(payload: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The document as (title, value) pairs: one text value, or a mapping of each row's first cell to the rest."""
+    result: list[tuple[str, Any]] = []
+    for part in document(payload):
+        values: dict[str, Any] = {}
+        texts = []
+        for block in part["blocks"]:
+            if block["kind"] == "text":
+                texts.append(block["text"])
+            elif block["kind"] == "facts":
+                values.update({str(label): cell for label, cell in block["rows"]})
+            else:
+                values.update({str(row[0]): " | ".join(str(cell) for cell in row[1:]) for row in block["rows"]})
+        result.append((part["title"], values if values else (texts[0] if len(texts) == 1 else texts)))
+    return result
 
 
 def _money(amount: Any, currency: Any, missing: str) -> str:

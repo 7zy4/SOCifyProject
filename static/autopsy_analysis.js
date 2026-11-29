@@ -6,14 +6,14 @@ function autopsyReputationCard(record, sample = null) {
   const heading = text("نتيجة سمعة مستوردة", "Imported reputation assessment");
   const rows = node("tbody");
   const add = (label, value) => rows.append(node("tr", {}, [
-    node("th", { scope: "row", text: label }),
+    node("th", { scope: "row" }, label),
     node("td", {}, typeof value === "string" ? node("span", { dir: "auto", text: value }) : value),
   ]));
   if (sample) add(SOCifyLocale.text("العينة"), node("bdi", { dir: "auto", "data-user-content": true, text: sample.filename }));
   add(text("بصمة العينة", "Sample SHA-256"), node("bdi", { dir: "ltr", text: p.sha256 }));
   add(SOCifyLocale.text("المصدر"), p.source);
-  add(text("وقت الفحص في المصدر", "Source analysis time"), formatTime(p.examined_at));
-  add(text("وقت الاستيراد", "Import time"), formatTime(p.imported_at));
+  add(text("وقت الفحص في المصدر", "Source analysis time"), timeNode(p.examined_at));
+  add(text("وقت الاستيراد", "Import time"), timeNode(p.imported_at));
   add(text("التحقق من المصدر", "Source verification"), text("تقرير مستورد غير متحقق", "Unverified imported report"));
   const categories = {
     malicious: text("أبلغ عن ضرر", "Reported malicious"),
@@ -26,7 +26,7 @@ function autopsyReputationCard(record, sample = null) {
     failure: text("تعذر الفحص", "Scan failure"),
   };
   const counts = Object.entries(p.stats || {}).map(([key, count]) => ({ category: categories[key] || key, count }));
-  for (const result of counts) add(`${text("المحركات", "Engines")} | ${result.category}`, String(result.count));
+  for (const result of counts) add(metaLine([text("المحركات", "Engines"), node("bdi", { dir: "auto", text: result.category })], ""), String(result.count));
   add(text("بصمة التقرير الأصلي", "Original report SHA-256"), node("bdi", { dir: "ltr", text: p.source_sha256 }));
   const card = node("article", { class: "card record-card reputation-record" }, [
     node("h3", { text: heading }),
@@ -62,7 +62,7 @@ function autopsyStaticFileType(value) {
 function autopsyEmailView(mail, watch = () => null) {
   const t = SOCifyLocale.text;
   const body = node("div", { class: "panel-body email-result" });
-  if (mail.email_verdict) body.append(node("p", { class: "notice", text: `${t("الحكم الساكن")}: ${autopsyStaticVerdict(mail.email_verdict)} | ${mail.email_risk_score || 0}/100` }));
+  if (mail.email_verdict) body.append(node("p", { class: "notice" }, metaLine([metaPair(t("الحكم الساكن"), autopsyStaticVerdict(mail.email_verdict)), node("bdi", { dir: "ltr", text: `${mail.email_risk_score || 0}/100` })], "")));
   const summary = [];
   for (const [label, value] of [["المرسل", mail.sender_email || mail.headers?.From], ["عنوان الرد", mail.reply_to_email || mail.headers?.["Reply-To"]]]) {
     if (value) summary.push({ label: t(label), value: node("div", { class: "action-row" }, [node("bdi", { dir: "ltr", "data-user-content": "true", text: value }), watch("email", value, "Retained email address")]) });
@@ -75,11 +75,11 @@ function autopsyEmailView(mail, watch = () => null) {
   body.append(node("details", {}, [node("summary", { text: t("رؤوس الرسالة") }), headers, node("p", { dir: "ltr", class: "cell-meta", text: `SHA-256: ${mail.sha256}` })]));
   body.append(node("h4", { text: t("نص الرسالة") }), node("pre", { class: "email-body", tabindex: 0, "data-user-content": "true", text: mail.body || t("لا يوجد نص متاح") }));
   if (mail.body_truncated) body.append(node("p", { class: "notice", text: t("النص المعروض مختصر؛ الأصل محفوظ في الحجر.") }));
-  if (mail.urls?.length) body.append(node("details", {}, [node("summary", { text: `${t("الروابط المرصودة")} | ${mail.urls.length}` }), node("ul", { class: "email-links" }, mail.urls.map(value => node("li", {}, [node("bdi", { dir: "ltr", "data-user-content": "true", text: value }), watch("url", value, "Retained email URL")])))]));
+  if (mail.urls?.length) body.append(node("details", {}, [node("summary", {}, metaLine([t("الروابط المرصودة"), String(mail.urls.length)], "")), node("ul", { class: "email-links" }, mail.urls.map(value => node("li", {}, [node("bdi", { dir: "ltr", "data-user-content": "true", text: value }), watch("url", value, "Retained email URL")])))]));
   if (mail.attachments?.length) body.append(table([
     { label: t("المرفق"), value: item => item.original_filename || item.filename },
     { label: t("النوع المعلن"), value: "content_type" },
-    { label: t("الفحص الساكن (بدون تشغيل)"), value: item => item.triage ? `${autopsyStaticVerdict(item.triage.verdict)} (${item.triage.risk_score}/100) | ${autopsyStaticFileType(item.triage.detected_magic)}${item.triage.extension_mismatch ? " | " + t("تعارض امتداد") : ""}` : t("بصمة فقط") },
+    { label: t("الفحص الساكن (بدون تشغيل)"), value: item => item.triage ? metaLine([autopsyStaticVerdict(item.triage.verdict), node("bdi", { dir: "ltr", text: `${item.triage.risk_score}/100` }), autopsyStaticFileType(item.triage.detected_magic), item.triage.extension_mismatch ? t("تعارض امتداد") : null], "") : t("بصمة فقط") },
     { label: t("الحجم"), value: "size" },
     { label: "SHA-256", value: item => node("div", {}, [node("bdi", { dir: "ltr", text: item.sha256 }), watch("sha256", item.sha256, `Attachment ${item.original_filename || item.filename}`)]) },
   ], mail.attachments));
@@ -89,7 +89,7 @@ function autopsyEmailView(mail, watch = () => null) {
 function autopsySampleView(result) {
   const t=SOCifyLocale.text;
   const root=node("div",{class:"panel-body sample-result"});
-  if(result.verdict)root.append(node("p",{class:"notice",text:`${autopsyStaticVerdict(result.verdict)} | ${result.risk_score}/100`}));
+  if(result.verdict)root.append(node("p",{class:"notice"},metaLine([autopsyStaticVerdict(result.verdict),node("bdi",{dir:"ltr",text:`${result.risk_score}/100`})],"")));
   const rows=[];
   const add=(label,value)=>{if(value!==null&&value!==undefined&&value!=="")rows.push({label:t(label),value});};
   add("الملف",result.filename);

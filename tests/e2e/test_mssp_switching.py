@@ -35,7 +35,7 @@ def test_switch_to_a_client_and_back(app, client, autopsy_case, language):
             (
                 provider,
                 analyst,
-                mssp._delegate(get_db().execute("SELECT * FROM users WHERE id = ?", (analyst,)).fetchone(), "Provider SOC", 1, "l2_responder"),
+                mssp._delegate(get_db().execute("SELECT * FROM users WHERE id = ?", (analyst,)).fetchone(), 1, "l2_responder"),
                 manager,
             ),
         )

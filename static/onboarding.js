@@ -32,7 +32,7 @@ window.SOCifyOnboarding = (() => {
     },
     backups: {
       title: () => SOCifyLocale.text("تأكد من النسخ الاحتياطي"),
-      text: (data) => (data.last_backup_at ? SOCifyLocale.template`آخر نسخة ناجحة: ${formatTime(data.last_backup_at)}` : SOCifyLocale.text("لم تُسجَّل نسخة بعد")),
+      text: (data) => (data.last_backup_at ? metaPair(SOCifyLocale.text("آخر نسخة ناجحة"), timeNode(data.last_backup_at)) : SOCifyLocale.text("لم تُسجَّل نسخة بعد")),
       link: () => null,
     },
   };
@@ -54,7 +54,7 @@ window.SOCifyOnboarding = (() => {
       }
       list.append(node("li", { class: item.done ? "done" : "" }, [
         node("span", { class: "badge onboarding-state", text: item.done ? SOCifyLocale.text("تم") : SOCifyLocale.text("لم يتم") }),
-        node("div", { class: "onboarding-step" }, [node("strong", { text: step.title() }), step.text(data) ? node("p", { text: step.text(data) }) : null]),
+        node("div", { class: "onboarding-step" }, [node("strong", { text: step.title() }), step.text(data) ? node("p", ...labelled({}, step.text(data))) : null]),
         controls.length ? node("div", { class: "action-row" }, controls) : null,
       ]));
     }

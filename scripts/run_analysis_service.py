@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - Windows compatibility
 
 from socify.analysis_transport import MAX_REQUEST, MAX_RESPONSE, receive, send
 from socify.autopsy_report_render import FORMATS
-from socify.autopsy_worker import compute_artifacts
+from socify.autopsy_worker import AnalysisChild, compute_artifacts, report_timeout
 from socify.version import VERSION
 
 
@@ -84,10 +84,11 @@ def main():
                 raise RuntimeError("Analysis IPC directory must be read-only before accepting work")
             time.sleep(0.05)
         clear_scratch(scratch_roots)
+        waiting = prepared_report_process()
         while True:
             stream, _ = server.accept()
             with stream:
-                stream.settimeout(60)
+                stream.settimeout(report_timeout() + 10)
                 try:
                     message = receive(stream, MAX_REQUEST)
                     if not isinstance(message, dict) or set(message) != {"operation", "payload"} or not isinstance(message["operation"], str):
@@ -102,14 +103,42 @@ def main():
                     if operation not in {"report", "sample", "probe", "yara_validation"}:
                         raise ValueError("Unknown analysis operation")
                     formats = list(FORMATS) if operation == "report" else [{"sample": "analysis", "probe": "probe", "yara_validation": "validation"}[operation]]
+                    # A report takes the waiting process; any other job stops it, since scratch storage is cleared after
+                    # every job and the waiting process keeps its directory there.
+                    if operation == "report":
+                        child, waiting = waiting, None
+                    else:
+                        child, waiting = None, stop_process(waiting)
                     try:
-                        files = compute_artifacts(message["payload"], operation, formats, 50 if operation == "report" else 30, isolated_container=True)
+                        files = compute_artifacts(
+                            message["payload"], operation, formats, report_timeout() if operation == "report" else 30, isolated_container=True, child=child
+                        )
                     finally:
+                        stop_process(child)
                         clear_scratch(scratch_roots)
+                        waiting = prepared_report_process()
                     send(stream, {"files": {kind: base64.b64encode(content).decode() for kind, content in files.items()}}, MAX_RESPONSE)
                 except (ValueError, TypeError, OSError, TimeoutError, RecursionError):
                     with suppress(OSError):
                         send(stream, {"error": "ISOLATED_ANALYSIS_FAILED"}, MAX_RESPONSE)
+
+
+def prepared_report_process():
+    """Start the next report's isolated process ahead of its request (it imports its engine, then waits on stdin with no
+    request, limit or privilege beyond its own scratch directory). None when it cannot start; the request then starts
+    its own process as before."""
+    try:
+        return AnalysisChild("report", isolated_container=True)
+    except OSError:
+        return None
+
+
+def stop_process(child):
+    """Stop a waiting or finished analysis process and remove its scratch directory; always None."""
+    if child is not None:
+        with suppress(OSError):
+            child.close()
+    return None
 
 
 def clear_scratch(scratch_roots):

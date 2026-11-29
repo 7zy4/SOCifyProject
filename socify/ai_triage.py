@@ -231,6 +231,52 @@ def _watchlist(pack: _Pack, workspace: int, values: list[str]) -> None:
         pack.add("W", "intel", f"watchlist {row['indicator_type']}", f"{row['value']} matches an active watchlist entry ({row['severity']}) {row['note']}")
 
 
+def _local_intelligence(pack: _Pack, workspace: int, values: list[str]) -> None:
+    """Matches in the team's active local intelligence (uploaded STIX 2.1 and MISP feeds), as citable intel items."""
+    from .autopsy_intel import lookup_local
+
+    seen = 0
+    for raw in sorted({value for value in values if value})[:40]:
+        kind = (
+            "ip"
+            if re.fullmatch(r"[0-9a-fA-F:.]{3,45}", raw) and (raw.count(".") == 3 or ":" in raw)
+            else "sha256"
+            if re.fullmatch(r"[0-9a-fA-F]{64}", raw)
+            else "domain"
+            if "." in raw and " " not in raw
+            else None
+        )
+        if kind is None:
+            continue
+        try:
+            result = lookup_local(workspace, kind, raw)
+        except (ValueError, TypeError):
+            continue
+        if result["status"] != "matched":
+            continue
+        best = result["matches"][0]
+        pack.add(
+            "I", "intel", f"local intelligence {kind}", f"{raw} is {result['verdict']} in {best['name']} {best['version']} (confidence {result['confidence']})"
+        )
+        seen += 1
+        if seen >= 10:
+            return
+
+
+def _knowledge(pack: _Pack, texts: list[str]) -> None:
+    """Living-off-the-land binaries named in the evidence, then the D3FEND techniques that counter the ATT&CK techniques
+    in the pack (the source's own and the binaries'), each as an item the triage can cite."""
+    from .triage_knowledge import countermeasures, lolbins
+
+    seen = " ".join(text for text in texts if text)
+    techniques = set(re.findall(r"\bT\d{4}(?:\.\d{3})?\b", " ".join(item["text"] for item in pack.items if item["kind"] == "attack")))
+    for name, ids, abuse in lolbins(seen)[:10]:
+        pack.add("L", "lolbas", f"LOLBin {name}", f"{name} appears in the evidence: commonly {abuse} ({', '.join(ids)})")
+        techniques.update(ids)
+    for defence, label, covered in countermeasures(sorted(techniques))[:6]:
+        pack.add("D", "d3fend", f"D3FEND {defence}", f"{defence} {label} counters {', '.join(covered)}")
+
+
 def alert_pack(alert: sqlite3.Row) -> dict[str, Any]:
     """Everything the triage may use about one incoming alert: its fields, entities, techniques and raw payload."""
     normalized = json.loads(alert["normalized"])
@@ -253,7 +299,9 @@ def alert_pack(alert: sqlite3.Row) -> dict[str, Any]:
         name = f"{catalog[0]['name']} ({catalog[0]['tactic']})" if catalog else ""
         pack.add("T", "attack", technique, f"{technique} {name}".strip())
     _watchlist(pack, int(alert["workspace_id"]), entity_values)
+    _local_intelligence(pack, int(alert["workspace_id"]), entity_values)
     raw = json.loads(decrypt_secret(alert["raw_ciphertext"]))
+    _knowledge(pack, [str(normalized.get("description") or ""), " ".join(entity_values), json.dumps(raw, ensure_ascii=False)])
     for number, line in enumerate(json.dumps(raw, ensure_ascii=False, indent=1, sort_keys=True).splitlines()[:80], 1):
         if line.strip() not in {"{", "}", "[", "]", "},", "],"}:
             pack.add("R", "raw", f"line {number}", line)
@@ -335,7 +383,24 @@ def case_pack(case: sqlite3.Row) -> dict[str, Any]:
     evidence = get_db().execute("SELECT id, evidence_type, title FROM case_evidence WHERE case_id = ? ORDER BY id DESC LIMIT 30", (case["id"],)).fetchall()
     for item in evidence:
         pack.add("V", "evidence", f"evidence {item['id']} {item['evidence_type']}", item["title"])
+    # Static sample findings (verdict, risk score, YARA rules) recorded in the case.
+    from .triage_knowledge import static_finding
+
+    analyses = (
+        get_db()
+        .execute(
+            "SELECT id, payload FROM autopsy_records WHERE case_id = ? AND kind = 'analysis' AND COALESCE(json_extract(payload, '$.visibility'), 'team') != 'private' ORDER BY id DESC LIMIT 10",
+            (case["id"],),
+        )
+        .fetchall()
+    )
+    for record in analyses:
+        finding = static_finding(json.loads(record["payload"]))
+        if finding:
+            pack.add("Y", "static", f"static analysis {record['id']}", finding)
     _watchlist(pack, int(case["workspace_id"]), entity_values)
+    _local_intelligence(pack, int(case["workspace_id"]), entity_values)
+    _knowledge(pack, [item["text"] for item in pack.items if item["kind"] in {"event", "alert", "evidence", "field", "static"}])
     return pack.finish(int(case["workspace_id"]))
 
 

@@ -539,7 +539,7 @@ def _start(row: sqlite3.Row, operation: str) -> None:
         raise ValidationError("الإرسال الخارجي معطّل")
     column, state = ("rollback_outbox_id", "rolling_back") if operation == "rollback" else ("outbox_id", "executing")
     get_db().execute(
-        f"UPDATE containment_actions SET state = ?, {column} = ?, request_sha256 = COALESCE(?, request_sha256), updated_at = ? WHERE id = ?",  # nosec B608 - fixed column names
+        f"UPDATE containment_actions SET state = ?, {column} = ?, request_sha256 = COALESCE(?, request_sha256), updated_at = ? WHERE id = ?",  # nosec B608  # fixed column names
         (state, message, digest if operation == "execute" else None, now, row["id"]),
     )
     _trail(int(row["case_id"]), int(row["id"]), f"containment_{operation}_queued", {"outbox_id": message, "request_sha256": digest})

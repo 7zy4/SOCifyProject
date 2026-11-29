@@ -32,6 +32,19 @@ hr { border: 0; border-block-start: 1px solid var(--line-soft); margin: 24px 0; 
 .skip-link:focus { transform: none; }
 .muted, .small, .cell-meta, .panel-caption, .field-hint, .detail-note, .scope-note { color: var(--faint); font-size: 13px; }
 .eyebrow { margin: 0 0 4px; color: var(--faint); font-size: 12px; }
+/* Bidi. A time is one isolated unit: "27 نوفمبر 2026، 12:17 م UTC" keeps its UTC at its own end in both directions,
+   and still wraps inside a narrow table cell instead of pushing it wider than the screen.
+   A meta line is a row of separate isolated facts (reference | person | time) with a drawn separator, so a Latin
+   reference or name never drags its Arabic neighbours to the other side. */
+time { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
+.meta-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; max-width: 100%; }
+.meta-line > bdi, .meta-line > span, .meta-line > a, .meta-line > strong { min-width: 0; overflow-wrap: anywhere; }
+.meta-separator { color: var(--line); font-weight: 400; user-select: none; }
+.meta-pair { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+/* A linked MSSP account: the "managed SOC delegate" tag and, beside it, the provider it acts for. */
+.delegate-affiliation { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12px; }
+.delegate-affiliation > bdi { overflow-wrap: anywhere; }
+.badge.badge-delegate { height: auto; min-height: 20px; padding: 2px 8px; border-color: color-mix(in srgb, var(--primary-fill) 40%, var(--line)); background: color-mix(in srgb, var(--primary-fill) 10%, var(--panel)); color: var(--text); line-height: 1.3; white-space: nowrap; }
 
 /* Brand */
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; }
@@ -46,22 +59,24 @@ hr { border: 0; border-block-start: 1px solid var(--line-soft); margin: 24px 0; 
 .sidebar { position: sticky; inset-block-start: 0; height: 100dvh; display: flex; flex-direction: column; min-width: 0; background: var(--sidebar-bg); border-inline-end: 1px solid var(--line-soft); }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 64px; padding-inline: 20px 12px; flex: none; }
 .sidebar-head .brand { min-width: 0; }
-.investigation-context { display: grid; gap: 4px; margin: 0 12px 8px; padding: 0; }
-.investigation-context .scope-caption { padding-inline: 8px; color: var(--faint); font-size: 12px; }
+.investigation-context { display: grid; gap: 4px; margin: 2px 0 6px; padding: 0; }
 .investigation-context select { height: 40px; min-height: 40px; padding-inline: 12px 32px; background-color: var(--panel); border-color: var(--line); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .investigation-context .scope-empty { display: flex; align-items: center; gap: 8px; height: 40px; padding-inline: 12px; border: 1px dashed var(--line); border-radius: var(--radius-control); color: var(--muted); font-size: 13px; text-decoration: none; }
 .investigation-context .scope-empty:hover { color: var(--text); border-color: var(--faint); }
-.sidebar nav { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 12px 16px; overflow-y: auto; scrollbar-width: thin; }
+/* The navigation scrolls inside its own column and keeps a clear space above the account footer, so the last link is
+   never cut by it, and a scrolled-to link stops short of the edge. */
+.sidebar nav { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1px; padding: 0 12px 28px; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px 28px; scrollbar-width: thin; }
 .sidebar-label { display: none; }
-.nav-group-label { display: block; padding: 20px 8px 6px; color: var(--faint); font-size: 12px; line-height: 1.4; }
-.sidebar nav a { display: flex; align-items: center; gap: 10px; min-height: var(--row-height); padding: 6px 8px; border-radius: var(--radius-control); color: var(--muted); font-size: 14px; line-height: 1.4; text-decoration: none; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+.nav-group-label { display: block; flex: none; padding: 14px 8px 4px; color: var(--faint); font-size: 12px; line-height: 1.4; }
+.sidebar nav > .nav-group-label:first-child { padding-block-start: 4px; }
+.sidebar nav a { flex: none; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 5px 8px; border-radius: var(--radius-control); color: var(--muted); font-size: 14px; line-height: 1.4; text-decoration: none; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
 html[lang="ar"] .sidebar nav a { font-size: 14px; }
 .sidebar nav a:hover { color: var(--text); background: var(--panel-2); }
 .sidebar nav a.active, .sidebar nav a[aria-current="page"] { color: var(--text); background: var(--panel-2); font-weight: 500; box-shadow: inset 0 1px 0 var(--highlight); }
 .nav-icon { flex: none; width: 16px; height: 16px; stroke-width: 1.5; color: var(--faint); }
 .sidebar nav a:hover .nav-icon { color: var(--text); }
 .sidebar nav a.active .nav-icon, .sidebar nav a[aria-current="page"] .nav-icon { color: var(--primary-fill); }
-.sidebar-foot { flex: none; padding: 8px 12px 12px; border-block-start: 1px solid var(--line-soft); }
+.sidebar-foot { position: relative; z-index: 2; flex: none; padding: 8px 12px 12px; background: var(--sidebar-bg); border-block-start: 1px solid var(--line); }
 
 /* Account menu lives at the foot of the sidebar and holds profile, appearance, language and sign-out. */
 .account-menu { position: relative; }
@@ -249,7 +264,8 @@ details > summary:hover { color: var(--text); }
 .ai-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ai-verdict .badge { inline-size: auto; min-inline-size: 72px; padding-inline: 10px; }
 .ai-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--faint); font-size: 12px; }
-.ai-measures { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
+.ai-measures { margin-block: 0 12px; }
+.ai-measures .insight-counter strong { justify-self: start; unicode-bidi: isolate; }
 .ai-confidence { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .ai-summary, .ai-hypothesis { margin: 0; overflow-wrap: anywhere; }
 .ai-findings { display: grid; gap: 6px; margin: 0; padding-inline-start: 18px; }
@@ -301,6 +317,8 @@ p.ai-decision { color: var(--muted); font-size: 13px; }
 .card .action-row { margin-block-start: auto; padding-block-start: 8px; }
 .record-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; }
 .record-card h3 { font-size: 15px; overflow-wrap: anywhere; }
+/* Root-cause questions on a record card: one numbered line each, the answer and its assessment as isolated parts. */
+.record-whys { display: grid; gap: 4px; margin: 0; padding-inline-start: 18px; }
 .record-empty { color: var(--faint); font-size: 13px; }
 .note-box { padding: 12px 16px; background: var(--panel-2); border-radius: var(--radius-control); color: var(--muted); font-size: 13px; }
 
@@ -326,12 +344,14 @@ dd { margin: 2px 0 12px; color: var(--text); font-size: 14px; overflow-wrap: any
 .badge.high, .severity.high { background: var(--sev-high-fill); color: var(--sev-high-ink); border-color: var(--sev-high-edge); font-weight: 700; }
 .badge.medium, .severity.medium { background: var(--sev-medium-fill); color: var(--sev-medium-ink); border-color: var(--sev-medium-edge); font-weight: 700; }
 .badge.low, .severity.low { background: var(--sev-low-fill); color: var(--sev-low-ink); border-color: var(--sev-low-edge); font-weight: 700; }
-.badge-severity, .badge-status { display: inline-block; flex: none; text-align: center; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.badge-severity { inline-size: 72px; }
-.badge-status { inline-size: 128px; }
-html[lang="ar"] .badge-status { inline-size: 96px; }
-.badge-person { display: inline-block; inline-size: 136px; max-inline-size: 100%; line-height: 20px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--panel-2); color: var(--text); font-weight: 500; }
-html[lang="ar"] .badge-person { inline-size: 124px; }
+/* Severity, status and person tags share a minimum width so columns and cards line up; a longer label makes its tag
+   wider (or, for a long name, two lines) instead of cutting the text. */
+.badge-severity, .badge-status { display: inline-block; flex: none; text-align: center; line-height: 20px; white-space: nowrap; }
+.badge-severity { inline-size: auto; min-inline-size: 72px; }
+.badge-status { inline-size: auto; min-inline-size: 128px; }
+html[lang="ar"] .badge-status { min-inline-size: 96px; }
+.badge-person { display: inline-block; inline-size: auto; min-inline-size: 136px; max-inline-size: 100%; height: auto; min-height: 22px; padding-block: 1px; line-height: 18px; text-align: center; white-space: normal; overflow-wrap: anywhere; background: var(--panel-2); color: var(--text); font-weight: 500; }
+html[lang="ar"] .badge-person { min-inline-size: 124px; }
 .badge-person.unassigned { color: var(--faint); }
 a.badge-person { text-decoration: none; }
 a.badge-person:hover { border-color: var(--primary-fill); color: var(--text); }
@@ -351,7 +371,11 @@ a.badge-person:hover { border-color: var(--primary-fill); color: var(--text); }
 .table-wrap { width: 100%; max-width: 100%; max-height: min(680px, 72vh); overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius-card); background: var(--panel); }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .table-wrap table { min-width: 640px; }
-th, td { padding: 10px 16px; border-block-end: 1px solid var(--line-soft); text-align: start; vertical-align: middle; overflow-wrap: anywhere; }
+th, td { padding: 10px 16px; border-block-end: 1px solid var(--line-soft); text-align: start; vertical-align: middle; overflow-wrap: break-word; }
+/* Words in a table cell wrap between words, never letter by letter; only a cell holding a long unbroken token (a hash,
+   a URL, a key; table() marks it) may break inside it. */
+td :is(bdi, a, small, .cell-meta, .meta-line > *) { overflow-wrap: break-word; }
+td.token-cell, td.token-cell * { overflow-wrap: anywhere; }
 th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--panel); color: var(--faint); font-size: 12px; font-weight: 400; white-space: nowrap; }
 td { color: var(--text); }
 tbody tr { transition: background-color var(--motion-fast) var(--ease-out); }
@@ -359,6 +383,11 @@ tbody tr:hover { background: color-mix(in srgb, var(--panel-2) 60%, transparent)
 tbody tr:last-child td { border-block-end: 0; }
 .numeric-cell { text-align: end; }
 .cell-title { display: grid; gap: 2px; min-width: 160px; max-width: 420px; }
+/* A role's permissions: one wrapping set of labels, no separators left dangling at a line's end. */
+.permission-list { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0; padding: 0; list-style: none; }
+.permission-list li { padding: 1px 8px; border: 1px solid var(--line-soft); border-radius: 999px; background: var(--panel-2); color: var(--text); font-size: 12px; line-height: 20px; }
+/* A left-to-right reference under an Arabic title keeps to the cell's start side. */
+.cell-title > :is(bdi, small)[dir="ltr"] { justify-self: start; }
 .cell-title strong { font-weight: 600; }
 .cell-title small, .cell-meta { color: var(--faint); font-size: 12px; }
 .case-link { color: var(--text); font-weight: 600; text-decoration: none; }
@@ -407,16 +436,20 @@ button.alert-name:hover { color: var(--blue); text-decoration: underline; text-u
 .alert-property-table th, .alert-property-table td { position: static; padding: 6px 0; background: transparent; border-block-end: 1px solid var(--line-soft); }
 .alert-property-table th { width: 34%; padding-inline-end: 16px; white-space: normal; vertical-align: top; }
 
-/* Cases list and scope chooser */
-.case-chooser { display: grid; gap: 4px; }
-.case-chooser-bar { position: sticky; inset-block-end: 16px; z-index: 5; order: 3; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-block-start: 8px; padding: 10px 12px 10px 16px; padding-inline: 16px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-float); }
-.case-chooser-bar p { margin: 0; font-size: 13px; }
-.case-chooser-bar bdi { color: var(--text); }
-.case-chooser > .case-selection-grid { order: 2; margin-block: 0; }
-.case-chooser > .case-selected-list { order: 1; }
+/* Cases list and scope chooser. The selection toolbar is part of the page flow, above the cards, and exists only while
+   a case is chosen: it never floats over a card. */
+.case-chooser { display: block; }
+.case-chooser-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-block-end: 16px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--primary-fill); border-radius: var(--radius-card); }
+.case-chooser-bar p { flex: none; margin: 0; font-size: 13px; }
+.case-chooser-bar bdi { color: var(--text); font-weight: 600; }
+.case-chooser-bar > .case-selected-list { flex: 1 1 280px; min-width: 0; margin: 0; }
+.case-chooser-bar > .button { flex: none; }
+.case-chooser > .case-selection-grid { margin-block: 0; }
 td .button { min-height: 28px; padding: 0 10px; font-size: 12px; }
-.case-selection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; margin-block: 16px; }
-.case-selection-card { position: relative; display: grid; gap: 12px; padding: 16px 16px 16px 20px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius-card); transition: border-color var(--motion-fast) var(--ease-out); }
+.case-selection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; margin-block: 16px; align-items: stretch; }
+/* A card is a column: what the case is, its facts, its regulatory deadline (when it has one), and the Open action on a
+   footer pinned to the bottom, so every card in a row ends on the same line whatever its title length. */
+.case-selection-card { position: relative; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 18px 20px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius-card); transition: border-color var(--motion-fast) var(--ease-out); }
 .case-selection-card:hover { border-color: var(--line); }
 .case-selection-card:has(input:checked) { border-color: var(--primary-fill); box-shadow: inset 0 0 0 1px var(--primary-fill); }
 .case-selection-label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: start; margin: 0; color: var(--text); cursor: pointer; }
@@ -428,11 +461,15 @@ td .button { min-height: 28px; padding: 0 10px; font-size: 12px; }
 /* Locked without fading: opacity would pull the card's text and status tag below readable contrast. */
 .case-selection-locked { background: var(--bg); border-style: dashed; }
 .case-selection-locked .case-selection-label { cursor: default; }
-.case-card-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--faint); font-size: 12px; padding-inline-start: 28px; }
-.case-selection-card > .button { justify-self: start; margin-inline-start: 28px; }
-.case-selected-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
-.case-selected-list li { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); font-size: 13px; }
-.case-selected-list li span { display: flex; gap: 8px; align-items: baseline; }
+.case-card-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; color: var(--faint); font-size: 12px; }
+.case-card-sla { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.case-card-sla:empty { display: none; }
+.case-card-foot { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-block-start: auto; padding-block-start: 12px; border-block-start: 1px solid var(--line-soft); }
+.case-card-foot .button { block-size: 30px; min-height: 30px; padding-inline: 14px; }
+.case-selected-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.case-selected-list li { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding-block: 4px; padding-inline: 10px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--panel-2); font-size: 13px; }
+.case-selected-list li span { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.case-selected-list li strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-inline-size: 28ch; }
 .case-selected-list bdi { color: var(--faint); font-size: 12px; }
 .case-switcher { padding: 16px 20px; }
 .context-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
@@ -781,6 +818,22 @@ html[data-theme-switching] *:not(.theme-switch, .theme-switch *)::after { transi
 }
 /* Playbooks: the pack's summary, escalation criteria, evidence checklist per step, and suggestions for a case or alert. */
 .procedure-summary { margin: 4px 0 8px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.procedure-filter { justify-content: space-between; margin-block-end: 16px; }
+.procedure-filter > label { flex: 0 1 360px; }
+.procedure-filter > p { margin: 0; }
+.procedure-library { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 16px; align-items: start; }
+#workspace > div > .procedure-library > * + * { margin-block-start: 0; }
+.procedure-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
+.procedure-card-head h3 { min-width: 0; overflow-wrap: anywhere; }
+.procedure-outline { display: grid; gap: 6px; margin: 4px 0; padding-inline-start: 20px; font-size: 13px; }
+.procedure-outline li { display: grid; gap: 0; }
+.procedure-outline-title { color: var(--text); font-weight: 500; }
+.procedure-history { padding-block-start: 8px; border-block-start: 1px solid var(--line-soft); }
+.procedure-history > summary { font-size: 13px; }
+.procedure-history ul { display: grid; gap: 0; margin: 8px 0 0; padding: 0; list-style: none; }
+.procedure-history li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 0; border-block-end: 1px solid var(--line-soft); }
+.procedure-history li:last-child { border-block-end: 0; }
+.procedure-history li > .action-row { margin-inline-start: auto; }
 .procedure-escalation { margin: 0 0 8px; }
 .procedure-escalation ul, .procedure-evidence ul { display: grid; gap: 4px; margin: 6px 0 0; padding-inline-start: 18px; font-size: 13px; }
 .procedure-evidence { margin: 4px 0 8px; padding: 8px 12px; border-inline-start: 2px solid var(--line); }
@@ -797,11 +850,17 @@ html[data-theme-switching] *:not(.theme-switch, .theme-switch *)::after { transi
 .intake-playbooks li { display: grid; gap: 4px; }
 .intake-playbooks .field-hint { margin: 0; }
 /* Indicator enrichment: one card per indicator, its provider claims as a definition list. */
-.enrichment-list { display: grid; gap: 10px; margin: 12px 0; padding: 0; list-style: none; }
-.enrichment-item { display: grid; gap: 8px; min-width: 0; padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
-.enrichment-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+/* Indicator enrichment: one framed list, one row per indicator; a row grows only when it has provider claims. */
+.enrichment-list { display: grid; gap: 0; margin: 12px 0; padding: 0; list-style: none; border: 1px solid var(--line-soft); border-radius: var(--radius-card); overflow: clip; }
+.enrichment-item { display: grid; gap: 8px; min-width: 0; padding: 10px 16px; border-block-end: 1px solid var(--line-soft); }
+.enrichment-item:last-child { border-block-end: 0; }
+.enrichment-item.compact { padding-block: 8px; }
+.enrichment-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.enrichment-subject { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin-inline-end: auto; }
 .enrichment-head bdi { overflow-wrap: anywhere; font-weight: 600; }
 .enrichment-head .badge { inline-size: auto; padding-inline: 8px; }
+.enrichment-note { flex: 0 1 auto; }
+.enrichment-claim { display: grid; gap: 2px; min-width: 0; }
 .enrichment-facts { display: grid; grid-template-columns: minmax(120px, auto) minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 13px; }
 .enrichment-facts dt { color: var(--muted); }
 .enrichment-facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -817,32 +876,74 @@ html[data-theme-switching] *:not(.theme-switch, .theme-switch *)::after { transi
 /* Step buttons carry long action names; they wrap inside the card instead of running past it on a phone. */
 .procedure-step .action-row .button { max-inline-size: 100%; height: auto; min-height: var(--control-height, 36px); padding-block: 6px; white-space: normal; text-align: start; }
 .enrichment-time { display: block; font-size: 12px; }
+/* Watchlist: the indicator field takes the room an address, link or hash needs. */
+.watchlist-form > label { flex: 0 1 160px; }
+.watchlist-form > label:nth-child(2) { flex: 2 1 300px; }
+.watchlist-form > label:nth-child(4) { flex: 1 1 220px; }
+.watchlist-form input[dir="ltr"]::placeholder { direction: ltr; }
 /* Regulatory compliance: countdown badges, deadlines, recorded steps and impacted controls. */
 .compliance-badges { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-.compliance-badge { inline-size: auto; padding-inline: 8px; white-space: nowrap; }
-.compliance-badge time { font-variant-numeric: tabular-nums; }
+/* A compliance badge holds a label (a step and a regulator tag, or the regulator alone) and the countdown or state,
+   with a drawn divider between them. Its height follows its content: the base badge's fixed 22px would slice a
+   wrapped label in half. */
+.badge.compliance-badge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; inline-size: auto; max-inline-size: 100%; height: auto; min-height: 24px; padding: 3px 10px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; align-self: start; }
+.compliance-badge time { font-variant-numeric: tabular-nums; unicode-bidi: isolate; white-space: nowrap; }
+.compliance-step { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.compliance-regulator { display: inline-block; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; font-weight: 700; line-height: 16px; letter-spacing: 0.02em; direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
+.compliance-badge > .compliance-due { display: inline-flex; align-items: center; padding-inline-start: 8px; border-inline-start: 1px solid color-mix(in srgb, currentColor 45%, transparent); white-space: nowrap; }
+.compliance-badge > .compliance-due:first-child { padding-inline-start: 0; border-inline-start: 0; }
 .compliance { display: grid; gap: 12px; }
 .compliance h3 { margin: 8px 0 0; font-size: 14px; }
+.compliance-regulators { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); background: var(--panel-2); }
+.compliance-regulators > strong { font-size: 13px; font-weight: 600; }
+.compliance-regulator-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.compliance-regulators > .button { margin-inline-start: auto; }
 .compliance-clock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .compliance-clock > span { color: var(--muted); font-size: 13px; }
 .compliance-deadlines, .compliance-gates, .compliance-list, .compliance-controls ul, .compliance-suggested ul, .compliance-history { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.compliance-deadlines li, .compliance-gate { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
-.compliance-deadline-head, .compliance-gate-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-.compliance-gate-form { margin-block-start: 8px; }
+.compliance-deadlines li, .compliance-gate { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.compliance-deadline-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+/* Regulatory steps: the step, what was recorded, and the action on fixed columns, so every row lines up. */
+.compliance-gate-head { display: grid; grid-template-columns: minmax(220px, 1.3fr) minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.compliance-gate-head > .compliance-gate-action:empty { inline-size: 0; }
+.compliance-gate-state { min-width: 0; }
+.compliance-gate-slot:empty { display: none; }
+.compliance-gate-form { margin-block-start: 4px; }
+@media (max-width: 700px) { .compliance-gate-head { grid-template-columns: minmax(0, 1fr); gap: 6px; } .compliance-gate-head > .button { justify-self: start; } }
+.compliance-history li { padding-block: 6px; border-block-end: 1px solid var(--line-soft); }
+.compliance-history li:last-child { border-block-end: 0; }
 .compliance-controls { display: grid; gap: 12px; }
 .compliance-controls h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
 .compliance-controls li { display: grid; gap: 4px; padding-block: 8px; border-block-end: 1px solid var(--line-soft); }
 .compliance-control-text { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .compliance-suggested li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.compliance-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-.compliance-deadline-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 16px; }
+/* Rows of the deadlines and pending containment panels: one line per item, a hairline between them. */
+.compliance-list, .containment-pending { gap: 0; }
+.compliance-list li, .containment-pending li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 0; border-block-end: 1px solid var(--line-soft); }
+.compliance-list li:first-child, .containment-pending li:first-child { padding-block-start: 0; }
+.compliance-list li:last-child, .containment-pending li:last-child { padding-block-end: 0; border-block-end: 0; }
+.containment-pending-link { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; font-weight: 600; }
+.containment-pending-link > bdi { font-weight: 500; }
+.compliance-case { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; color: var(--text); text-decoration: none; }
+.compliance-case:hover > span { text-decoration: underline; text-underline-offset: 3px; }
+.compliance-case > span { font-weight: 600; overflow-wrap: anywhere; }
+.compliance-deadline-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.compliance-deadline-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; align-items: end; }
+.compliance-deadline-grid > legend { display: inline-flex; align-items: center; gap: 6px; }
+.compliance-deadline-grid > label { margin: 0; }
+@media (max-width: 1200px) { .compliance-deadline-groups { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .compliance-deadline-grid { grid-template-columns: minmax(0, 1fr); } }
 .case-context-bar .compliance-badges { margin-inline-start: auto; }
 .report-create-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 16px; }
-/* A badge holds a label and a live countdown: keep them on one line with a visible gap, and let it size to its text. */
-.compliance-badge { display: inline-flex; gap: 0.35em; inline-size: max-content; max-inline-size: 100%; height: auto; min-height: 22px; align-self: start; }
-.case-selection-grid .compliance-badge { margin-block-end: 6px; }
 /* MSSP: the acting banner, client cards with the counts that need attention. */
-.mssp-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-block-end: 16px; padding: 10px 16px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--panel); font-weight: 600; }
+/* While acting for a client the banner must be impossible to miss: a tinted band with a strong start edge. */
+.mssp-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-block-end: 20px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--primary-fill) 35%, var(--line)); border-inline-start: 4px solid var(--primary-fill); border-radius: var(--radius-card); background: color-mix(in srgb, var(--primary-fill) 10%, var(--panel)); }
+.mssp-banner-text { display: grid; gap: 2px; min-width: 0; margin: 0; }
+.mssp-banner-kicker { color: var(--muted); font-size: 12px; }
+.mssp-banner-text > strong { font-size: 14px; overflow-wrap: anywhere; }
+.mssp-filter { justify-content: space-between; margin-block-end: 16px; }
+.mssp-filter > label { flex: 0 1 360px; }
+.mssp-filter > p { margin: 0; }
 .mssp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
 .mssp-tenant { display: grid; gap: 10px; }
 .mssp-tenant-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -853,9 +954,24 @@ html[data-theme-switching] *:not(.theme-switch, .theme-switch *)::after { transi
 .mssp-metric strong { font-size: 20px; }
 .mssp-metric span { color: var(--muted); font-size: 12px; }
 .mssp-metric.critical strong { color: var(--critical, #c62828); }
-.mssp-cases { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.mssp-cases { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.mssp-cases li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-block-end: 1px solid var(--line-soft); }
+.mssp-cases li:last-child { border-block-end: 0; }
+.mssp-case { display: grid; gap: 0; min-width: 0; }
+.mssp-case > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.mssp-cases .badge { flex: none; }
+.mssp-load { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; color: var(--muted); font-size: 12px; }
+.mssp-load-title { color: var(--faint); }
 @media (max-width: 640px) { .mssp-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .branding-logo-row { display: flex; align-items: center; gap: 12px; }
+/* Colour: a 44 × 38 swatch and its hex code on one line, not a full-width bar. */
+.color-field { display: grid; gap: 6px; align-self: end; }
+.color-field-label { color: var(--muted); font-size: 13px; }
+.color-control { display: flex; align-items: center; gap: 8px; }
+input[type="color"].color-swatch { flex: none; inline-size: 44px; block-size: 38px; min-height: 38px; padding: 2px; border-radius: var(--radius-control); background: var(--panel); cursor: pointer; }
+input[type="color"].color-swatch::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"].color-swatch::-webkit-color-swatch { border: 0; border-radius: 5px; }
+input[type="color"].color-swatch::-moz-color-swatch { border: 0; border-radius: 5px; }
+input.color-hex { flex: none; inline-size: 120px; font-family: var(--font-body); font-variant-numeric: tabular-nums; text-transform: uppercase; }
 .branding-logo { max-inline-size: 240px; max-block-size: 80px; object-fit: contain; border: 1px solid var(--line-soft); border-radius: var(--radius-control); padding: 6px; background: #fff; }
-.case-selection-card > .compliance-badge { justify-self: start; }
-.mssp-banner > .button { margin: 0; align-self: center; }
+.mssp-banner > .button { flex: none; margin: 0; align-self: center; }

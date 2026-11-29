@@ -213,8 +213,18 @@ def restrict_syscalls() -> None:
         library.seccomp_release(context)
 
 
+def cpu_budget() -> int:
+    """CPU seconds for this process: SOCIFY_ANALYSIS_CPU_SECONDS as the coordinator passed it, within 15 to 600, else 40."""
+    try:
+        value = int(os.environ.get("SOCIFY_ANALYSIS_CPU_SECONDS", "40"))
+    except ValueError:
+        return 40
+    return value if 15 <= value <= 600 else 40
+
+
 def harden(directory: Path) -> dict:
-    resource.setrlimit(resource.RLIMIT_CPU, (40, 45))
+    budget = cpu_budget()
+    resource.setrlimit(resource.RLIMIT_CPU, (budget, budget + 5))
     resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 * 1024, 1536 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
     resource.setrlimit(resource.RLIMIT_FSIZE, (24 * 1024 * 1024, 24 * 1024 * 1024))

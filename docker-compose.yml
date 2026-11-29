@@ -40,6 +40,9 @@ services:
       SOCIFY_TRUSTED_HOSTS: localhost,127.0.0.1
       SOCIFY_TRUSTED_PROXIES: "1"
       SOCIFY_ANALYSIS_SOCKET: /analysis-ipc/analysis.sock
+      # Report rendering budget in the isolated analysis service (seconds; bounded 20-600, default 50). Set it the same
+      # on socify, autopsy-worker and analysis.
+      SOCIFY_ANALYSIS_TIMEOUT_SECONDS: ${SOCIFY_ANALYSIS_TIMEOUT_SECONDS:-50}
       # Outbound delivery is off until SOCIFY_EGRESS_ENABLED=1 and the egress profile runs (docs/operations.md).
       SOCIFY_EGRESS_ENABLED: ${SOCIFY_EGRESS_ENABLED:-0}
       SOCIFY_OUTBOX_DATABASE: /outbox/outbox.db
@@ -93,6 +96,7 @@ services:
       SOCIFY_CREDENTIAL_KEY_PREVIOUS: ${SOCIFY_CREDENTIAL_KEY_PREVIOUS:-}
       SOCIFY_DATABASE: /data/socify.db
       SOCIFY_ANALYSIS_SOCKET: /analysis-ipc/analysis.sock
+      SOCIFY_ANALYSIS_TIMEOUT_SECONDS: ${SOCIFY_ANALYSIS_TIMEOUT_SECONDS:-50}
     network_mode: none
     mem_limit: 2g
     cpus: 2
@@ -170,6 +174,9 @@ services:
     command: ["python", "-m", "scripts.run_analysis_service"]
     environment:
       SOCIFY_ISOLATED_ANALYSIS_CONTAINER: "1"
+      # Wall clock (20-600 s, default 50) and CPU (15-600 s, default 40) for one report render in the sandbox.
+      SOCIFY_ANALYSIS_TIMEOUT_SECONDS: ${SOCIFY_ANALYSIS_TIMEOUT_SECONDS:-50}
+      SOCIFY_ANALYSIS_CPU_SECONDS: ${SOCIFY_ANALYSIS_CPU_SECONDS:-40}
     network_mode: none
     mem_limit: 2g
     cpus: 2

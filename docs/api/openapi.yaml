@@ -63,7 +63,16 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account"
+          },
+          "404": {
+            "description": "Member unavailable in this team"
+          },
+          "409": {
+            "description": "HANDOFF_REQUIRED, LAST_MANAGER, SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"
+          },
+          "422": {
+            "description": "Invalid role, state or no change"
           }
         },
         "parameters": [
@@ -86,7 +95,9 @@
               }
             }
           }
-        }
+        },
+        "summary": "Change a team member's role or activation",
+        "description": "Requires users.manage. Deactivation follows the team page's rules: a member who still holds cases, tasks, log assignments, corrective actions or escalations is refused with HANDOFF_REQUIRED and the counts of each; a linked MSSP account is withdrawn only by the team's own manager, never by another linked account, and its role and re-activation follow the provider's grant. The answer is the member's administration row, as the list returns it: a linked account's reserved placeholder address is never sent."
       }
     },
     "/api/admin/users/{user_id}/mfa": {
@@ -104,6 +115,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
           }
         },
         "parameters": [
@@ -436,6 +450,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
           }
         }
       }
@@ -455,6 +472,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
           }
         },
         "requestBody": {
@@ -504,6 +524,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
           }
         },
         "requestBody": {
@@ -6945,6 +6968,9 @@
           },
           "422": {
             "description": "Invalid name or unknown field"
+          },
+          "409": {
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
           }
         },
         "requestBody": {
@@ -6991,6 +7017,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
           }
         },
         "requestBody": {

@@ -37,16 +37,28 @@ window.SOCifyCompliance = (() => {
     return seconds < 0 ? SOCifyLocale.template`متأخر ${parts}` : SOCifyLocale.template`متبقٍ ${parts}`;
   }
   function countdown(due) {
-    return node("time", { "data-countdown": due, datetime: due, text: remaining(due) });
+    return node("time", { "data-countdown": due, datetime: due, dir: "auto", text: remaining(due) });
   }
   window.setInterval(() => document.querySelectorAll("time[data-countdown]").forEach((element) => { element.textContent = remaining(element.dataset.countdown); }), 60000);
 
-  // The step comes first and the regulator in brackets, so an Arabic label keeps its direction.
+  // A regulator code is a Latin token inside Arabic text: isolated in its own left-to-right run and drawn as a small
+  // tag, so it never pulls a colon or a bracket to the wrong side in either direction.
+  function regulatorTag(code) {
+    return node("bdi", { class: "compliance-regulator", dir: "ltr", text: regulators[code] || code });
+  }
+  // A step and its regulator as one label: "Initial notice [SAMA]".
+  function stepLabel(item) {
+    return node("span", { class: "compliance-step" }, [node("span", { text: steps[item.step]() }), " ", regulatorTag(item.regulator)]);
+  }
+  const counting = (item) => item.due_at && ["running", "due_soon", "overdue"].includes(item.status);
+  // A badge is built from separate parts (the regulator or step, then the countdown or state) with a drawn divider
+  // between them, never one "SAMA: ..." string whose colon the bidi algorithm would move in Arabic.
   function badge(item, { short = false, status = false } = {}) {
-    const label = short ? regulators[item.regulator] : `${steps[item.step]()} (${regulators[item.regulator]})`;
-    if (status) return node("span", { class: `badge compliance-badge ${tones[item.status] || ""}`.trim() }, item.due_at && ["running", "due_soon", "overdue"].includes(item.status) ? [countdown(item.due_at)] : [statusLabels[item.status]()]);
-    const content = item.due_at && ["running", "due_soon", "overdue"].includes(item.status) ? [`${label}: `, countdown(item.due_at)] : [`${label}: ${statusLabels[item.status]()}`];
-    return node("span", { class: `badge compliance-badge ${tones[item.status] || ""}`.trim(), title: steps[item.step]() }, content);
+    const tone = `badge compliance-badge ${tones[item.status] || ""}`.trim();
+    const state = node("span", { class: "compliance-due" }, counting(item) ? countdown(item.due_at) : statusLabels[item.status]());
+    if (status) return node("span", { class: tone }, state);
+    const label = short ? regulatorTag(item.regulator) : stepLabel(item);
+    return node("span", { class: tone, title: `${steps[item.step]()} (${regulators[item.regulator]})` }, [label, " ", state]);
   }
 
   // Case header: what needs attention (overdue or due soon), else the nearest deadline; at most two badges.
@@ -89,14 +101,17 @@ window.SOCifyCompliance = (() => {
 
   function gateRow(caseId, data, gate, kind, choices, refresh) {
     const current = data.gates[gate];
-    const shown = current ? [
-      current.value ? node("bdi", { dir: kind === "reference" ? "ltr" : "auto", text: kind === "choice" ? choiceLabels[current.value]() : current.value }) : node("span", { text: t("تم") }),
-      node("span", { class: "cell-meta", text: ` | ${formatTime(current.occurred_at)} | ${current.recorded_by_name || "—"}` }),
-    ] : [node("span", { class: "cell-meta", text: t("لم يُسجل بعد") })];
-    const slot = node("div");
-    const row = node("li", { class: "compliance-gate" }, [node("div", { class: "compliance-gate-head" }, [node("strong", { text: gateLabels[gate]() }), node("span", {}, shown)]), slot]);
-    if (data.can_update) row.querySelector(".compliance-gate-head").append(button(current ? t("تحديث التسجيل") : t("تسجيل"), () => slot.replaceChildren(gateForm(caseId, gate, kind, choices, refresh))));
-    return row;
+    // What was recorded, when and by whom: separate isolated items, so the UTC time never trades places with a name.
+    const shown = current
+      ? metaLine([
+        current.value ? node("bdi", { dir: kind === "reference" ? "ltr" : "auto", text: kind === "choice" ? choiceLabels[current.value]() : current.value }) : t("تم"),
+        timeNode(current.occurred_at),
+        current.recorded_by_name ? node("bdi", { "data-user-content": "true", text: current.recorded_by_name }) : "—",
+      ], "compliance-gate-state")
+      : node("span", { class: "cell-meta compliance-gate-state", text: t("لم يُسجل بعد") });
+    const slot = node("div", { class: "compliance-gate-slot" });
+    const action = data.can_update ? button(current ? t("تحديث التسجيل") : t("تسجيل"), () => slot.replaceChildren(gateForm(caseId, gate, kind, choices, refresh)), "ghost compact") : node("span", { class: "compliance-gate-action" });
+    return node("li", { class: "compliance-gate" }, [node("div", { class: "compliance-gate-head" }, [node("strong", { text: gateLabels[gate]() }), shown, action]), slot]);
   }
 
   async function casePanel(caseId) {
@@ -109,16 +124,18 @@ window.SOCifyCompliance = (() => {
         catch (error) { handleError(error); }
       };
       // Regulators for this case.
+      // One row: the title, the two regulator choices and the save action, instead of a half-empty framed box.
       const boxes = Object.keys(regulators).map((key) => node("input", { type: "checkbox", name: `regulator-${key}`, value: key, checked: data.regulators.includes(key), disabled: !data.can_update }));
-      const regulatorForm = node("form", { class: "inline-action" }, [
-        node("fieldset", { class: "check-grid" }, [node("legend", { text: t("الجهات التنظيمية لهذه القضية") }), ...boxes.map((box) => field(regulators[box.value], box))]),
-        data.can_update ? node("button", { type: "submit", class: "button", text: t("حفظ الجهات") }) : null,
+      const regulatorForm = node("form", { class: "compliance-regulators", "aria-labelledby": "compliance-regulators-title" }, [
+        node("strong", { id: "compliance-regulators-title", text: t("الجهات التنظيمية لهذه القضية") }),
+        node("div", { class: "compliance-regulator-choices" }, boxes.map((box) => node("label", { class: "check-field" }, [box, regulatorTag(box.value)]))),
+        data.can_update ? node("button", { type: "submit", class: "button ghost compact", text: t("حفظ الجهات") }) : null,
       ].filter(Boolean));
       regulatorForm.addEventListener("submit", (event) => { event.preventDefault(); save({ regulators: boxes.filter((box) => box.checked).map((box) => box.value) }); });
       parts.push(regulatorForm);
       // Clock start.
       const clockSlot = node("div");
-      const clock = node("div", { class: "compliance-clock" }, [node("span", { text: t("بدء العد") }), node("strong", { text: formatTime(data.clock_started_at) })]);
+      const clock = node("div", { class: "compliance-clock" }, [node("span", { text: t("بدء العد") }), node("strong", {}, timeNode(data.clock_started_at))]);
       if (data.can_update) clock.append(button(t("تعديل"), () => {
         const when = node("input", { type: "datetime-local", required: true });
         const reason = node("input", { required: true, minlength: 5, maxlength: 500, autocomplete: "off" });
@@ -130,8 +147,11 @@ window.SOCifyCompliance = (() => {
       // Deadlines and the steps that meet them.
       if (data.deadlines.length) {
         parts.push(node("h3", { text: t("المهل") }), node("ul", { class: "compliance-deadlines" }, data.deadlines.map((item) => node("li", {}, [
-          node("div", { class: "compliance-deadline-head" }, [node("strong", { text: `${steps[item.step]()} (${regulators[item.regulator]})` }), badge(item, { status: true })]),
-          node("span", { class: "cell-meta", text: [item.due_at ? SOCifyLocale.template`الموعد ${formatTime(item.due_at)}` : null, item.done_at ? SOCifyLocale.template`أُنجز ${formatTime(item.done_at)}` : null].filter(Boolean).join(" | ") || "—" }),
+          node("div", { class: "compliance-deadline-head" }, [node("strong", {}, stepLabel(item)), badge(item, { status: true })]),
+          metaLine(item.due_at || item.done_at ? [
+            item.due_at ? metaPair(t("الموعد"), timeNode(item.due_at)) : null,
+            item.done_at ? metaPair(t("أُنجز"), timeNode(item.done_at)) : null,
+          ] : ["—"]),
         ]))));
       } else if (data.regulators.length) {
         parts.push(node("p", { class: "panel-caption", text: t("لم يحدد مدير الفريق مهلًا للجهات المختارة.") }));
@@ -176,7 +196,7 @@ window.SOCifyCompliance = (() => {
       for (const item of data.controls) (grouped[item.code] ||= []).push(item);
       parts.push(node("h3", { text: t("الضوابط المتأثرة") }));
       parts.push(data.controls.length ? node("div", { class: "compliance-controls" }, Object.entries(grouped).map(([code, items]) => node("section", {}, [
-        node("h4", { dir: "ltr", text: code }),
+        node("h4", {}, node("bdi", { dir: "ltr", text: code })),
         node("ul", {}, items.map((item) => node("li", {}, [
           node("div", {}, [node("bdi", { class: "mono", dir: "ltr", text: item.id }), " ", node("span", { text: pair(item.name) })]),
           item.text ? node("p", { class: "compliance-control-text", text: pair(item.text) }) : null,
@@ -216,7 +236,13 @@ window.SOCifyCompliance = (() => {
       const history = Object.entries(data.history || {}).flatMap(([gate, entries]) => entries.map((entry) => ({ gate, ...entry }))).sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
       if (history.length) parts.push(node("details", {}, [
         node("summary", { text: t("سجل الخطوات التنظيمية") }),
-        node("ul", { class: "compliance-history" }, history.map((entry) => node("li", { text: `${gateLabels[entry.gate]()} | ${entry.value ? (choiceLabels[entry.value] ? choiceLabels[entry.value]() : entry.value) : t("تم")} | ${formatTime(entry.occurred_at)} | ${entry.recorded_by_name || "—"}${entry.note ? ` | ${entry.note}` : ""}` }))),
+        node("ul", { class: "compliance-history" }, history.map((entry) => node("li", {}, metaLine([
+          node("strong", { text: gateLabels[entry.gate]() }),
+          entry.value ? (choiceLabels[entry.value] ? choiceLabels[entry.value]() : node("bdi", { dir: "auto", text: entry.value })) : t("تم"),
+          timeNode(entry.occurred_at),
+          entry.recorded_by_name ? node("bdi", { "data-user-content": "true", text: entry.recorded_by_name }) : "—",
+          entry.note ? node("bdi", { "data-user-content": "true", text: entry.note }) : null,
+        ], "")))),
       ]));
       body.replaceChildren(...parts);
     };
@@ -226,24 +252,37 @@ window.SOCifyCompliance = (() => {
     return section;
   }
 
-  // Case list: the nearest deadline of each open case, as a panel and as a badge beside each case.
-  async function deadlinesPanel(root) {
-    const data = await api("/api/compliance/deadlines").catch(() => ({ items: [] }));
+  // The open deadlines of the team. The case list stays usable without them, but a failure is reported, never silent.
+  function deadlineItems() {
+    return api("/api/compliance/deadlines").catch((error) => {
+      if (error.name !== "AbortError") console.error("COMPLIANCE_DEADLINES_UNAVAILABLE", error.status || "", error.code || "");
+      return { items: [] };
+    });
+  }
+
+  // Case list: the nearest deadline of each open case, as a panel and as a badge beside each case. The list asks once
+  // (deadlineItems) and hands the same answer to the panel and to the badges.
+  function deadlinesPanel(data) {
     if (!data.items.length) return null;
     const name = (item) => (english() ? item.title_en || item.title : item.title);
+    // Each row: the case (its reference isolated left-to-right, then its title) and the nearest deadline's badge.
     const list = node("ul", { class: "compliance-list" }, data.items.slice(0, 10).map((item) => node("li", {}, [
-      node("a", { href: `/cases/${item.case_id}?tab=compliance`, "data-user-content": "true", dir: "auto", text: `${item.reference} | ${name(item)}` }),
+      node("a", { class: "compliance-case", href: `/cases/${item.case_id}?tab=compliance` }, [
+        node("bdi", { class: "case-reference", dir: "ltr", text: item.reference }),
+        node("span", { "data-user-content": "true", dir: "auto", text: name(item) }),
+      ]),
       badge(item),
     ])));
     return panel(SOCifyLocale.template`مهل الجهات التنظيمية (${data.items.length})`, node("div", { class: "panel-body" }, list), true);
   }
 
-  async function decorate(root) {
-    const data = await api("/api/compliance/deadlines").catch(() => ({ items: [] }));
+  // The nearest regulatory deadline of each listed case: on a case card it goes into the card's own deadline slot
+  // (between the facts and the Open action, so every card keeps its action on the bottom line); in a table, beside the link.
+  function decorate(root, data) {
     for (const item of data.items) {
+      const slot = root.querySelector(`.case-selection-card[data-case-id="${Number(item.case_id)}"] [data-case-sla]`);
       const link = root.querySelector(`a.case-link[href^="/cases/${item.case_id}?"], a.case-link[href="/cases/${item.case_id}"]`);
-      const card = root.querySelector(`.case-selection-grid input[type=checkbox][value="${item.case_id}"]`)?.closest(".case-selection-card");
-      const target = link?.parentElement || card;
+      const target = slot || link?.parentElement;
       if (target && !target.querySelector(".compliance-badge")) target.append(badge(item, { short: true }));
     }
   }
@@ -256,13 +295,17 @@ window.SOCifyCompliance = (() => {
       const parts = [node("p", { class: "panel-caption", text: t("نصوص الجهات تقول «فورًا» أو لا تحدد ساعة، فالمهل هنا يحددها فريقك بحسب ما يلزمه. تُطبق الجهات تلقائيًا على القضايا العالية والحرجة.") })];
       const boxes = Object.keys(regulators).map((key) => node("input", { type: "checkbox", name: `team-regulator-${key}`, value: key, checked: current.regulators.includes(key), disabled: !current.can_manage }));
       const role = node("select", { name: "cloud_role", disabled: !current.can_manage }, ["none", "provider", "tenant", "both"].map((value) => node("option", { value, selected: current.cloud_role === value, text: { none: t("لا ينطبق"), provider: t("مقدم خدمة سحابية"), tenant: t("مستأجر خدمة سحابية"), both: t("مقدم ومستأجر") }[value] })));
+      // One framed group per regulator, its three steps side by side, so NCA and SAMA never share a wrapped row.
       const hours = {};
-      const grid = node("div", { class: "compliance-deadline-grid" }, Object.keys(regulators).flatMap((regulator) => Object.keys(steps).map((step) => {
-        const minutes = current.deadlines[regulator][step];
-        const input = node("input", { name: `${regulator}-${step}`, inputmode: "decimal", value: minutes === null || minutes === undefined ? "" : String(Math.round((minutes / 60) * 100) / 100), "data-numeric": "", disabled: !current.can_manage });
-        hours[`${regulator}.${step}`] = input;
-        return field(`${steps[step]()} (${regulators[regulator]}) ${t("(ساعات)")}`, input);
-      })));
+      const grid = node("div", { class: "compliance-deadline-groups" }, Object.keys(regulators).map((regulator) => node("fieldset", { class: "compliance-deadline-grid" }, [
+        node("legend", {}, [node("span", { text: t("المهل بالساعات") }), " ", regulatorTag(regulator)]),
+        ...Object.keys(steps).map((step) => {
+          const minutes = current.deadlines[regulator][step];
+          const input = node("input", { name: `${regulator}-${step}`, inputmode: "decimal", dir: "ltr", value: minutes === null || minutes === undefined ? "" : String(Math.round((minutes / 60) * 100) / 100), "data-numeric": "", disabled: !current.can_manage, "aria-label": `${steps[step]()} (${regulators[regulator]})` });
+          hours[`${regulator}.${step}`] = input;
+          return field(steps[step](), input);
+        }),
+      ])));
       const errors = node("p", { class: "notice span-2", role: "alert", hidden: true });
       const form = node("form", { class: "form-grid" }, [
         node("fieldset", { class: "span-2 check-grid" }, [node("legend", { text: t("الجهات التنظيمية للفريق") }), ...boxes.map((box) => field(regulators[box.value], box))]),
@@ -287,7 +330,7 @@ window.SOCifyCompliance = (() => {
       });
       parts.push(form);
       parts.push(node("h3", { text: t("الكتالوجات") }), stackedTable([
-        { label: t("الإطار"), value: (item) => node("span", {}, [node("bdi", { dir: "ltr", text: item.code }), ` | ${pair(item.name)}`]) },
+        { label: t("الإطار"), value: (item) => node("div", { class: "cell-title" }, [node("bdi", { dir: "ltr", text: item.code }), node("small", { text: pair(item.name) })]) },
         { label: t("الجهة"), value: (item) => item.authority },
         { label: t("الضوابط"), value: (item) => String(item.controls) },
         { label: t("المصدر"), value: (item) => node("a", { href: item.source.url, target: "_blank", rel: "noopener noreferrer", dir: "ltr", text: new URL(item.source.url).hostname }) },
@@ -311,5 +354,12 @@ window.SOCifyCompliance = (() => {
     return panel(t("الامتثال التنظيمي"), body, true);
   }
 
-  return Object.freeze({ casePanel, headerBadges, deadlinesPanel, decorate, settingsPanel, badge });
+  // Words for a recorded compliance value (regulator, step, deadline state, regulatory step, choice).
+  function label(kind, value) {
+    if (kind === "regulator") return regulators[value] || null;
+    const table = { step: steps, status: statusLabels, gate: gateLabels, value: choiceLabels, reason: reasonLabels }[kind];
+    return table && Object.prototype.hasOwnProperty.call(table, value) ? table[value]() : null;
+  }
+
+  return Object.freeze({ casePanel, headerBadges, deadlineItems, deadlinesPanel, decorate, settingsPanel, badge, label, gateLabel: (gate) => (gateLabels[gate] ? gateLabels[gate]() : null) });
 })();

@@ -6,7 +6,11 @@ window.SOCifyMssp = (() => {
   const t = (value) => SOCifyLocale.text(value);
   const roleLabel = (role) => autopsyLabel(role);
   let contextPromise = null;
-  const context = () => (contextPromise ||= api("/api/mssp/context", { background: true }).catch(() => null));
+  // The shell works without it (the banner falls back to the account itself), but a failure is reported, never silent.
+  const context = () => (contextPromise ||= api("/api/mssp/context", { background: true }).catch((error) => {
+    if (error.name !== "AbortError") console.error("MSSP_CONTEXT_UNAVAILABLE", error.status || "", error.code || "");
+    return null;
+  }));
 
   async function switchTo(workspaceId) {
     try { await api("/api/mssp/switch", { method: "POST", body: { workspace_id: workspaceId } }); window.location.assign("/cases"); }
@@ -18,21 +22,49 @@ window.SOCifyMssp = (() => {
     catch (error) { handleError(error); }
   }
 
+  // A translated sentence whose {0}, {1} placeholders take nodes: a team name goes in as its own isolate, so a Latin
+  // client or provider name keeps its place in an Arabic sentence, and the sentence stays one catalogue entry.
+  function filled(sentence, values) {
+    return sentence.split(/(\{\d+\})/).filter(Boolean).map((part) => {
+      const slot = /^\{(\d+)\}$/.exec(part);
+      return slot ? values[Number(slot[1])] : part;
+    });
+  }
+  const teamName = (value) => node("bdi", { "data-user-content": "true", text: value });
+
+  // The banner while acting in a client team. Whether the session acts for a client comes from the signed-in account
+  // itself (a linked account, /api/auth/me), never only from the context call: if that call fails, the banner still
+  // shows, with the provider's name from the account and the way back.
+  function banner(data) {
+    const acting = data?.acting;
+    const role = roleLabel(acting?.role || state.user?.role);
+    const home = data?.home?.name || state.user?.provider_name || "";
+    const line = acting?.name
+      ? filled(t("تعمل الآن لدى {0} بدور {1}"), [teamName(acting.name), role])
+      : filled(t("تعمل الآن في فريق عميل بدور {0}"), [role]);
+    const back = home ? node("span", {}, filled(t("العودة إلى {0}"), [teamName(home)])) : t("العودة إلى فريقك");
+    return node("div", { class: "mssp-banner", role: "status" }, [
+      node("p", { class: "mssp-banner-text" }, [
+        node("span", { class: "mssp-banner-kicker", text: t("وضع الخدمة المدارة") }),
+        node("strong", {}, line),
+      ]),
+      button(back, returnHome, "secondary compact"),
+    ]);
+  }
+
   // Shell: show the Clients link to people with grants or a provider manager, and the banner while acting.
   async function decorateShell() {
+    const delegate = Boolean(state.user?.is_delegate);
     const data = await context();
-    if (!data) return;
+    if (!data && !delegate) return;
     const link = document.querySelector('#primary-nav [data-section="mssp"]');
-    if (link && (data.tenants.length || data.can_manage || data.acting)) link.hidden = false;
-    if (!data.acting) return;
+    if (link && (delegate || data.tenants.length || data.can_manage || data.acting)) link.hidden = false;
+    if (!delegate && !data.acting) return;
     // Every page render replaces the workspace, so the banner is put back each time a page is ready.
     const place = () => {
       const workspace = document.getElementById("workspace");
       if (!workspace || workspace.querySelector(".mssp-banner")) return;
-      workspace.prepend(node("div", { class: "mssp-banner", role: "status" }, [
-        node("span", { text: SOCifyLocale.template`تعمل الآن لدى ${data.acting.name} بدور ${roleLabel(data.acting.role)}` }),
-        button(SOCifyLocale.template`العودة إلى ${data.home.name}`, returnHome),
-      ]));
+      workspace.prepend(banner(data));
     };
     document.addEventListener("socify:workspace-ready", place);
     place();
@@ -44,11 +76,13 @@ window.SOCifyMssp = (() => {
 
   function tenantCard(item, acting) {
     const name = (row) => (SOCifyLocale.language === "en" ? row.title_en || row.title : row.title);
+    // One row per case: its reference and title on the start side, the severity tag on the end side of the same line.
     const cases = item.top_cases.length ? node("ul", { class: "mssp-cases" }, item.top_cases.map((row) => node("li", {}, [
-      node("bdi", { class: "case-reference", text: row.reference }), " ", node("span", { "data-user-content": "true", dir: "auto", text: name(row) }), " ", autopsyBadge(row.severity),
+      node("span", { class: "mssp-case" }, [node("bdi", { class: "case-reference", dir: "ltr", text: row.reference }), node("span", { "data-user-content": "true", dir: "auto", text: name(row) })]),
+      autopsyBadge(row.severity),
     ]))) : node("p", { class: "panel-caption", text: t("لا توجد قضايا حرجة أو عالية مفتوحة") });
     const load = Object.entries(item.load);
-    return node("article", { class: "card mssp-tenant" }, [
+    return node("article", { class: "card mssp-tenant", "data-client-name": String(item.name || "").toLocaleLowerCase() }, [
       node("div", { class: "mssp-tenant-head" }, [node("h3", { "data-user-content": "true", text: item.name }), node("span", { class: "badge", text: roleLabel(item.role) })]),
       node("div", { class: "mssp-metrics" }, [
         metric(t("قضايا مفتوحة"), item.open_cases),
@@ -59,7 +93,7 @@ window.SOCifyMssp = (() => {
         metric(t("مهل تنظيمية تقترب"), item.regulatory.due_soon, item.regulatory.due_soon ? "medium" : ""),
       ]),
       node("h4", { text: t("القضايا الحرجة والعالية") }), cases,
-      load.length ? node("p", { class: "cell-meta", text: `${t("الحمل")}: ${load.map(([who, total]) => `${who} ${total}`).join("، ")}` }) : null,
+      load.length ? node("p", { class: "mssp-load" }, [node("span", { class: "mssp-load-title", text: t("الحمل") }), metaLine(load.map(([who, total]) => node("span", { class: "meta-pair" }, [node("bdi", { "data-user-content": "true", text: who }), node("strong", { text: String(total) })])))]) : null,
       acting?.workspace_id === item.workspace_id ? node("p", { class: "panel-caption", text: t("أنت تعمل لدى هذا العميل الآن") }) : node("div", { class: "action-row" }, button(t("العمل لدى هذا العميل"), () => switchTo(item.workspace_id), "primary")),
     ].filter(Boolean));
   }
@@ -90,7 +124,7 @@ window.SOCifyMssp = (() => {
           { label: t("العميل"), value: (item) => node("span", { "data-user-content": "true", text: tenantName(item.tenant_workspace_id) }) },
           { label: t("العضو"), value: (item) => node("span", { "data-user-content": "true", text: item.user_name }) },
           { label: t("الدور"), value: (item) => roleLabel(item.role) },
-          { label: t("منذ"), value: (item) => formatTime(item.granted_at) },
+          { label: t("منذ"), value: (item) => timeNode(item.granted_at) },
           { label: t("إجراء"), value: (item) => button(t("إلغاء الصلاحية"), async () => {
             if (!window.confirm(t("يتوقف الحساب المرتبط وتنتهي جلساته فورًا. هل تريد المتابعة؟"))) return;
             try { await api(`/api/mssp/grants/${item.id}`, { method: "DELETE" }); render(await api("/api/mssp/grants")); } catch (error) { handleError(error); }
@@ -113,9 +147,23 @@ window.SOCifyMssp = (() => {
     if (data.acting) root.append(node("p", { class: "notice", text: SOCifyLocale.template`تعمل الآن لدى ${data.acting.name}. عد إلى فريقك لترى لوحة العملاء كاملة.` }), node("div", { class: "action-row" }, button(SOCifyLocale.template`العودة إلى ${data.home.name}`, returnHome, "primary")));
     else {
       const overview = await api("/api/mssp/overview");
-      root.append(overview.items.length
-        ? node("div", { class: "mssp-grid" }, overview.items.map((item) => tenantCard(item, data.acting)))
-        : node("p", { class: "panel-caption", text: t("لا توجد لديك صلاحية لدى عملاء") }));
+      if (overview.items.length) {
+        // Filter the clients by name as you type; the count says how many are shown.
+        const grid = node("div", { class: "mssp-grid" }, overview.items.map((item) => tenantCard(item, data.acting)));
+        const search = node("input", { type: "search", name: "client", maxlength: 120, autocomplete: "off", placeholder: t("اسم العميل") });
+        const count = node("p", { class: "cell-meta", role: "status" });
+        const empty = node("p", { class: "panel-caption", hidden: true, text: t("لا يوجد عميل بهذا الاسم") });
+        const apply = () => {
+          const query = search.value.trim().toLocaleLowerCase();
+          let shown = 0;
+          for (const card of grid.children) { card.hidden = Boolean(query) && !card.dataset.clientName.includes(query); shown += card.hidden ? 0 : 1; }
+          count.textContent = SOCifyLocale.template`${shown} من ${overview.items.length} عميل`;
+          empty.hidden = shown > 0;
+        };
+        search.addEventListener("input", apply);
+        apply();
+        root.append(node("div", { class: "filter-row mssp-filter" }, [field(t("بحث في العملاء"), search), count]), grid, empty);
+      } else root.append(node("p", { class: "panel-caption", text: t("لا توجد لديك صلاحية لدى عملاء") }));
     }
     if (data.can_manage) root.append(await grantsPanel());
     finish(root);

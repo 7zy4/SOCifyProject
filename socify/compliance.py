@@ -734,7 +734,7 @@ def open_deadlines():
     rows = (
         get_db()
         .execute(
-            f"SELECT c.* FROM incident_cases c WHERE c.workspace_id = ? AND c.archived_at IS NULL "  # nosec B608 - scope fragments are fixed SQL with bound values
+            f"SELECT c.* FROM incident_cases c WHERE c.workspace_id = ? AND c.archived_at IS NULL "  # nosec B608  # scope fragments are fixed SQL with bound values
             f"AND c.status NOT IN ('closed', 'cancelled'){scope}{restricted} ORDER BY c.id DESC LIMIT 300",
             (workspace_id(), *args, *more),
         )
@@ -755,6 +755,42 @@ def open_deadlines():
             items.append({"case_id": case["id"], "reference": case["reference"], "title": case["title"], "title_en": case["title_en"], **nearest})
     items.sort(key=lambda item: item["due_at"])
     return jsonify({"items": items, "now": iso_now()})
+
+
+def check_regulatory_deadlines(now=None) -> int:
+    """Bell notifications for regulatory deadlines of open cases: once when a step is due soon and once when it is
+    overdue, to the case's people and the team's managers. The deadline's due time is part of the once-only key, so a
+    moved clock or a changed team deadline notifies again for the new time."""
+    from .notifications import case_people, managers, notify
+
+    now = now or utc_now()
+    sent = 0
+    rows = get_db().execute("SELECT * FROM incident_cases WHERE archived_at IS NULL AND status NOT IN ('closed', 'cancelled') ORDER BY id").fetchall()
+    teams: dict[int, dict[str, Any]] = {}
+    for case in rows:
+        workspace = int(case["workspace_id"])
+        team = teams.setdefault(workspace, settings(workspace))
+        state: Any = _state(case["id"])
+        if state is None and (not team["regulators"] or case["severity"] not in AUTO_SEVERITIES):
+            continue
+        state = state or _virtual(case)
+        if state["regulators"] == "[]":
+            continue
+        for item in deadlines(case, state, gate_history(case["id"]), now):
+            kind = {"due_soon": "regulatory_due_soon", "overdue": "regulatory_overdue"}.get(item["status"])
+            if kind is None:
+                continue
+            key = f"{kind}:{case['id']}:{item['regulator']}:{item['step']}:{item['due_at']}"
+            with transaction():
+                sent += notify(
+                    case_people(int(case["id"])) + managers(workspace),
+                    kind,
+                    workspace=workspace,
+                    case_id=int(case["id"]),
+                    dedup_key=key,
+                    detail={"regulator": item["regulator"], "step": item["step"], "due_at": item["due_at"]},
+                )
+    return sent
 
 
 def report_view(case) -> dict[str, Any]:

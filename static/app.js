@@ -71,10 +71,382 @@ function formatTime(value) {
   return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat(window.SOCifyLocale?.language === "en" ? "en-GB" : "ar-u-ca-gregory-nu-latn", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date) + " UTC";
 }
 
+// A timestamp as its own element. Joined into a sentence with names or references, the trailing "UTC" of an Arabic date
+// would be reordered by the bidi algorithm; a <time> is isolated, so it always reads as one unit. Its direction comes
+// from its own text (dir="auto"): the Arabic format starts with right-to-left marks ("28‏/11‏/2026، 3:40 م UTC") and
+// forcing it left to right would move the day to the far end; the English format resolves left to right.
+function timeNode(value, attributes = {}) {
+  return node("time", { ...attributes, datetime: value || null, dir: "auto", text: formatTime(value) });
+}
+
+// A line of facts (a reference, a person, a time, a state) as separate isolated items with a separator between them.
+// One string joined with " | " lets an English reference or name pull its Arabic neighbours to the wrong side.
+function metaLine(parts, className = "cell-meta") {
+  const items = parts.filter((part) => part !== null && part !== undefined && part !== "" && part !== false);
+  const children = [];
+  items.forEach((part, index) => {
+    // Spaced so the line reads "a | b" when copied, and is named "a | b" by assistive technology: a heading, cell,
+    // button or link holding a meta line keeps the same accessible name as the single string it replaced. The flex
+    // gap spaces it on screen.
+    if (index) children.push(node("span", { class: "meta-separator", text: " | " }));
+    children.push(part instanceof Node ? part : node("bdi", { text: part }));
+  });
+  return node("span", { class: `meta-line ${className}`.trim() }, children);
+}
+
+// A label and its value inside a meta line ("Due" + a time), kept together on one line.
+function metaPair(label, value) {
+  return node("span", { class: "meta-pair" }, [node("span", { text: label }), value instanceof Node ? value : node("bdi", { text: value })]);
+}
+
 // An analyst's name as a tag with the same height and frame as the status tag; the full name stays in the tooltip.
 function personChip(name) {
   const text = name || SOCifyLocale.text("غير مسند");
   return node("span", { class: `badge badge-person${name ? "" : " unassigned"}`, title: text, "data-user-content": name ? "true" : null, text });
+}
+
+// "Linked account" with the provider's name isolated, so an English provider name keeps its order in Arabic.
+function delegateBadge(provider) {
+  return node("span", { class: "delegate-affiliation" }, [node("span", { class: "badge badge-delegate", text: SOCifyLocale.text("حساب مرتبط") }), provider ? node("bdi", { "data-user-content": "true", text: provider }) : null]);
+}
+
+// The audit log's vocabulary: every action, resource, result and detail key the server records, and the custody and case
+// history events shown on a case. Values are the Arabic labels; English comes from localization.js like every other
+// label. tests/unit/test_audit_label_catalog.py scans the server code and fails when an event has no entry here.
+const auditLabels = {
+  "acknowledge_quick_report": "إقرار استلام التقرير السريع",
+  "activate": "تفعيل",
+  "admin_reset": "إعادة تعيين من المسؤول",
+  "ai_triage_requested": "طلب فرز ذكي",
+  "ai_triage_accepted": "اعتماد نتيجة الفرز الذكي",
+  "ai_triage_dismissed": "استبعاد نتيجة الفرز الذكي",
+  "ai_triage_applied": "تطبيق الفرز الذكي على القضية",
+  "assign": "إسناد",
+  "attach": "إرفاق",
+  "auto_case_failed": "تعذر إنشاء قضية تلقائيًا",
+  "cancel": "إلغاء",
+  "case_from_intake": "قضية من تنبيه وارد",
+  "case_linked": "ربط القضايا",
+  "claim": "استلام",
+  "complete": "إكمال",
+  "configure": "ضبط الإعدادات",
+  "create": "إنشاء",
+  "create_case_connector": "قضية أنشأها موصل",
+  "deactivate": "إيقاف الحساب",
+  "delete": "حذف",
+  "demo_account_switch": "تبديل حساب التجربة",
+  "disable": "تعطيل",
+  "disabled": "عُطّل",
+  "dismiss": "استبعاد",
+  "download": "تنزيل",
+  "enabled": "فُعّل",
+  "enroll_started": "بدء تسجيل المصادقة متعددة العوامل",
+  "escalate_quick_report": "تصعيد التقرير السريع",
+  "grant": "منح صلاحية",
+  "import": "استيراد",
+  "ingest": "استقبال السجلات",
+  "ingest_retry": "إعادة إرسال السجلات",
+  "install": "تثبيت",
+  "invite": "دعوة",
+  "kev_sync_requested": "طلب مزامنة كتالوج الثغرات",
+  "kev_updated": "تحديث كتالوج الثغرات",
+  "link": "ربط",
+  "link_intake_alert": "ربط تنبيه وارد",
+  "login": "تسجيل الدخول",
+  "login_throttled": "إبطاء الدخول لكثرة الأخطاء",
+  "logout": "خروج",
+  "onboarding_dismissed": "إخفاء قائمة البدء",
+  "onboarding_step": "خطوة من قائمة البدء",
+  "password_change": "تغيير كلمة المرور",
+  "permissions_change": "تغيير الصلاحيات",
+  "publish": "نشر",
+  "read": "عرض",
+  "reauthentication_limited": "تجاوز حد إعادة التحقق",
+  "register": "تسجيل حساب",
+  "release": "إفراج",
+  "resume": "استئناف",
+  "retry": "إعادة المحاولة",
+  "return": "العودة إلى الفريق الأصلي",
+  "review": "مراجعة",
+  "revoke": "سحب",
+  "role_change": "تغيير الدور",
+  "rotate_key": "تجديد مفتاح المصدر",
+  "selection_changed": "تحديد نطاق التحقيق",
+  "shift_handoff": "تسليم المناوبة",
+  "switch": "العمل لدى عميل",
+  "test": "اختبار",
+  "update": "تعديل",
+  "upload": "رفع",
+  "verify": "تحقق",
+  "alert_reviewed": "مراجعة تنبيه",
+  "capsule_exported": "تصدير حزمة القضية",
+  "capsule_imported": "استيراد حزمة قضية",
+  "capsule_member_downloaded": "تنزيل عنصر من حزمة القضية",
+  "case_claimed": "استلام القضية",
+  "case_transition": "تغيير حالة القضية",
+  "context_updated": "تعديل سياق القضية",
+  "derived_import_activated": "تفعيل استيراد مشتق",
+  "derived_import_activation_reason": "سبب تفعيل الاستيراد المشتق",
+  "detection": "فحص السجلات",
+  "import_batch_access_changed": "تغيير الوصول إلى دفعة السجلات",
+  "import_completed": "اكتمال الاستيراد",
+  "import_execution_reauthorized": "إعادة تفويض معالجة الاستيراد",
+  "indicators_enrichment_requested": "طلب إثراء المؤشرات",
+  "intake_alert_attached": "إرفاق تنبيه وارد",
+  "intake_entities_skipped": "تخطي كيانات من التنبيه الوارد",
+  "log_selected_as_exhibit": "اختيار سجل دليلًا",
+  "logs_exported": "تصدير السجلات",
+  "member_access_revoked": "سحب وصول عضو",
+  "member_assigned": "إسناد عضو",
+  "member_responsibilities_handed_off": "تسليم مسؤوليات عضو",
+  "observable_enriched_locally": "إثراء محلي لقيمة مرصودة",
+  "original_downloaded": "تنزيل الأصل",
+  "original_import_received": "استلام الأصل المستورد",
+  "procedure_step_updated": "تحديث خطوة الكتيب",
+  "quick_dropdown_report_saved": "حفظ التقرير السريع",
+  "quick_email_triage_completed": "اكتمال فرز البريد السريع",
+  "quick_report_escalated_to_manager": "تصعيد التقرير السريع إلى المدير",
+  "quick_report_manager_acknowledged": "إقرار المدير بالتقرير السريع",
+  "quick_static_triage_completed": "اكتمال الفحص الساكن السريع",
+  "record_added": "إضافة سجل تحقيق",
+  "record_responsibility_handed_off": "تسليم مسؤولية سجل",
+  "record_updated": "تعديل سجل تحقيق",
+  "report_approved": "اعتماد التقرير",
+  "report_downloaded": "تنزيل التقرير",
+  "report_rendered": "إعداد ملفات التقرير",
+  "report_snapshot_created": "إنشاء نسخة التقرير",
+  "sample_analysis_queued": "إدراج عينة للتحليل",
+  "sample_downloaded": "تنزيل العينة",
+  "sample_quarantined": "حجر العينة",
+  "shift_handed_off": "تسليم المناوبة",
+  "siem_stream_ingested": "استقبال دفق من SIEM",
+  "watchlist_retroactive_scan": "فحص رجعي بقائمة المراقبة",
+  "workflow_record_updated": "تحديث دورة التحقيق",
+  "job_cancel": "إلغاء مهمة معالجة",
+  "job_retry": "إعادة مهمة معالجة",
+  "case_approved": "اعتماد القضية",
+  "case_rejected": "رفض طلب القضية",
+  "compliance_updated": "تعديل الامتثال التنظيمي",
+  "regulatory_gate_recorded": "تسجيل خطوة تنظيمية",
+  "containment_requested": "طُلب احتواء",
+  "containment_cancelled": "إلغاء طلب الاحتواء",
+  "containment_approved": "اعتماد الاحتواء",
+  "containment_rejected": "رفض الاحتواء",
+  "containment_rollback_requested": "طلب التراجع عن الاحتواء",
+  "containment_succeeded": "نجاح الاحتواء",
+  "containment_failed": "فشل الاحتواء",
+  "containment_rolled_back": "التراجع عن الاحتواء",
+  "containment_rollback_failed": "فشل التراجع عن الاحتواء",
+  "containment_execute_queued": "إرسال الاحتواء للتنفيذ",
+  "containment_rollback_queued": "إرسال التراجع للتنفيذ",
+  "case_created": "إنشاء القضية",
+  "case_updated": "تعديل القضية",
+  "note_added": "إضافة ملاحظة",
+  "evidence_added": "إضافة دليل",
+  "alert_attached": "إرفاق تنبيه",
+  "evidence_accessed": "عرض دليل",
+  "evidence_downloaded": "تنزيل دليل",
+  "import_attached": "إرفاق سجلات مستوردة",
+  "technique_annotated": "توثيق تقنية ATT&CK",
+  "task_added": "إضافة مهمة",
+  "task_updated": "تحديث مهمة",
+  "logs_assigned": "إسناد دفعة سجلات",
+  "assigned_logs_updated": "تحديث دفعة سجلات مسندة",
+  "status_changed": "تغيير الحالة",
+  "ai_settings": "إعدادات الفرز الذكي",
+  "api_token": "رمز واجهة برمجية",
+  "auth": "المصادقة",
+  "auth_session": "جلسة دخول",
+  "autopsy_case": "قضية",
+  "autopsy_procedure": "كتيب استجابة",
+  "case": "قضية",
+  "case_alert": "تنبيه قضية",
+  "case_compliance": "امتثال القضية",
+  "case_event": "سجل قضية",
+  "case_evidence": "دليل",
+  "case_import": "استيراد للقضية",
+  "case_note": "ملاحظة قضية",
+  "case_report": "تقرير",
+  "case_technique_annotation": "توثيق تقنية",
+  "compliance_catalog": "كتالوج امتثال",
+  "compliance_settings": "إعدادات الامتثال",
+  "containment_action": "إجراء احتواء",
+  "containment_connector": "موصل احتواء",
+  "display_name": "الاسم الظاهر",
+  "enrichment_settings": "إعدادات الإثراء",
+  "intake_alert": "تنبيه وارد",
+  "intake_integration": "تكامل التنبيهات",
+  "investigation": "نطاق التحقيق",
+  "kev_catalog": "كتالوج الثغرات المستغلة",
+  "local_intelligence": "الاستخبارات المحلية",
+  "mfa": "المصادقة متعددة العوامل",
+  "mssp_tenant": "عميل الخدمة المدارة",
+  "outbox_message": "رسالة صادرة",
+  "playbook_pack": "حزمة الكتيبات",
+  "report_branding": "هوية التقارير",
+  "report_branding_logo": "شعار التقارير",
+  "rule": "قاعدة كشف",
+  "sigma_rule": "قاعدة Sigma",
+  "source": "مصدر السجلات",
+  "team": "الفريق",
+  "team_logs": "سجلات الفريق",
+  "team_role": "دور في الفريق",
+  "team_sla_policy": "سياسة مهلة الاستجابة",
+  "threat_feed": "موجز استخبارات تهديد",
+  "user": "عضو",
+  "watchlist": "قائمة المراقبة",
+  "workspace": "مساحة العمل",
+  "yara_pack": "حزمة YARA",
+  "success": "نجاح",
+  "denied": "مرفوض",
+  "failure": "فشل",
+  "error": "خطأ",
+  "accent": "لون الهوية",
+  "accepted": "المقبول",
+  "action": "الإجراء",
+  "added": "المضاف",
+  "alert_id": "التنبيه",
+  "alerts": "التنبيهات",
+  "alerts_created": "التنبيهات المنشأة",
+  "alerts_triggered": "التنبيهات المطلقة",
+  "analysis_id": "التحليل",
+  "api_token_id": "رمز الواجهة البرمجية",
+  "archive_id": "الأرشيف",
+  "assessment": "التقييم",
+  "assignee": "المسند إليه",
+  "attachments": "المرفقات",
+  "attack_ids": "تقنيات ATT&CK",
+  "attempt": "المحاولة",
+  "auth_mode": "طريقة المصادقة",
+  "bytes": "الحجم بالبايت",
+  "capsule_id": "حزمة القضية",
+  "case_id": "القضية",
+  "case_ids": "القضايا",
+  "cases": "القضايا المنقولة",
+  "catalog": "الكتالوج",
+  "checkpoint": "نقطة التحقق",
+  "clock_started_at": "بدء العد",
+  "cloud_role": "الدور في الحوسبة السحابية",
+  "compiler": "المجمّع",
+  "connector": "الموصل",
+  "containment_action_id": "إجراء الاحتواء",
+  "controls": "الضوابط",
+  "count": "العدد",
+  "created": "المنشأ",
+  "credential_configured": "بيانات الاعتماد مهيأة",
+  "criticality": "أهمية الأصل",
+  "deadlines": "المهل",
+  "decision": "القرار",
+  "done": "المنجز",
+  "dry_run": "محاكاة",
+  "edited": "عُدّل",
+  "escalated_at": "وقت التصعيد",
+  "escalated_by": "صعّده",
+  "event_id": "السجل",
+  "events": "السجلات",
+  "events_scanned": "السجلات المفحوصة",
+  "evidence_id": "الدليل",
+  "executor": "منفذ الإجراء",
+  "expires_in_days": "الصلاحية بالأيام",
+  "failures": "الإخفاقات",
+  "fields": "الحقول",
+  "foreign_workflow": "دورة من فريق آخر",
+  "format": "الصيغة",
+  "formats": "الصيغ",
+  "from": "من",
+  "gate": "الخطوة التنظيمية",
+  "grant_id": "صلاحية العميل",
+  "grants_revoked": "الصلاحيات المسحوبة",
+  "grouped": "المجمّع",
+  "handoff_to": "سُلّمت إلى",
+  "home_user_id": "الحساب الأصلي",
+  "intake_alert_id": "التنبيه الوارد",
+  "integration_id": "التكامل",
+  "internal_domains": "النطاقات الداخلية",
+  "is_active": "نشط",
+  "item": "العنصر",
+  "job_id": "مهمة المعالجة",
+  "kind": "النوع",
+  "manager_id": "المدير",
+  "member": "العضو",
+  "members": "الأعضاء",
+  "minutes": "الدقائق",
+  "mode": "الوضع",
+  "model": "النموذج",
+  "name": "الاسم",
+  "observable_id": "القيمة المرصودة",
+  "occurred_at": "وقت الحدوث",
+  "origin": "الجهة المنفذة",
+  "original_sha256": "بصمة الأصل",
+  "original_uploader": "رافع الأصل",
+  "outbox_id": "الرسالة الصادرة",
+  "override_reason": "سبب الاستثناء",
+  "owner": "المالك",
+  "pack_version": "إصدار الحزمة",
+  "path": "المسار",
+  "permissions": "الصلاحيات",
+  "policy": "السياسة",
+  "policy_sha256": "بصمة السياسة",
+  "previous": "السابق",
+  "previous_access": "الوصول السابق",
+  "profile": "سياسة المشاركة",
+  "provider_workspace_id": "فريق المزود",
+  "providers": "المزودون",
+  "reason": "السبب",
+  "record_id": "السجل",
+  "redacted": "منقح",
+  "regulators": "الجهات التنظيمية",
+  "rejected": "المرفوض",
+  "related_case_id": "القضية المرتبطة",
+  "report_id": "التقرير",
+  "request_sha256": "بصمة الطلب",
+  "response_sha256": "بصمة الرد",
+  "responsibility": "المسؤولية",
+  "restricted": "مقيد",
+  "retained_job_id": "المهمة المحتفظ بها",
+  "retry_after": "إعادة المحاولة بعد",
+  "revision": "الإصدار",
+  "risk_score": "درجة الخطر",
+  "role": "الدور",
+  "rows": "الصفوف",
+  "rule_count": "عدد القواعد",
+  "run_id": "تشغيل الفرز",
+  "sample_id": "العينة",
+  "scope": "النطاق",
+  "scopes": "نطاقات الرمز",
+  "selected_by": "اختاره",
+  "session_ended": "انتهت الجلسة",
+  "severity": "الخطورة",
+  "sha256": "بصمة SHA-256",
+  "size": "الحجم",
+  "skipped": "المتخطى",
+  "source_id": "المصدر",
+  "source_reference": "مرجع المصدر",
+  "source_version": "إصدار المصدر",
+  "status": "الحالة",
+  "step_id": "الخطوة",
+  "target": "هدف الإجراء",
+  "technique_id": "التقنية",
+  "template": "القالب",
+  "to": "إلى",
+  "type": "النوع",
+  "urgency": "الإلحاح",
+  "user_id": "العضو",
+  "value": "القيمة",
+  "verdict": "الحكم",
+  "version": "الإصدار",
+  "client": "فريق العميل",
+  "provider": "مزود الخدمة المدارة",
+  "dismissed": "مستبعد",
+  "approved": "معتمد"
+};
+
+// A recorded key in words. An unknown key (a field added by a newer server) is still never shown as raw snake_case.
+function auditLabel(value) {
+  const key = String(value ?? "");
+  if (Object.prototype.hasOwnProperty.call(auditLabels, key)) return SOCifyLocale.text(auditLabels[key]);
+  if (typeof autopsyLabels !== "undefined" && Object.prototype.hasOwnProperty.call(autopsyLabels, key)) return autopsyLabels[key];
+  return key.replace(/_/g, " ");
 }
 
 function badge(value) {
@@ -83,7 +455,7 @@ function badge(value) {
 
 let messageTimer = null;
 function showMessage(text, type = "error", { persist = false } = {}) {
-  messageBox.textContent = text;
+  messageBox.replaceChildren(text instanceof Node ? text : displayText(text));
   messageBox.className = `global-message ${type}`;
   messageBox.hidden = false;
   window.clearTimeout(messageTimer);
@@ -137,6 +509,29 @@ function recoverSession({ idle = false } = {}) {
   dialog.showModal();
 }
 
+// A request the browser drops because this page is being left is not a failure to show or log: the next page loads.
+// The page counts as leaving on "pagehide", or on "beforeunload" when nothing (an unsaved-changes prompt, drafts.js)
+// held the navigation back; that listener is added after load, so it runs after every other beforeunload listener.
+// A request that fails meanwhile waits on pageLeaving, which settles only once the page turns out to stay: a download
+// link fires beforeunload without leaving, and a navigation can be stopped. A page that really leaves never settles
+// it, so its dropped requests are never reported, and a page that stays still reports a real failure, never swallows
+// it. There is no time limit: a slow server must not turn the next page's wait into an error on this one.
+let pageLeaving = null;
+let pageStayed = () => {};
+function pageLeft() {
+  if (!pageLeaving) pageLeaving = new Promise((resolve) => { pageStayed = resolve; });
+}
+function pageStays() {
+  if (!pageLeaving) return;
+  pageLeaving = null;
+  pageStayed();
+}
+window.addEventListener("load", () => window.addEventListener("beforeunload", (event) => { if (!event.defaultPrevented) pageLeft(); }));
+window.addEventListener("pagehide", pageLeft);
+window.addEventListener("pageshow", pageStays);
+// The person using the page again (after a download, or after stopping a navigation) shows that it stayed.
+for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, pageStays, true);
+
 async function api(path, options = {}) {
   // Status polling passes background: true. The server still checks the session, but polling does not keep it alive.
   const { background = false, ...request } = options;
@@ -146,12 +541,15 @@ async function api(path, options = {}) {
     config.body = JSON.stringify(config.body);
   }
   if (config.method && !["GET", "HEAD"].includes(config.method.toUpperCase())) config.headers["X-CSRFToken"] = state.csrf;
+  // A request, or its answer while it is being read, cut off: reported once the page turns out to stay (pageLeaving).
+  const dropped = async (error, message) => {
+    if (error.name === "AbortError") throw error;
+    while (pageLeaving) await pageLeaving;
+    throw new Error(SOCifyLocale.text(message));
+  };
   let response;
   try { response = await fetch(path, config); }
-  catch (error) {
-    if (error.name === "AbortError") throw error;
-    throw new Error(SOCifyLocale.text("تعذر الاتصال. أعد المحاولة."));
-  }
+  catch (error) { await dropped(error, "تعذر الاتصال. أعد المحاولة."); }
   if (response.status === 401) {
     const ended = await response.json().catch(() => null);
     recoverSession({ idle: ended?.error?.details?.reason === "idle" });
@@ -161,10 +559,9 @@ async function api(path, options = {}) {
   let payload = null;
   if (response.status !== 204) {
     const contentType = response.headers.get("content-type") || "";
-    try {
-      if (response.ok && !contentType.includes("json")) throw new Error();
-      payload = contentType.includes("json") ? await response.json() : await response.text();
-    } catch (_) { throw new Error(SOCifyLocale.text("تعذر قراءة الرد. أعد المحاولة.")); }
+    if (response.ok && !contentType.includes("json")) throw new Error(SOCifyLocale.text("تعذر قراءة الرد. أعد المحاولة."));
+    try { payload = contentType.includes("json") ? await response.json() : await response.text(); }
+    catch (error) { await dropped(error, "تعذر قراءة الرد. أعد المحاولة."); }
   }
   if (!response.ok) {
     const renewalRequired = ["CSRF_FAILED", "CSRF_VALIDATION_FAILED"].includes(payload?.error?.code);
@@ -212,20 +609,30 @@ function emptyState(title, description, actions = []) {
   return node("div", { class: "empty" }, [node("strong", { text: title }), ...(description ? [node("p", { text: description })] : []), node("div", { class: "action-row" }, actions)]);
 }
 
+// An unbroken run this long is a hash, URL or key rather than a word: only such a cell may break inside a run.
+const LONG_TOKEN = /\S{24,}/;
+
 function table(columns, rows) {
   const head = node("thead", {}, node("tr", {}, columns.map((column) => node("th", { text: column.label, scope: "col", class: rows.some((row) => typeof (typeof column.value === "string" ? row[column.value] : undefined) === "number") ? "numeric-cell" : "" }))));
   const body = node("tbody");
   rows.forEach((row) => {
     body.append(node("tr", {}, columns.map((column) => {
       const value = typeof column.value === "function" ? column.value(row) : row[column.value];
-      return node("td", { class: typeof value === "number" ? "numeric-cell" : "" }, value instanceof Node ? value : value == null || value === "" ? "—" : String(value));
+      const text = value instanceof Node ? value.textContent : value == null ? "" : String(value);
+      const style = [typeof value === "number" ? "numeric-cell" : "", LONG_TOKEN.test(text) ? "token-cell" : ""].filter(Boolean).join(" ");
+      return node("td", { class: style }, value instanceof Node ? value : value == null || value === "" ? "—" : String(value));
     })));
   });
   return node("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": SOCifyLocale.template`جدول بيانات: ${columns.map((column) => column.label).join(SOCifyLocale.text("، "))}` }, node("table", {}, [head, body]));
 }
 
+// A label given as text, or as a node such as a meta line of separately isolated parts.
+function labelled(attributes, label) {
+  return label instanceof Node ? [attributes, label] : [{ ...attributes, text: label }, []];
+}
+
 function panel(title, content, wide = false, extra = null) {
-  return node("section", { class: `panel${wide ? " wide" : ""}` }, [node("header", { class: "panel-head" }, [node("h3", { text: title }), extra]), content]);
+  return node("section", { class: `panel${wide ? " wide" : ""}` }, [node("header", { class: "panel-head" }, [node("h3", ...labelled({}, title)), extra]), content]);
 }
 
 function stackedTable(columns, rows) {
@@ -244,15 +651,15 @@ function metric(label, value, style = "", detail = SOCifyLocale.text("من قا�
 }
 
 function button(label, handler, style = "ghost") {
-  return node("button", { type: "button", class: `button ${style}`, text: label, onclick: handler });
+  return node("button", ...labelled({ type: "button", class: `button ${style}`, onclick: handler }, label));
 }
 
 function linkedButton(label, href, style = "ghost") {
-  return node("a", { class: `button ${style}`, href, text: label });
+  return node("a", ...labelled({ class: `button ${style}`, href }, label));
 }
 
 function field(label, control, wide = false) {
-  const caption = node("span", { id: `field-label-${crypto.randomUUID()}`, text: label });
+  const caption = node("span", ...labelled({ id: `field-label-${crypto.randomUUID()}` }, label));
   const input = control.matches?.("input,select,textarea") ? control : control.querySelector?.("input,select,textarea");
   if (input && !input.hasAttribute("aria-label") && !input.hasAttribute("aria-labelledby")) input.setAttribute("aria-labelledby", caption.id);
   // A checkbox or radio reads as one line: the box first, then its label.
@@ -273,13 +680,22 @@ async function renderAudit() {
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 1000000 ? requestedPage : 1;
   const params = new URLSearchParams({...applied, page, page_size:25});
   const data = await api(`/api/audit?${params}`);
-  const labels = {login:"تسجيل الدخول",logout:"خروج",create:"إنشاء",update:"تعديل",review:"مراجعة",selection_changed:"تحديد نطاق التحقيق",case_linked:"ربط القضايا",read:"عرض",download:"تنزيل",ingest:"استقبال السجلات",ingest_retry:"إعادة إرسال السجلات",rotate_key:"تجديد مفتاح المصدر",login_throttled:"إبطاء الدخول لكثرة الأخطاء",reauthentication_limited:"تجاوز حد إعادة التحقق",case:"قضية",auth:"المصادقة",source:"مصدر السجلات",rule:"قاعدة كشف",investigation:"نطاق التحقيق",user:"عضو",auth_session:"جلسة دخول",case_evidence:"دليل",case_report:"تقرير",workspace:"مساحة العمل",success:"نجاح",denied:"مرفوض",failure:"فشل",error:"خطأ"};
-  Object.assign(labels, {decision:"القرار",approved:"معتمد",rejected:"مرفوض",events:"السجلات",alerts:"التنبيهات",fields:"الحقول",case_ids:"القضايا",case_id:"القضية",reason:"السبب"});
-  const label = value => t(labels[value] || value);
+  const label = auditLabel;
+  // Enumerated values (a decision, a state, who initiated) read as words; booleans as yes/no; times in UTC; anything
+  // else is the recorded value itself, isolated.
+  const enumerated = new Set(["decision","result","status","state","origin","verdict","role","severity","kind","mode","action","gate","from","to","previous"]);
+  const reportValueKeys = new Set(["template","language","profile","regulator","step"]);
   const detailValue = (value, key = "") => {
     if (Array.isArray(value)) return value.length ? node("ul", {}, value.map(item => node("li", {}, detailValue(item,key)))) : node("span", {text:"—"});
     if (value && typeof value === "object") return node("dl", {}, Object.entries(value).flatMap(([name, item]) => [node("dt", {text:label(name)}),node("dd", {}, detailValue(item,name))]));
-    return node("bdi", {text:["decision","result","status"].includes(key) && typeof value === "string" ? label(value) : String(value ?? "—")});
+    if (typeof value === "boolean") return node("span", {text:value ? t("نعم") : t("لا")});
+    if (typeof value === "string" && /_at$/.test(key) && Number.isFinite(Date.parse(value))) return timeNode(value);
+    // Report templates, languages, sharing profiles, regulators and regulatory steps: the same words as the case
+    // activity and custody views (autopsy_reports.js).
+    const worded = typeof value === "string" && reportValueKeys.has(key) && typeof autopsyReportValue === "function" ? autopsyReportValue(key, value) : null;
+    if (worded) return node("span", {text:worded});
+    if (typeof value === "string" && enumerated.has(key) && /^[a-z][a-z0-9_]*$/.test(value)) return node("span", {text:label(value)});
+    return node("bdi", {text:String(value ?? "—")});
   };
   const navigate = async (filters, nextPage = 1) => {
     const next = new URL(location.href);
@@ -299,14 +715,14 @@ async function renderAudit() {
   const filters = node("form", {class:"filter-row", "aria-label":t("بحث سجل التدقيق")}, [field(t("بحث"),query),field(t("العملية"),controls.action),field(t("المورد"),controls.resource),field(t("النتيجة"),controls.result),node("button", {type:"submit",class:"button ghost",text:t("بحث")}),button(t("مسح المرشحات"), () => navigate({}))]);
   filters.addEventListener("submit", event => { event.preventDefault(); navigate({q:query.value.trim(),action:controls.action.value,resource:controls.resource.value,result:controls.result.value}); });
   const columns = [
-    {label:t("الوقت"),value:row => formatTime(row.created_at)},
-    {label:t("الفاعل"),value:row => row.actor_name || t("النظام")},
+    {label:t("الوقت"),value:row => timeNode(row.created_at)},
+    {label:t("الفاعل"),value:row => row.actor_name ? node("span", {"data-user-content":"true",text:row.actor_name}) : t("النظام")},
     {label:t("العملية"),value:row => label(row.action)},
-    {label:t("المورد"),value:row => node("div", {class:"cell-title"}, [node("strong", {text:row.resource_title || label(row.resource_type)}),node("bdi", {text:row.resource_reference || (row.resource_id ? `#${row.resource_id}` : "—")})])},
+    {label:t("المورد"),value:row => node("div", {class:"cell-title"}, [node("strong", {text:row.resource_title || label(row.resource_type)}),node("bdi", {dir:"ltr",class:"cell-meta",text:row.resource_reference || (row.resource_id ? `#${row.resource_id}` : "—")})])},
     {label:t("النتيجة"),value:row => node("span", {class:`badge ${String(row.result).replace(/[^a-z_]/g, "")}`,text:label(row.result)})},
     {label:t("التفاصيل"),value:row => node("details", {class:"audit-entry-details"}, [node("summary", {text:t("تفاصيل العملية")}),node("dl", {}, [node("dt", {text:t("معرف التتبع")}),node("dd", {}, node("bdi", {text:row.correlation_id}))]),...(Object.keys(row.details).length ? [detailValue(row.details)] : [])])}
   ];
-  const pages = node("div", {class:"action-row pagination"}, node("p", {role:"status",text:SOCifyLocale.template`${data.total} عملية | الصفحة ${page}`}));
+  const pages = node("div", {class:"action-row pagination"}, node("p", {role:"status"}, metaLine([SOCifyLocale.template`${data.total} عملية`, SOCifyLocale.template`الصفحة ${page}`], "")));
   if (page > 1) pages.append(button(t("السابق"), () => navigate(applied,page - 1)));
   if (page * data.page_size < data.total) pages.append(button(t("التالي"), () => navigate(applied,page + 1)));
   const root = node("div", {class:"audit-view"}, [pageHead(t("التدقيق"),null),filters,panel(t("النشاط"),data.items.length ? table(columns,data.items) : emptyState(t("لا توجد نتائج"),null),true),pages]);
@@ -317,15 +733,18 @@ async function renderAdmin() {
   begin("admin");
   const [users, roles] = await Promise.all([api("/api/admin/users"), api("/api/admin/role-matrix")]);
   const root = node("div");
-  const userColumns = [{ label: SOCifyLocale.text("المستخدم"), value: (row) => node("div", { class: "cell-title" }, [node("strong", { text: row.name }), node("small", { text: row.email })]) }, { label: SOCifyLocale.text("الدور"), value: (row) => badge(row.role) }, { label: SOCifyLocale.text("الفريق"), value: "team" }, { label: SOCifyLocale.text("نشط"), value: (row) => row.is_active ? SOCifyLocale.text("نعم") : SOCifyLocale.text("لا") }, { label: SOCifyLocale.text("آخر دخول"), value: (row) => formatTime(row.last_login) }];
-  const roleColumns = [{ label: SOCifyLocale.text("الدور"), value: (row) => badge(row.role) }, { label: SOCifyLocale.text("الصلاحيات"), value: (row) => node("span", { text: row.permissions.join(" | ") }) }];
-  root.append(pageHead(SOCifyLocale.text("الصلاحيات"), null), node("div", { class: "panel-grid" }, [panel(SOCifyLocale.text("المستخدمون"), table(userColumns, users.items)), panel(SOCifyLocale.text("مصفوفة الصلاحيات"), table(roleColumns, roles.items))]));
+  const userColumns = [{ label: SOCifyLocale.text("المستخدم"), value: (row) => node("div", { class: "cell-title" }, [node("strong", { "data-user-content": "true", text: row.name }), row.is_delegate ? delegateBadge(row.provider_name) : node("small", { dir: "ltr", text: row.email })]) }, { label: SOCifyLocale.text("الدور"), value: (row) => node("span", { class: "badge", text: autopsyLabel(row.role) }) }, { label: SOCifyLocale.text("الفريق"), value: "team" }, { label: SOCifyLocale.text("نشط"), value: (row) => row.is_active ? SOCifyLocale.text("نعم") : SOCifyLocale.text("لا") }, { label: SOCifyLocale.text("آخر دخول"), value: (row) => timeNode(row.last_login) }];
+  const roleColumns = [{ label: SOCifyLocale.text("الدور"), value: (row) => node("span", { class: "badge", text: autopsyLabel(row.role) }) }, { label: SOCifyLocale.text("الصلاحيات"), value: (row) => node("ul", { class: "permission-list" }, row.permissions.map((name) => node("li", { text: permissionLabel(name) }))) }];
+  root.append(pageHead(SOCifyLocale.text("الصلاحيات"), null), node("div", { class: "panel-grid" }, [panel(SOCifyLocale.text("المستخدمون"), table(userColumns, users.items), true), panel(SOCifyLocale.text("مصفوفة الصلاحيات"), table(roleColumns, roles.items), true)]));
   finish(root);
 }
 
 function handleError(error) {
-  const details = error.details ? ` | ${JSON.stringify(error.details)}` : "";
-  showMessage(`${error.message || SOCifyLocale.text("حدث خطأ غير متوقع")}${details}`);
+  // An aborted request (a replaced search) is not an error the person needs to see.
+  if (error?.name === "AbortError") return;
+  const message = error.message || SOCifyLocale.text("حدث خطأ غير متوقع");
+  // Technical details are left-to-right data: kept apart from the sentence so they never reorder it.
+  showMessage(error.details ? metaLine([message, node("bdi", { dir: "ltr", text: JSON.stringify(error.details) })], "") : message);
   console.error(error.code || error.name, error.status || "", error.message);
 }
 
@@ -350,18 +769,24 @@ const navigationHeader = document.querySelector(".topbar");
 new ResizeObserver(() => {
   document.documentElement.style.setProperty("--navigation-top", `${navigationHeader.getBoundingClientRect().bottom}px`);
 }).observe(navigationHeader);
-menu.addEventListener("click", () => {
-  const open = navigationSidebar.classList.toggle("open");
+const navigationWorkspace = document.getElementById("workspace");
+// One place sets the drawer's state. Below the compact breakpoint the open drawer is modal: the page behind the shade
+// takes no focus, click or screen-reader browsing until it closes; on a wide screen nothing is ever inert.
+function syncNavigation(open) {
+  const compact = navigationCompact.matches;
+  navigationSidebar.classList.toggle("open", open);
   menu.setAttribute("aria-expanded", String(open));
-  navigationSidebar.inert = !open && navigationCompact.matches;
-  navigationShade.hidden = !open || !navigationCompact.matches;
+  navigationSidebar.inert = !open && compact;
+  navigationShade.hidden = !open || !compact;
+  navigationWorkspace.inert = Boolean(open && compact);
+}
+menu.addEventListener("click", () => {
+  const open = !navigationSidebar.classList.contains("open");
+  syncNavigation(open);
   if (open) document.querySelector(".account-menu")?.removeAttribute("open");
 });
 function closeNavigation() {
-  navigationSidebar.classList.remove("open");
-  navigationSidebar.inert = navigationCompact.matches;
-  navigationShade.hidden = true;
-  menu.setAttribute("aria-expanded", "false");
+  syncNavigation(false);
 }
 menu.addEventListener("keydown", event => {
   if (event.key !== "ArrowDown") return;

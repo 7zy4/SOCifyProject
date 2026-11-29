@@ -85,3 +85,52 @@ def test_request_approve_and_roll_back_a_simulated_isolation(app, client, login_
     finally:
         server.shutdown()
         thread.join(timeout=5)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("language", ["ar", "en"])
+def test_request_containment_from_an_indicator_and_an_asset_card(app, client, login_as, autopsy_case, database, language):
+    """ "Request containment" on an indicator or asset card opens the response tab with the form chosen for that record."""
+    app.config.update(CONTAINMENT_CONNECTORS={"edge-fw": {"kind": "webhook", "actions": list(connectors.ACTIONS)}})
+    login_as("soc_manager")
+    assert client.put("/api/containment/connectors/edge-fw", json={"enabled": True, "dry_run": True}).status_code == 200
+    login_as("analyst")
+    indicator = client.post(
+        f"/api/cases/{autopsy_case}/records/indicator",
+        json={"value": "198.51.100.40", "type": "ip", "classification": "observable", "confidence": 70, "source": "Mail gateway"},
+    )
+    asset = client.post(f"/api/cases/{autopsy_case}/records/asset", json={"name": "web-01", "type": "web_server", "role": "affected", "importance": "medium"})
+    assert indicator.status_code == 201 and asset.status_code == 201
+    app.config.update(WTF_CSRF_ENABLED=True)
+    server = make_server("127.0.0.1", 0, app)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def text(ar, en):
+        return ar if language == "ar" else en
+
+    try:
+        with sync_playwright() as playwright:
+            browser = launch_browser(playwright)
+            base = f"http://127.0.0.1:{server.server_port}"
+            context, page = _login(browser, base, "analyst@socify.local", language)
+            for path, record, action, kind in (
+                (f"/threat-intel?case_id={autopsy_case}", indicator.json["id"], "block_indicator", "ip"),
+                (f"/cases/{autopsy_case}?tab=analysis&analysis=endpoints", asset.json["id"], "isolate_host", "host"),
+            ):
+                page.goto(base + path)
+                page.locator('#workspace[aria-busy="false"]').wait_for()
+                card = page.locator(".record-card").filter(has=page.locator(f'a[href*="contain={record}"]'))
+                card.get_by_role("link", name=text("طلب احتواء", "Request containment"), exact=True).click()
+                page.wait_for_url(f"**/cases/{autopsy_case}?tab=response&contain={record}*")
+                request = page.locator("#containment details.containment-request")
+                expect(request).to_have_attribute("open", "true")
+                expect(request.locator("select[name=action]")).to_have_value(action)
+                expect(request.locator("select[name=target_type]")).to_have_value(kind)
+                expect(request.locator("select[name=target_choice]")).to_have_value(str(record))
+                expect(request.locator("textarea[name=reason]")).to_be_focused()
+                assert_accessible(page)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

@@ -1,6 +1,7 @@
 """Analysts complete documented response work with evidence and independent approval."""
 
 import json
+import re
 
 import pytest
 from playwright.sync_api import expect
@@ -27,8 +28,10 @@ def test_template_author_can_cancel_navigation_without_losing_the_draft(app, lan
         j.click("button", "حفظ إصدار مسودة")
         j.nav("القضايا")
         j.nav("الكتيبات")
-        expect(j.page.locator("article.card")).to_contain_text("Preserve the response plan")
-        expect(j.page.locator("article.card > p")).to_have_text(j.text("مسودة"))
+        # One card per playbook: its latest version's state is a badge in the card's head.
+        card = j.page.locator("article.procedure-card").filter(has_text="Preserve the response plan")
+        expect(card).to_have_count(1)
+        expect(card.locator(".procedure-card-head .badge").filter(has_text=re.compile(rf"^{j.text('مسودة')}$"))).to_have_count(1)
         result["outcomes"] = ["cancelled navigation retained template draft", "explicit save persisted the template", "saved work permitted navigation"]
 
 

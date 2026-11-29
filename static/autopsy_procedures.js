@@ -77,7 +77,7 @@ async function autopsyProcedureLibrary() {
         field(SOCifyLocale.text("العنوان"), title), field(SOCifyLocale.text("العنوان بالإنجليزية"), titleEn),
         field(SOCifyLocale.text("التفاصيل"), description), field(SOCifyLocale.text("التفاصيل بالإنجليزية"), descriptionEn),
         field(SOCifyLocale.text("المرحلة"), phase), field(SOCifyLocale.text("دور المنفذ"), role),
-        field(SOCifyLocale.text("الأدلة المطلوبة، سطر لكل دليل: النص العربي | English"), evidence, true),
+        field(metaLine([SOCifyLocale.text("الأدلة المطلوبة، سطر لكل دليل"), node("code", { dir: "auto", text: `${SOCifyLocale.text("النص العربي")} | English` })], ""), evidence, true),
         field(SOCifyLocale.text("إجراء احتواء مرتبط"), containment),
         field(SOCifyLocale.text("إلزامية"), required), field(SOCifyLocale.text("تتطلب اعتماد المدير"), approval),
       ]);
@@ -118,18 +118,63 @@ async function autopsyProcedureLibrary() {
     });
     root.append(panel(SOCifyLocale.text("إنشاء إصدار جديد"), form, true));
   }
+  // One card per playbook: its newest version with its steps and actions, earlier versions folded under it, and a
+  // search over names and step titles. A long library stays scannable instead of a stack of near-identical cards.
+  const groups = new Map();
   for (const template of library.items) {
+    if (!groups.has(template.name)) groups.set(template.name, []);
+    groups.get(template.name).push(template);
+  }
+  for (const versions of groups.values()) versions.sort((a, b) => b.version - a.version);
+  const publish = (template) => button(SOCifyLocale.text("اعتماد ونشر هذا الإصدار"), async () => { try { await api(`/api/autopsy/procedures/${template.id}/publish`, { method: "POST", body: {} }); await autopsyProcedureLibrary(); } catch (error) { handleError(error); } }, "primary compact");
+  const copy = (template) => button(SOCifyLocale.text("إنشاء إصدار قابل للتعديل من هذا القالب"), () => copyTemplate(template), "ghost compact");
+  const versionTags = (template) => [
+    node("span", { class: "badge", text: SOCifyLocale.template`الإصدار ${template.version}` }),
+    node("span", { class: "badge", text: autopsyLabel(template.state) }),
+    template.pack_key ? node("span", { class: "badge", dir: "ltr", text: `SOCify ${template.pack_version}` }) : null,
+  ].filter(Boolean);
+  const cards = [];
+  for (const [name, versions] of groups) {
+    const [latest, ...earlier] = versions;
     const card = node("article", { class: "card procedure-card" }, [
-      node("h3", { text: SOCifyLocale.template`${procedureName(template)} | الإصدار ${template.version}` }),
-      node("p", { text: template.pack_key ? `${autopsyLabel(template.state)} | SOCify ${template.pack_version}` : autopsyLabel(template.state) }),
+      node("div", { class: "procedure-card-head" }, [node("h3", { text: procedureName(latest) }), node("div", { class: "tag-list" }, versionTags(latest))]),
     ]);
-    if (template.details?.summary && procedurePair(template.details.summary)) card.append(node("div", { class: "procedure-summary", text: procedurePair(template.details.summary) }));
-    card.append(node("ol", {}, template.steps.map((step) => node("li", { text: `${procedureTitle(step)} | ${autopsyLabel(step.phase)} | ${autopsyLabel(step.role)}${step.containment ? ` | ${procedureContainment[step.containment]?.() || step.containment}` : ""}` }))));
-    const escalation = procedureEscalation(template.details?.escalate);
+    if (latest.details?.summary && procedurePair(latest.details.summary)) card.append(node("div", { class: "procedure-summary", text: procedurePair(latest.details.summary) }));
+    card.append(node("ol", { class: "procedure-outline" }, latest.steps.map((step) => node("li", {}, [
+      node("span", { class: "procedure-outline-title", text: procedureTitle(step) }),
+      metaLine([autopsyLabel(step.phase), autopsyLabel(step.role), step.containment ? procedureContainment[step.containment]?.() || step.containment : null]),
+    ]))));
+    const escalation = procedureEscalation(latest.details?.escalate);
     if (escalation) card.append(escalation);
-    if (library.can_manage && template.state === "draft") card.append(button(SOCifyLocale.text("اعتماد ونشر هذا الإصدار"), async () => { try { await api(`/api/autopsy/procedures/${template.id}/publish`, { method: "POST", body: {} }); await autopsyProcedureLibrary(); } catch (error) { handleError(error); } }));
-    if (library.can_manage) card.append(button(SOCifyLocale.text("إنشاء إصدار قابل للتعديل من هذا القالب"), () => copyTemplate(template)));
-    root.append(card);
+    if (library.can_manage) card.append(node("div", { class: "action-row" }, [latest.state === "draft" ? publish(latest) : null, copy(latest)].filter(Boolean)));
+    if (earlier.length) {
+      card.append(node("details", { class: "procedure-history" }, [
+        node("summary", { text: SOCifyLocale.template`الإصدارات السابقة (${earlier.length})` }),
+        node("ul", {}, earlier.map((template) => node("li", {}, [
+          node("div", { class: "tag-list" }, versionTags(template)),
+          node("span", { class: "cell-meta", text: SOCifyLocale.template`${template.steps.length} خطوة` }),
+          library.can_manage ? node("div", { class: "action-row" }, [template.state === "draft" ? publish(template) : null, copy(template)].filter(Boolean)) : null,
+        ].filter(Boolean)))),
+      ]));
+    }
+    card.dataset.search = [name, latest.name_en || "", ...latest.steps.flatMap((step) => [step.title, step.title_en || ""])].join(" ").toLocaleLowerCase();
+    cards.push(card);
+  }
+  if (cards.length) {
+    const search = node("input", { type: "search", name: "playbook", maxlength: 120, autocomplete: "off" });
+    const count = node("p", { class: "cell-meta", role: "status" });
+    const list = node("div", { class: "procedure-library" }, cards);
+    const empty = node("p", { class: "panel-caption", hidden: true, text: SOCifyLocale.text("لا يوجد كتيب مطابق") });
+    const apply = () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      let shown = 0;
+      for (const card of cards) { card.hidden = Boolean(query) && !card.dataset.search.includes(query); shown += card.hidden ? 0 : 1; }
+      count.textContent = SOCifyLocale.template`${shown} من ${cards.length} كتيب`;
+      empty.hidden = shown > 0;
+    };
+    search.addEventListener("input", apply);
+    apply();
+    root.append(node("div", { class: "filter-row procedure-filter" }, [field(SOCifyLocale.text("بحث في الكتيبات"), search), count]), list, empty);
   }
   finish(root);
 }
@@ -159,12 +204,12 @@ window.SOCifyAutopsy.procedures = async (caseId) => {
   }
   const canContain = open && permission("cases.update") && window.SOCifyContainment?.focus;
   for (const record of records.items) {
-    const card = node("article", { class: "card" }, node("h3", { text: SOCifyLocale.template`${procedureName(record.payload)} | الإصدار ${record.payload.template_version}` }));
+    const card = node("article", { class: "card" }, node("h3", {}, metaLine([node("bdi", { dir: "auto", "data-user-content": true, text: procedureName(record.payload) }), SOCifyLocale.template`الإصدار ${record.payload.template_version}`], "")));
     if (record.payload.summary && procedurePair(record.payload.summary)) card.append(node("div", { class: "procedure-summary", text: procedurePair(record.payload.summary) }));
     const escalation = procedureEscalation(record.payload.escalate);
     if (escalation) card.append(escalation);
     record.payload.steps.forEach((step, index) => {
-      const row = node("div", { class: "procedure-step" }, [node("h4", { text: `${index + 1}. ${procedureTitle(step)}` }), node("p", { text: procedureDescription(step) }), node("p", { text: `${autopsyLabel(step.status)} | ${autopsyLabel(step.role)}${step.required ? SOCifyLocale.text(" | إلزامية") : ""}${step.approval_required ? SOCifyLocale.text(" | اعتماد المدير") : ""}` })]);
+      const row = node("div", { class: "procedure-step" }, [node("h4", { text: `${index + 1}. ${procedureTitle(step)}` }), node("p", { text: procedureDescription(step) }), node("p", {}, metaLine([autopsyLabel(step.status), autopsyLabel(step.role), step.required ? SOCifyLocale.text("إلزامية") : null, step.approval_required ? SOCifyLocale.text("اعتماد المدير") : null], ""))]);
       const evidenceList = procedureEvidence(step);
       if (evidenceList) row.append(evidenceList);
       const outcome = node("dl", { class: "procedure-result" });
@@ -177,7 +222,7 @@ window.SOCifyAutopsy.procedures = async (caseId) => {
             const details = node("dl", { class: "procedure-result" }, [
               node("dt", { text: SOCifyLocale.text("الدليل") }), node("dd", {}, node("bdi", { text: item.title })),
               node("dt", { text: "SHA-256" }), node("dd", {}, node("bdi", { text: item.sha256 })),
-              node("dt", { text: SOCifyLocale.text("أضيف") }), node("dd", { text: formatTime(item.added_at) }),
+              node("dt", { text: SOCifyLocale.text("أضيف") }), node("dd", {}, timeNode(item.added_at)),
             ]);
             if (item.content_available && permission("evidence.download")) details.append(node("dt", { text: SOCifyLocale.text("الأصل") }), node("dd", {}, linkedButton(SOCifyLocale.text("تنزيل الأصل"), `/api/incidents/${caseId}/evidence/${step.evidence_id}/content`)));
             autopsyModal(SOCifyLocale.text("الدليل المرتبط"), details);

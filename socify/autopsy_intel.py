@@ -261,6 +261,15 @@ def import_bundle():
             ],
         )
         result = {"id": identifier, "sha256": digest, "entries": len(entries), "state": "inactive"}
+        from .audit import record_audit
+
+        record_audit(
+            get_db(),
+            "import",
+            "local_intelligence",
+            identifier,
+            details={"format": data["format"], "version": version, "count": len(entries), "sha256": digest},
+        )
         if request_key is not None:
             get_db().execute(
                 "INSERT INTO intelligence_import_receipts(workspace_id,actor_id,request_key,request_hash,response,created_at) VALUES (?,?,?,?,?,?)",

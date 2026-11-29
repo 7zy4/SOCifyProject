@@ -12,7 +12,8 @@ window.SOCifyWorkspace = (() => {
     const header = document.querySelector("[data-investigation-context]");
     if (header) {
       header.hidden = !selection.required;
-      header.replaceChildren(node("span", {class:"scope-caption",text:t("القضية")}));
+      // The sidebar group label above ("Active case") names this control; a caption here would repeat it.
+      header.replaceChildren();
       if (selection.items.length) {
         const control = node("select", {"aria-label":t("القضية النشطة")}, selection.items.map(item => node("option", {value:item.id,selected:item.id === active.id,text:`${item.reference} | ${item.title}`})));
         control.addEventListener("change", () => {
@@ -35,7 +36,7 @@ window.SOCifyWorkspace = (() => {
             return;
           }
           const content = node("div", {class:"panel-body account-options"}, node("p", {class:"notice",text:t("بيئة تجربة معزولة | تبديل الحساب يمسح نطاق التحقيق")}));
-          for (const user of data.items) content.append(button(`${user.name} | ${autopsyLabel(user.role)}`, async () => {
+          for (const user of data.items) content.append(button(metaLine([node("bdi", { "data-user-content": "true", text: user.name }), autopsyLabel(user.role)], ""), async () => {
             try { await api("/api/demo/switch", {method:"POST",body:{user_id:user.id}}); location.assign("/cases"); }
             catch (error) { handleError(error); }
           }));
@@ -90,14 +91,17 @@ window.SOCifyWorkspace = (() => {
       try { await select([...chosen.keys()]); }
       catch (error) { handleError(error); submit.disabled = chosen.size === 0; }
     }, "primary");
+    // The selection strip sits in the page flow above the cards and only while something is chosen: a floating bar
+    // would cover whichever card scrolls beneath it.
+    const bar = node("div", {class:"case-chooser-bar", hidden:true}, [status, selected, submit]);
     const update = () => {
       submit.disabled = chosen.size === 0;
-      status.replaceChildren(t("المختارة") + " ",node("bdi", {text:`${chosen.size} / 2`}));
-      selected.hidden = chosen.size === 0;
+      bar.hidden = chosen.size === 0;
+      status.replaceChildren(t("المختارة") + " ",node("bdi", {dir:"ltr",text:`${chosen.size} / 2`}));
       selected.replaceChildren(...[...chosen.values()].map(item => {
         const remove = button(t("إلغاء الاختيار"), () => { chosen.delete(item.id); update(); }, "ghost compact");
         remove.setAttribute("aria-label", `${t("إلغاء الاختيار")}: ${item.title}`);
-        return node("li", {}, [node("span", {}, [node("bdi", {text:item.reference}),node("strong", {text:item.title})]),remove]);
+        return node("li", {}, [node("span", {}, [node("bdi", {class:"case-reference",dir:"ltr",text:item.reference}),node("strong", {"data-user-content":"true",text:item.title})]),remove]);
       }));
       body.querySelectorAll("input[type=checkbox]").forEach(input => {
         const item = items.find(value => value.id === Number(input.value));
@@ -109,8 +113,12 @@ window.SOCifyWorkspace = (() => {
     for (const item of items) {
       const input = node("input", {type:"checkbox",value:item.id,checked:chosen.has(item.id),"aria-label":item.title});
       input.addEventListener("change", () => { if (input.checked) chosen.set(item.id, item); else chosen.delete(item.id); update(); });
-      const label = node("label", {class:"case-selection-label"}, [input,node("span", {}, [node("bdi", {text:item.reference}),node("strong", {text:item.title}),item.approval?.state && item.approval.state !== "approved" ? node("small", {text:approvalLabel(item.approval.state)}) : null])]);
-      const card = node("article", {class:"case-selection-card"},[label,node("div", {class:"case-card-facts"},[autopsyBadge(item.status, "case"),autopsyBadge(item.severity),personChip(item.assignee_name)]),linkedButton(t("فتح"),`/cases/${item.id}`,"ghost compact")]);
+      // Three zones: what the case is, its facts with the regulatory deadline slot, and the action pinned to the bottom,
+      // so every card in a row ends on the same line whatever its title length or badges.
+      const label = node("label", {class:"case-selection-label"}, [input,node("span", {}, [node("bdi", {class:"case-reference",dir:"ltr",text:item.reference}),node("strong", {"data-user-content":"true",text:item.title}),item.approval?.state && item.approval.state !== "approved" ? node("small", {text:approvalLabel(item.approval.state)}) : null])]);
+      const facts = node("div", {class:"case-card-facts"},[autopsyBadge(item.status, "case"),autopsyBadge(item.severity),personChip(item.assignee_name)]);
+      const deadline = node("div", {class:"case-card-sla","data-case-sla":""});
+      const card = node("article", {class:"case-selection-card","data-case-id":item.id},[label,facts,deadline,node("div", {class:"case-card-foot"}, linkedButton(t("فتح"),`/cases/${item.id}`,"ghost compact"))]);
       if (item.approval?.state !== "approved") { input.disabled = true; card.classList.add("case-selection-locked"); }
       body.append(card);
     }
@@ -118,7 +126,7 @@ window.SOCifyWorkspace = (() => {
     // Pending requests remain disabled even when the two-case limit changes.
     for (const input of body.querySelectorAll(".case-selection-locked input")) input.disabled = true;
     if (!items.length) body.append(emptyState(t("لا توجد نتائج"), null));
-    return node("section", {class:"case-chooser","aria-label":t("مساحة التحقيق")},[node("div", {class:"case-chooser-bar"},[status,submit]),selected,body]);
+    return node("section", {class:"case-chooser","aria-label":t("مساحة التحقيق")},[bar,body]);
   }
   function relationship(current) {
     if (!current.can_review_request) return null;
