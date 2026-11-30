@@ -4,11 +4,11 @@ import threading
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from socify.security import totp_code
-from tests.e2e.browser_helpers import launch_browser
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -18,7 +18,7 @@ def test_local_intelligence_sigma_library_case_workflow_capsule_and_mfa_browser(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             errors = []
@@ -109,8 +109,9 @@ def test_local_intelligence_sigma_library_case_workflow_capsule_and_mfa_browser(
             team = page.evaluate("async () => await api('/api/team')")
             manager_name = next(member["name"] for member in team["members"] if member["role"] == "soc_manager")
             analyst_name = next(member["name"] for member in team["members"] if member["role"] == "analyst")
-            handoff.locator("input[name=from_user]").fill(manager_name + " | مدير الفريق")
-            handoff.locator("input[name=to_user]").fill(analyst_name + " | محلل")
+            # A member is offered as "name | role title"; the titles come from the interface's own role catalogue.
+            handoff.locator("input[name=from_user]").fill(manager_name + " | " + page.evaluate("autopsyLabel('soc_manager')"))
+            handoff.locator("input[name=to_user]").fill(analyst_name + " | " + page.evaluate("autopsyLabel('analyst')"))
             handoff.locator("input[name=reason]").fill("Scheduled shift transfer with retained prior access")
             handoff.get_by_role("button", name="حفظ", exact=True).click()
             page.get_by_role("cell", name="المناوبة السابقة", exact=True).wait_for()
@@ -143,12 +144,14 @@ def test_local_intelligence_sigma_library_case_workflow_capsule_and_mfa_browser(
             dialog.get_by_role("button", name="حفظ", exact=True).click()
             page.get_by_text("Branch hypothesis to verify", exact=False).wait_for()
             page.locator(".case-tabs").get_by_role("link", name="الاستجابة", exact=True).click()
-            workflow = page.locator("section.panel").filter(has=page.get_by_role("heading", name="SLA وجمع الأدلة ومراجعة ما بعد الحادثة", exact=True))
+            workflow = page.locator("section.panel").filter(
+                has=page.get_by_role("heading", name="مهلة الاستجابة وجمع الأدلة ومراجعة ما بعد الحادثة", exact=True)
+            )
             sla = workflow.locator("form").filter(has=page.locator("input[name=minutes]"))
             sla.locator("input[name=minutes]").fill("120")
             sla.locator("input[name=reason]").fill("Internal response target")
             sla.get_by_role("button", name="حفظ", exact=True).click()
-            workflow.get_by_role("button", name="إيقاف SLA مؤقتًا", exact=True).wait_for()
+            workflow.get_by_role("button", name="إيقاف مهلة الاستجابة مؤقتًا", exact=True).wait_for()
             page.evaluate(
                 "async id => { for (const status of ['investigating','awaiting_review']) { const c=await api(`/api/cases/${id}`); await api(`/api/cases/${id}/transitions`,{method:'POST',body:{version:c.version,status,reason:'Synthetic response workflow ready for review'}}); } }",
                 case_id,
@@ -213,7 +216,7 @@ def test_restricted_batch_browser_retains_case_navigation_without_indirect_discl
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 390, "height": 900})
             errors = []

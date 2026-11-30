@@ -22,14 +22,7 @@ window.SOCifyMssp = (() => {
     catch (error) { handleError(error); }
   }
 
-  // A translated sentence whose {0}, {1} placeholders take nodes: a team name goes in as its own isolate, so a Latin
-  // client or provider name keeps its place in an Arabic sentence, and the sentence stays one catalogue entry.
-  function filled(sentence, values) {
-    return sentence.split(/(\{\d+\})/).filter(Boolean).map((part) => {
-      const slot = /^\{(\d+)\}$/.exec(part);
-      return slot ? values[Number(slot[1])] : part;
-    });
-  }
+  const filled = sentenceNodes;
   const teamName = (value) => node("bdi", { "data-user-content": "true", text: value });
 
   // The banner while acting in a client team. Whether the session acts for a client comes from the signed-in account
@@ -83,7 +76,7 @@ window.SOCifyMssp = (() => {
     ]))) : node("p", { class: "panel-caption", text: t("لا توجد قضايا حرجة أو عالية مفتوحة") });
     const load = Object.entries(item.load);
     return node("article", { class: "card mssp-tenant", "data-client-name": String(item.name || "").toLocaleLowerCase() }, [
-      node("div", { class: "mssp-tenant-head" }, [node("h3", { "data-user-content": "true", text: item.name }), node("span", { class: "badge", text: roleLabel(item.role) })]),
+      node("div", { class: "mssp-tenant-head" }, [node("h3", { "data-user-content": "true", text: item.name }), roleBadge(item.role)]),
       node("div", { class: "mssp-metrics" }, [
         metric(t("قضايا مفتوحة"), item.open_cases),
         metric(t("حرجة"), item.critical_cases, item.critical_cases ? "critical" : ""),
@@ -123,7 +116,7 @@ window.SOCifyMssp = (() => {
         current.grants.length ? stackedTable([
           { label: t("العميل"), value: (item) => node("span", { "data-user-content": "true", text: tenantName(item.tenant_workspace_id) }) },
           { label: t("العضو"), value: (item) => node("span", { "data-user-content": "true", text: item.user_name }) },
-          { label: t("الدور"), value: (item) => roleLabel(item.role) },
+          { label: t("الدور"), value: (item) => roleBadge(item.role) },
           { label: t("منذ"), value: (item) => timeNode(item.granted_at) },
           { label: t("إجراء"), value: (item) => button(t("إلغاء الصلاحية"), async () => {
             if (!window.confirm(t("يتوقف الحساب المرتبط وتنتهي جلساته فورًا. هل تريد المتابعة؟"))) return;

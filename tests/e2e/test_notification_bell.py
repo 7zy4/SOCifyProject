@@ -4,10 +4,10 @@ import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -28,7 +28,7 @@ def test_an_assignment_reaches_the_bell_and_opens_the_case(app, client, login_as
         return ar if language == "ar" else en
 
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": 1440, "height": 1000})
             page.set_default_timeout(15000)

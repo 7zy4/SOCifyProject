@@ -31,6 +31,15 @@ ACTIONS: dict[str, dict[str, Any]] = {
     "quarantine_artifact": {"targets": ("sha1", "sha256"), "d3fend": ("D3-FR", "File Removal (closest)")},
 }
 KINDS = ("wazuh", "microsoft", "webhook")
+# Rollbacks a connector kind cannot carry out itself: a person does them on the vendor's console. SOCify neither queues
+# nor simulates them (socify.containment.rollback), and the stored rollback plan says so.
+MANUAL_ROLLBACK = frozenset({("microsoft", "quarantine_artifact")})
+
+
+def rollback_manual(kind: str, action: str) -> bool:
+    return (kind, action) in MANUAL_ROLLBACK
+
+
 # Identifiers the remote system returns are placed in later URLs, so they are checked as strictly as user input.
 REMOTE_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
 WAZUH_AGENT = re.compile(r"[0-9]{3,6}")

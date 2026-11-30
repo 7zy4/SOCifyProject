@@ -105,7 +105,7 @@ QUICK_REPORT_QUESTIONS: list[dict[str, Any]] = [
             {"value": "indicators_added_to_watchlist_and_block", "label": "أُضيفت المؤشرات لقائمة المراقبة وأوصي بالحظر الفوري (Watchlisted & Block Requested)"},
             {"value": "host_isolated_or_account_disabled", "label": "تم عزل الجهاز أو تجميد الحساب المتأثر (Host Isolated / Account Disabled)"},
             {"value": "monitoring_enhanced", "label": "تعزيز المراقبة دون حاجة لعزل فوري (Enhanced Monitoring)"},
-            {"value": "pending_manager_authorization", "label": "بانتظار توجيه واعتماد مدير مركز العمليات (Pending SOC Manager Approval)"},
+            {"value": "pending_manager_authorization", "label": "بانتظار توجيه واعتماد مدير الأمن السيبراني (Pending Cybersecurity Manager Approval)"},
             {"value": "no_action_needed", "label": "لا يلزم إجراء احتواء (No Containment Needed)"},
             {"value": "not_performed_pending_evidence", "label": "لم يُنفذ احتواء بانتظار الأدلة (No Containment Performed - Awaiting Evidence)"},
         ],
@@ -569,7 +569,7 @@ def acknowledge_escalated_report(case_id: int):
     from .autopsy_reports import closure_readiness, record_case_transition
 
     if not _is_manager_user():
-        return error_response("FORBIDDEN", "اعتماد التقارير المصعدة مخصص لمدير مركز العمليات (SOC Manager)", 403)
+        return error_response("FORBIDDEN", "اعتماد التقارير المصعدة مخصص لمدير الأمن السيبراني", 403)
     case = _case_row(case_id)
     if not case:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)

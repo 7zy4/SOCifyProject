@@ -8,10 +8,9 @@ import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 
 PROBE = """async () => {
   const outcome = (request) => {
@@ -67,7 +66,7 @@ def test_dropped_requests_wait_for_the_page_to_stay(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA")
             # Registered before the page's own scripts, like drafts.js: a held-back navigation is prevented before the

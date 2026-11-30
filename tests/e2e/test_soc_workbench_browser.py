@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
 from tests.integration.test_soc_workbench import alert, message
 
 
@@ -19,7 +19,7 @@ def test_soc_triage_case_tools_email_and_immediate_report_permissions(app, datab
     output = Path("work/soc-console/previews")
     output.mkdir(parents=True, exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             page.add_init_script("if (!localStorage.getItem('socify-interface-language')) localStorage.setItem('socify-interface-language','en')")

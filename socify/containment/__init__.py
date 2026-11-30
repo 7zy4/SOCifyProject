@@ -17,6 +17,7 @@ Rules that hold everywhere:
 
 import hashlib
 import json
+import logging
 import sqlite3
 from typing import Any
 
@@ -30,6 +31,7 @@ from ..validation import ValidationError
 from . import connectors
 
 containment_api = Blueprint("containment", __name__)
+logger = logging.getLogger(__name__)
 
 MANAGER_ROLES = {"soc_manager", "admin"}
 CRITICAL = {"high", "critical"}
@@ -81,12 +83,34 @@ CREATE TABLE IF NOT EXISTS containment_actions (
 CREATE INDEX IF NOT EXISTS idx_containment_case ON containment_actions(case_id, id);
 CREATE INDEX IF NOT EXISTS idx_containment_pending ON containment_actions(workspace_id, state)
 """
+# One open request per action and target in a case. The request path checks it inside its write transaction; the index
+# holds it for any other writer too.
+ACTIVE_UNIQUE = """CREATE UNIQUE INDEX IF NOT EXISTS idx_containment_active_unique ON containment_actions(case_id, action, lower(target_value))
+WHERE state IN ('pending_approval', 'approved', 'executing')"""
+# The rollback plan is stored as the action's key (":manual" when the connector cannot roll it back) and worded in the
+# reader's language where it is shown. Earlier versions stored these English sentences.
+LEGACY_PLANS = {
+    "Release the host from isolation (unisolate) once eradication is verified.": "isolate_host",
+    "Re-enable the account after a password reset and MFA re-registration; sessions stay revoked.": "disable_user_and_revoke_sessions",
+    "Remove the block indicator once the threat is closed or if it causes false positives.": "block_indicator",
+    "Restore the file from quarantine by hand on the endpoint console if it proves benign.": "quarantine_artifact",
+}
+MANUAL_SUFFIX = " Rollback is manual for this action."
 
 
 def migrate(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA.split(";"):
         if statement.strip():
             connection.execute(statement)
+    for sentence, key in LEGACY_PLANS.items():
+        connection.execute("UPDATE containment_actions SET rollback_plan = ? WHERE rollback_plan = ?", (key, sentence))
+        connection.execute("UPDATE containment_actions SET rollback_plan = ? WHERE rollback_plan = ?", (f"{key}:manual", sentence + MANUAL_SUFFIX))
+    try:
+        connection.execute(ACTIVE_UNIQUE)
+    except sqlite3.IntegrityError:
+        # Two open requests for one target, filed before requests were checked inside their transaction. Nothing is
+        # cancelled behind the team's back: the index is created at a later start, once a manager has decided them.
+        logger.warning("containment: duplicate open requests exist; the one-open-request index waits until they are decided")
 
 
 def _text(value: object, limit: int, minimum: int = 0, message: str = "النص أطول أو أقصر من المسموح") -> str:
@@ -143,7 +167,7 @@ def catalog_view():
 def configure_connector(name: str):
     user = current_user() or {}
     if not _manager(user):
-        return error_response("PERMISSION_DENIED", "تفعيل موصلات الاحتواء لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "تفعيل موصلات الاحتواء لمدير الأمن السيبراني", 403)
     if name not in (current_app.config.get("CONTAINMENT_CONNECTORS") or {}):
         return error_response("CONNECTOR_NOT_FOUND", "الموصل غير معرّف في إعدادات الخادم", 404)
     data = request.get_json(silent=True)
@@ -157,7 +181,8 @@ def configure_connector(name: str):
             (workspace_id(), name, int(data["enabled"]), int(data["dry_run"]), actor_id(), iso_now()),
         )
         record_audit(get_db(), "configure", "containment_connector", name, details=data)
-    return jsonify(_catalog_view(workspace_id()))
+    # The same shape as reading the catalogue, so the page can redraw from the answer.
+    return jsonify({**_catalog_view(workspace_id()), "can_manage": _manager(user)})
 
 
 # Requests -------------------------------------------------------------------------------------------------------
@@ -208,15 +233,16 @@ def _blast_radius(case_id: int, workspace: int, target_type: str, value: str, re
     return criticality, radius
 
 
+def _importance(row: sqlite3.Row) -> str:
+    """The higher of the importance recorded with the request and the target's importance in the case now."""
+    current_record = _matching_record(int(row["case_id"]), row["target_value"])
+    current = _blast_radius(int(row["case_id"]), int(row["workspace_id"]), row["target_type"], row["target_value"], current_record)[0]
+    return max(row["criticality"], current, key=lambda value: IMPORTANCE_RANK.get(value, 0))
+
+
 def _rollback_plan(action: str, connector_kind: str) -> str:
-    plans = {
-        "isolate_host": "Release the host from isolation (unisolate) once eradication is verified.",
-        "disable_user_and_revoke_sessions": "Re-enable the account after a password reset and MFA re-registration; sessions stay revoked.",
-        "block_indicator": "Remove the block indicator once the threat is closed or if it causes false positives.",
-        "quarantine_artifact": "Restore the file from quarantine by hand on the endpoint console if it proves benign.",
-    }
-    manual = connector_kind == "microsoft" and action == "quarantine_artifact"
-    return plans[action] + (" Rollback is manual for this action." if manual else "")
+    """The plan's key: the action, marked ":manual" when this connector kind cannot roll it back (the interface words it)."""
+    return f"{action}:manual" if connectors.rollback_manual(connector_kind, action) else action
 
 
 def _view(row: sqlite3.Row) -> dict[str, Any]:
@@ -292,10 +318,6 @@ def request_action(case_id: int):
         reason = _text(data.get("reason"), 1000, 10, "اكتب سبب الطلب (10 محارف على الأقل)")
     except ValidationError as exc:
         return error_response("INVALID_CONTAINMENT_REQUEST", exc.public_message, 422)
-    connector = next((entry for entry in team_connectors(workspace_id()) if entry["name"] == connector_name), None)
-    if connector is None or not connector["enabled"] or action not in connector["actions"]:
-        return error_response("CONNECTOR_UNAVAILABLE", "الموصل غير مفعّل للفريق أو لا يدعم هذا الإجراء", 409)
-    record = _matching_record(case_id, target_value)
     if data.get("record_id") is not None:
         # A chosen record must be the target itself, so a low-importance record cannot stand in for a critical asset.
         chosen = (
@@ -308,19 +330,25 @@ def request_action(case_id: int):
         payload = json.loads(chosen["payload"])
         if str(payload.get("name") or payload.get("value") or "").lower() != target_value.lower():
             return error_response("INVALID_CONTAINMENT_REQUEST", "السجل المختار لا يطابق الهدف", 422)
-    duplicate = (
-        get_db()
-        .execute(
-            "SELECT id FROM containment_actions WHERE case_id = ? AND action = ? AND lower(target_value) = lower(?) AND state IN ('pending_approval', 'approved', 'executing')",
-            (case_id, action, target_value),
-        )
-        .fetchone()
-    )
-    if duplicate:
-        return error_response("CONTAINMENT_DUPLICATE", "يوجد طلب مفتوح للإجراء نفسه على الهدف نفسه", 409, {"action_id": duplicate["id"]})
-    criticality, radius = _blast_radius(case_id, workspace_id(), str(target_type), target_value, record)
     now = iso_now()
+    # The connector, the open-request check and the insert share one write transaction: two requests sent at once for the
+    # same target cannot both pass, and a connector switched off meanwhile is seen.
     with transaction():
+        connector = next((entry for entry in team_connectors(workspace_id()) if entry["name"] == connector_name), None)
+        if connector is None or not connector["enabled"] or action not in connector["actions"]:
+            return error_response("CONNECTOR_UNAVAILABLE", "الموصل غير مفعّل للفريق أو لا يدعم هذا الإجراء", 409)
+        duplicate = (
+            get_db()
+            .execute(
+                "SELECT id FROM containment_actions WHERE case_id = ? AND action = ? AND lower(target_value) = lower(?) AND state IN ('pending_approval', 'approved', 'executing')",
+                (case_id, action, target_value),
+            )
+            .fetchone()
+        )
+        if duplicate:
+            return error_response("CONTAINMENT_DUPLICATE", "يوجد طلب مفتوح للإجراء نفسه على الهدف نفسه", 409, {"action_id": duplicate["id"]})
+        record = _matching_record(case_id, target_value)
+        criticality, radius = _blast_radius(case_id, workspace_id(), str(target_type), target_value, record)
         action_id = inserted_id(
             get_db().execute(
                 """INSERT INTO containment_actions(workspace_id, case_id, connector, action, target_type, target_value, host, record_id, criticality,
@@ -410,7 +438,7 @@ def decide(action_id: int):
     if row is None:
         return error_response("CONTAINMENT_NOT_FOUND", "طلب الاحتواء غير موجود", 404)
     if not _manager(user):
-        return error_response("PERMISSION_DENIED", "اعتماد الاحتواء لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "اعتماد الاحتواء لمدير الأمن السيبراني", 403)
     if row["requested_by"] == user["id"]:
         return error_response("CONTAINMENT_SELF_APPROVAL", "لا يعتمد صاحب الطلب طلبه؛ يلزم مدير آخر", 403)
     data = request.get_json(silent=True)
@@ -420,39 +448,44 @@ def decide(action_id: int):
         reason = _text(data.get("reason"), 1000, 3 if data["decision"] == "reject" else 0)
     except ValidationError:
         return error_response("INVALID_CONTAINMENT_DECISION", "اكتب سبب الرفض", 422)
-    # Importance as recorded now: an asset raised to critical after the request still needs the password.
-    current_record = _matching_record(int(row["case_id"]), row["target_value"])
-    current = _blast_radius(int(row["case_id"]), int(row["workspace_id"]), row["target_type"], row["target_value"], current_record)[0]
-    importance = max(row["criticality"], current, key=lambda value: IMPORTANCE_RANK.get(value, 0))
-    if data["decision"] == "approve" and importance in CRITICAL:
+    approve = data["decision"] == "approve"
+    importance = _importance(row)
+    verified = False
+    if approve and importance in CRITICAL:
         if _reauthentication_blocked(user["id"]):
             return _reauthentication_limited(user["id"])
         stored = get_db().execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
         if not _password_matches(data.get("current_password"), stored["password_hash"] if stored else None):
             return _reauthentication_failed(user["id"], "REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
         _record_reauthentication(user["id"], True)
-    # The connector as the team has it now: a connector switched off or back to simulation after the request was
-    # filed must not run live on an old approval.
-    connector = next((item for item in team_connectors(int(row["workspace_id"])) if item["name"] == row["connector"]), None)
-    if data["decision"] == "approve" and (connector is None or not connector["enabled"] or row["action"] not in connector["actions"]):
-        return error_response("CONTAINMENT_CONNECTOR_DISABLED", "الموصل غير مفعّل للفريق الآن؛ لا يمكن اعتماد الطلب", 409)
-    dry_run = int(bool(row["dry_run"]) or bool(connector and connector["dry_run"]))
-    if data["decision"] == "approve" and not dry_run and not current_app.config.get("EGRESS_ENABLED"):
-        return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ لا يمكن تنفيذ إجراء حقيقي. فعّل المحاكاة أو اطلب من مسؤول الخادم تفعيل الإرسال", 409)
+        verified = True
     now = iso_now()
     with transaction():
-        target = "approved" if data["decision"] == "approve" else "rejected"
+        # Read again inside the write transaction: the asset's importance and the team's connector as they stand at
+        # the decision, not as they stood before the password check.
+        importance = _importance(row)
+        if approve and importance in CRITICAL and not verified:
+            return error_response("REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
+        # A connector switched off or back to simulation after the request was filed must not run live on an old approval.
+        connector = next((item for item in team_connectors(int(row["workspace_id"])) if item["name"] == row["connector"]), None)
+        if approve and (connector is None or not connector["enabled"] or row["action"] not in connector["actions"]):
+            return error_response("CONTAINMENT_CONNECTOR_DISABLED", "الموصل غير مفعّل للفريق الآن؛ لا يمكن اعتماد الطلب", 409)
+        dry_run = int(bool(row["dry_run"]) or bool(connector and connector["dry_run"]))
+        if approve and not dry_run and not current_app.config.get("EGRESS_ENABLED"):
+            return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ لا يمكن تنفيذ إجراء حقيقي. فعّل المحاكاة أو اطلب من مسؤول الخادم تفعيل الإرسال", 409)
+        target = "approved" if approve else "rejected"
         changed = (
             get_db()
             .execute(
-                "UPDATE containment_actions SET state = ?, decided_by = ?, decided_at = ?, decision_reason = ?, dry_run = ?, updated_at = ? WHERE id = ? AND state = 'pending_approval'",
-                (target, user["id"], now, reason or None, dry_run, now, action_id),
+                "UPDATE containment_actions SET state = ?, decided_by = ?, decided_at = ?, decision_reason = ?, dry_run = ?, criticality = ?, updated_at = ? "
+                "WHERE id = ? AND state = 'pending_approval'",
+                (target, user["id"], now, reason or None, dry_run, importance, now, action_id),
             )
             .rowcount
         )
         if changed != 1:
             return error_response("CONTAINMENT_STATE_CONFLICT", "تغيرت حالة الطلب", 409)
-        _trail(int(row["case_id"]), action_id, f"containment_{target}", {"reason": reason, "criticality": row["criticality"]})
+        _trail(int(row["case_id"]), action_id, f"containment_{target}", {"reason": reason, "criticality": importance})
         from ..notifications import notify
 
         notify([row["requested_by"]], "containment_decided", workspace=workspace_id(), case_id=int(row["case_id"]), actor=user["id"])
@@ -469,7 +502,7 @@ def rollback(action_id: int):
     if row is None:
         return error_response("CONTAINMENT_NOT_FOUND", "طلب الاحتواء غير موجود", 404)
     if not _manager(user):
-        return error_response("PERMISSION_DENIED", "التراجع عن الاحتواء لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "التراجع عن الاحتواء لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     try:
         if not isinstance(data, dict) or set(data) != {"reason"}:
@@ -477,11 +510,23 @@ def rollback(action_id: int):
         reason = _text(data["reason"], 1000, 5)
     except ValidationError:
         return error_response("INVALID_CONTAINMENT_ROLLBACK", "اكتب سبب التراجع (5 محارف على الأقل)", 422)
-    if row["connector"] not in (current_app.config.get("CONTAINMENT_CONNECTORS") or {}):
+    declared = (current_app.config.get("CONTAINMENT_CONNECTORS") or {}).get(row["connector"])
+    if declared is None:
         return error_response("CONTAINMENT_CONNECTOR_DISABLED", "الموصل لم يعد معرّفًا في الخادم؛ نفّذ التراجع يدويًا", 409)
-    if not row["dry_run"] and not current_app.config.get("EGRESS_ENABLED"):
-        return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ لا يمكن تنفيذ التراجع", 409)
+    if connectors.rollback_manual(declared["kind"], row["action"]):
+        return error_response("CONTAINMENT_ROLLBACK_MANUAL", "لا يتراجع هذا الموصل عن هذا الإجراء؛ نفّذ التراجع يدويًا من منصة المورد", 409)
     with transaction():
+        # The rollback runs through the connector as the team has it now.
+        connector = next((item for item in team_connectors(int(row["workspace_id"])) if item["name"] == row["connector"]), None)
+        if connector is None or not connector["enabled"]:
+            return error_response("CONTAINMENT_CONNECTOR_DISABLED", "الموصل غير مفعّل للفريق الآن؛ لا يمكن التراجع عبره", 409)
+        if not row["dry_run"] and connector["dry_run"]:
+            # A real action is never "rolled back" by a simulation that leaves it in place.
+            return error_response(
+                "CONTAINMENT_CONNECTOR_SIMULATION", "نُفذ الإجراء فعليًا والموصل الآن في وضع المحاكاة؛ أعده إلى التنفيذ الفعلي أو تراجع يدويًا", 409
+            )
+        if not row["dry_run"] and not current_app.config.get("EGRESS_ENABLED"):
+            return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ لا يمكن تنفيذ التراجع", 409)
         changed = (
             get_db()
             .execute(
@@ -571,25 +616,37 @@ def sync_results() -> int:
             with transaction():
                 if row["state"] == "executing":
                     state = "succeeded" if ok else "failed"
-                    get_db().execute(
-                        """UPDATE containment_actions SET state = ?, response_sha256 = ?, reference = ?, error_code = ?, executed_at = ?, updated_at = ?
+                    updated = (
+                        get_db()
+                        .execute(
+                            """UPDATE containment_actions SET state = ?, response_sha256 = ?, reference = ?, error_code = ?, executed_at = ?, updated_at = ?
                         WHERE id = ? AND state = 'executing'""",
-                        (
-                            state,
-                            detail.get("response_sha256"),
-                            json.dumps(detail.get("reference") or {}),
-                            None if ok else (message["last_error"] or "CONTAINMENT_FAILED")[:80],
-                            now,
-                            now,
-                            row["id"],
-                        ),
+                            (
+                                state,
+                                detail.get("response_sha256"),
+                                json.dumps(detail.get("reference") or {}),
+                                None if ok else (message["last_error"] or "CONTAINMENT_FAILED")[:80],
+                                now,
+                                now,
+                                row["id"],
+                            ),
+                        )
+                        .rowcount
                     )
                 else:
                     state = "rolled_back" if ok else "rollback_failed"
-                    get_db().execute(
-                        "UPDATE containment_actions SET state = ?, error_code = ?, rolled_back_at = ?, updated_at = ? WHERE id = ? AND state = 'rolling_back'",
-                        (state, None if ok else (message["last_error"] or "CONTAINMENT_FAILED")[:80], now if ok else None, now, row["id"]),
+                    updated = (
+                        get_db()
+                        .execute(
+                            "UPDATE containment_actions SET state = ?, error_code = ?, rolled_back_at = ?, updated_at = ? WHERE id = ? AND state = 'rolling_back'",
+                            (state, None if ok else (message["last_error"] or "CONTAINMENT_FAILED")[:80], now if ok else None, now, row["id"]),
+                        )
+                        .rowcount
                     )
+                if updated != 1:
+                    # Another request read this result first and recorded it; recording it again would duplicate the
+                    # custody entry, the audit entry and the notifications.
+                    continue
                 _trail(
                     int(row["case_id"]),
                     int(row["id"]),
@@ -600,7 +657,7 @@ def sync_results() -> int:
                 from ..notifications import notify
 
                 notify([row["requested_by"], row["decided_by"]], "containment_completed", workspace=int(row["workspace_id"]), case_id=int(row["case_id"]))
-            changed += 1
+                changed += 1
     finally:
         connection.close()
     return changed
@@ -614,7 +671,7 @@ def pending_inbox():
 
     user = current_user() or {}
     if not _manager(user):
-        return error_response("PERMISSION_DENIED", "قائمة الاعتماد لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "قائمة الاعتماد لمدير الأمن السيبراني", 403)
     rows = (
         get_db()
         .execute(

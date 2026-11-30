@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 from tests.integration.test_telemetry_workflow import eve, osquery
 from tests.unit.test_telemetry import zeek
 
@@ -21,7 +21,7 @@ def test_telemetry_investigation_and_evidence_navigation(app, language, theme, w
     output = Path("artifacts/reference-review/screenshots")
     output.mkdir(parents=True, exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": width, "height": 1000})
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))

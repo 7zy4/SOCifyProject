@@ -157,7 +157,7 @@ def test_author_recovers_the_intended_intelligence_import(app, language, scenari
             assert items[0]["active"]
         expect(intel_area(j).locator("input[name=name]")).to_have_value("")
         expect(intel_area(j).get_by_role("alert").filter(visible=True)).to_have_count(0)
-        listed = j.page.locator("section.panel").filter(has=j.page.get_by_role("heading", name=j.text("إصدارات مصادر TI وGeoIP"), exact=True))
+        listed = j.page.locator("section.panel").filter(has=j.page.get_by_role("heading", name=j.text("إصدارات مصادر TI و GeoIP"), exact=True))
         listed.screenshot(path=str(ARTIFACTS / f"{scenario}-{language}-published.png"))
         result["outcome"] = "Recovered the intended source import without duplicates; preserved activation and version boundaries where applicable"
         evidence_images(j, result)

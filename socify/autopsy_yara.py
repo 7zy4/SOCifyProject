@@ -28,7 +28,7 @@ def migrate(connection):
 
 def validate_input(data):
     if not isinstance(data, dict) or set(data) != {"name", "version", "source", "license", "origin", "fixtures"}:
-        raise ValidationError("حدد اسم الحزمة وإصدارها ومصدرها ورخصتها وfixtures")
+        raise ValidationError("حدد اسم الحزمة وإصدارها ومصدرها ورخصتها و fixtures")
     if type(data["version"]) is not int or not 1 <= data["version"] <= 1000000:
         raise ValidationError("الإصدار عدد صحيح موجب")
     fields = {key: text_value(data[key], maximum, True) for key, maximum in (("name", 120), ("source", 65536), ("license", 500), ("origin", 1000))}
@@ -36,7 +36,7 @@ def validate_input(data):
         raise ValidationError("قواعد YARA تتجاوز 64 KiB")
     fixtures = data["fixtures"]
     if not isinstance(fixtures, dict) or set(fixtures) != {"positive", "negative"}:
-        raise ValidationError("fixtures تتطلب positive وnegative بترميز base64")
+        raise ValidationError("fixtures تتطلب positive و negative بترميز base64")
     total = 0
     for items in fixtures.values():
         if not isinstance(items, list) or not 1 <= len(items) <= 10:

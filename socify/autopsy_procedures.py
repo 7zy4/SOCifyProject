@@ -161,7 +161,7 @@ def template_publish(template_id: int):
 def seed_templates():
     """Add the SOCify playbook pack: new playbooks published, changed pack playbooks as drafts for review."""
     if not manager():
-        return error_response("PERMISSION_DENIED", "إضافة كتيبات SOCify لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إضافة كتيبات SOCify لمدير الأمن السيبراني", 403)
     with transaction():
         result = playbook_pack.install(get_db(), workspace_id(), actor_id())
         from .audit import record_audit

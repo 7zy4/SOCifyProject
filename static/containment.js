@@ -24,12 +24,30 @@ window.SOCifyContainment = (() => {
   const kindLabels = { wazuh: "Wazuh", microsoft: "Microsoft Defender + Entra", webhook: () => t("Webhook موقّع") };
   const kindLabel = (kind) => (typeof kindLabels[kind] === "function" ? kindLabels[kind]() : kindLabels[kind] || kind);
   const indicatorTarget = { ip: "ip", domain: "domain", url: "url", sha256: "sha256", sha1: "sha1", hostname: "host" };
+  // The rollback plan is stored as the action's key, ":manual" when the connector cannot roll it back
+  // (socify.containment._rollback_plan), and read here in the interface language.
+  const rollbackPlans = {
+    isolate_host: () => t("أطلق الجهاز من العزل بعد التحقق من إزالة التهديد."),
+    disable_user_and_revoke_sessions: () => t("أعد تفعيل الحساب بعد إعادة تعيين كلمة المرور وإعادة تسجيل المصادقة متعددة العوامل؛ تبقى الجلسات ملغاة."),
+    block_indicator: () => t("أزل حظر المؤشر بعد إغلاق التهديد أو إن تسبب في تنبيهات كاذبة."),
+    quarantine_artifact: () => t("أعد الملف من الحجر من منصة حماية الأجهزة إن ثبت أنه سليم."),
+  };
+  function rollbackPlan(stored) {
+    const [action, mode] = String(stored || "").split(":");
+    const text = rollbackPlans[action] ? rollbackPlans[action]() : String(stored || "—");
+    return mode === "manual" ? `${text} ${t("لا يتراجع الموصل عن هذا الإجراء؛ يُنفذ التراجع يدويًا.")}` : text;
+  }
+  // A list the panel can work without (suggestions, the approval list): a failure is logged, never silent.
+  const orEmpty = (code) => (error) => {
+    if (error?.name !== "AbortError") console.error(code, error?.status || "", error?.code || "", error?.message || "");
+    return { items: [] };
+  };
 
   // Values already recorded in the case, offered for each target type so the analyst rarely types one.
   async function suggestions(caseId) {
     const [assets, indicators] = await Promise.all([
-      api(`/api/cases/${caseId}/records?kind=asset&limit=100`).catch(() => ({ items: [] })),
-      api(`/api/cases/${caseId}/records?kind=indicator&limit=100`).catch(() => ({ items: [] })),
+      api(`/api/cases/${caseId}/records?kind=asset&limit=100`).catch(orEmpty("CONTAINMENT_SUGGESTIONS_UNAVAILABLE")),
+      api(`/api/cases/${caseId}/records?kind=indicator&limit=100`).catch(orEmpty("CONTAINMENT_SUGGESTIONS_UNAVAILABLE")),
     ]);
     const byType = {};
     for (const record of assets.items) if (record.payload?.name) (byType.host ||= []).push({ value: record.payload.name, record: record.id });
@@ -185,7 +203,7 @@ window.SOCifyContainment = (() => {
       ]),
       node("p", { class: "containment-reason", "data-user-content": "true", text: item.reason }),
       node("dl", { class: "containment-facts" }, facts.flatMap(([label, value]) => [node("dt", { text: label }), node("dd", {}, value)])),
-      node("details", {}, [node("summary", { text: t("خطة التراجع") }), node("p", { text: item.rollback_plan })]),
+      node("details", {}, [node("summary", { text: t("خطة التراجع") }), node("p", { text: rollbackPlan(item.rollback_plan) })]),
       decisionControls(item, data, refresh),
     ]);
   }
@@ -204,7 +222,7 @@ window.SOCifyContainment = (() => {
           const requested = Number(new URLSearchParams(location.search).get("contain"));
           const prefilled = Boolean(form && Number.isSafeInteger(requested) && requested > 0 && form.prefill(requested));
           parts.push(form ? node("details", { class: "containment-request", open: !data.items.length || prefilled }, [node("summary", { text: t("طلب إجراء احتواء") }), form])
-            : node("p", { class: "panel-caption", text: t("لم يفعّل مدير الفريق موصلًا للاحتواء بعد.") }));
+            : node("p", { class: "panel-caption", text: t("لم يفعّل مدير الأمن السيبراني موصلًا للاحتواء بعد.") }));
           if (prefilled) {
             // The panel is built before the page shows it: bring the form into view once the page is in place.
             const reveal = () => { body.closest("#containment")?.scrollIntoView({ block: "start" }); form.querySelector("textarea[name=reason]")?.focus({ preventScroll: true }); };
@@ -231,17 +249,29 @@ window.SOCifyContainment = (() => {
       return panel(t("موصلات الاحتواء"), body, true);
     }
     if (!data.egress_enabled) body.append(node("p", { class: "panel-caption", text: t("الإرسال الخارجي معطّل؛ تعمل الموصلات في المحاكاة فقط.") }));
+    const statusText = (item) => (item.enabled ? (item.dry_run ? t("مفعّل في المحاكاة") : t("مفعّل للتنفيذ")) : t("موقوف"));
+    // Each row's status badge, so a save shows the connector's new state at once (from the server's answer).
+    const badges = new Map();
     body.append(stackedTable([
       { label: t("الموصل"), value: (item) => metaLine([node("bdi", { dir: "ltr", text: item.name }), kindLabel(item.kind)], "") },
       { label: t("الإجراءات"), value: (item) => node("div", { class: "tag-list" }, item.actions.map((action) => node("span", { class: "badge", text: actionLabels[action]() }))) },
-      { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: item.enabled ? (item.dry_run ? t("مفعّل في المحاكاة") : t("مفعّل للتنفيذ")) : t("موقوف") }) },
+      { label: t("الحالة"), value: (item) => { const badge = node("span", { class: "badge", "data-connector-state": item.name, text: statusText(item) }); badges.set(item.name, badge); return badge; } },
       { label: t("إجراء"), value: (item) => {
         if (!data.can_manage) return "—";
         const enabled = node("input", { type: "checkbox", name: `enabled-${item.name}`, checked: item.enabled });
         const dryRun = node("input", { type: "checkbox", name: `dry-${item.name}`, checked: item.dry_run });
         const save = button(t("حفظ"), async () => {
           if (!dryRun.checked && !window.confirm(t("سيُنفذ هذا الموصل الإجراءات المعتمدة فعليًا على الأنظمة. هل تريد المتابعة؟"))) return;
-          try { await api(`/api/containment/connectors/${encodeURIComponent(item.name)}`, { method: "PUT", body: { enabled: enabled.checked, dry_run: dryRun.checked } }); showMessage(t("حُفظ الموصل"), "success"); }
+          try {
+            const saved = await api(`/api/containment/connectors/${encodeURIComponent(item.name)}`, { method: "PUT", body: { enabled: enabled.checked, dry_run: dryRun.checked } });
+            const current = saved.connectors.find((entry) => entry.name === item.name);
+            if (current) {
+              badges.get(item.name).textContent = statusText(current);
+              enabled.checked = current.enabled;
+              dryRun.checked = current.dry_run;
+            }
+            showMessage(t("حُفظ الموصل"), "success");
+          }
           catch (error) { handleError(error); }
         });
         return node("div", { class: "containment-toggles" }, [field(t("مفعّل"), enabled), field(t("محاكاة"), dryRun), save]);
@@ -253,7 +283,7 @@ window.SOCifyContainment = (() => {
   // Case list: what waits for this manager's approval.
   async function pendingPanel() {
     if (!permission("cases.assign") || !["soc_manager", "admin"].includes(state.user?.role)) return null;
-    const data = await api("/api/containment/pending").catch(() => ({ items: [] }));
+    const data = await api("/api/containment/pending").catch(orEmpty("CONTAINMENT_PENDING_UNAVAILABLE"));
     if (!data.items.length) return null;
     // One row per request: the action and its target (isolated left to right), then case, requester and time as
     // separate isolated facts, so "UTC" and the separators keep their places in Arabic.
@@ -287,7 +317,7 @@ window.SOCifyContainment = (() => {
       return;
     }
     section.scrollIntoView({ block: "start" });
-    if (request && select) showMessage(t("لا يوجد موصل مفعّل يدعم هذا الإجراء؛ اطلب من مدير الفريق تفعيله."));
+    if (request && select) showMessage(t("لا يوجد موصل مفعّل يدعم هذا الإجراء؛ اطلب من مدير الأمن السيبراني تفعيله."));
   }
 
   // Words for a recorded containment value (the report preview shows the snapshot's actions with these).

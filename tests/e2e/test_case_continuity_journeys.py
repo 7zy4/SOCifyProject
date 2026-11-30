@@ -68,7 +68,7 @@ def test_case_continuity_from_the_user_interface(app, language, scenario):
         result["goal"] = scenario
         if scenario.startswith("sla-"):
             j.click("link", "الاستجابة")
-            form = panel(j, "SLA وجمع الأدلة ومراجعة ما بعد الحادثة").locator("form").filter(has=page.locator("input[name=minutes]"))
+            form = panel(j, "مهلة الاستجابة وجمع الأدلة ومراجعة ما بعد الحادثة").locator("form").filter(has=page.locator("input[name=minutes]"))
             form.locator("input[name=minutes]").fill("120")
             form.locator("input[name=reason]").fill("Agreed response target for the investigation")
             if scenario in {"sla-business-calendar", "sla-calendar-recovery"}:
@@ -103,7 +103,7 @@ def test_case_continuity_from_the_user_interface(app, language, scenario):
                     "holidays": [],
                 }
             if scenario == "sla-pause-resume":
-                for button, state in [("إيقاف SLA مؤقتًا", "paused"), ("استئناف SLA", "running")]:
+                for button, state in [("إيقاف مهلة الاستجابة مؤقتًا", "paused"), ("استئناف مهلة الاستجابة", "running")]:
                     j.click("button", button)
                     dialog = page.get_by_role("dialog")
                     dialog.locator("input[name=reason]").fill("Waiting for retained evidence" if state == "paused" else "Evidence is available for review")
@@ -118,7 +118,7 @@ def test_case_continuity_from_the_user_interface(app, language, scenario):
             if scenario == "sla-analyst-permissions":
                 analyst.click("link", "الاستجابة")
                 expect(analyst.page.locator("input[name=minutes]")).to_have_count(0)
-                expect(analyst.page.get_by_role("button", name=analyst.text("إيقاف SLA مؤقتًا"), exact=True)).to_have_count(0)
+                expect(analyst.page.get_by_role("button", name=analyst.text("إيقاف مهلة الاستجابة مؤقتًا"), exact=True)).to_have_count(0)
                 assert workflow(analyst)["sla"]["configured"]
             result["outcomes"] = ["response policy persisted", scenario, "result inspected through the interface and read-only stored state"]
         elif scenario.startswith("collection-"):
@@ -251,6 +251,6 @@ def test_case_continuity_from_the_user_interface(app, language, scenario):
                 assert journey.page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
         if scenario == "sla-pause-resume":
             assert_accessible(page)
-            panel(j, "SLA وجمع الأدلة ومراجعة ما بعد الحادثة").evaluate("el => el.scrollIntoView({block: 'start'})")
+            panel(j, "مهلة الاستجابة وجمع الأدلة ومراجعة ما بعد الحادثة").evaluate("el => el.scrollIntoView({block: 'start'})")
             page.evaluate("window.scrollBy(0, -90)")
             page.screenshot(path=str(ARTIFACTS / f"{scenario}-{language}-summary.png"))

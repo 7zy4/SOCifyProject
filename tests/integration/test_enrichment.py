@@ -214,3 +214,35 @@ def test_the_outbox_refuses_enrichment_messages_that_could_leak(payload):
         validate_message("enrichment", payload["provider"], payload)
     with pytest.raises(ValueError):
         validate_message("enrichment", "cisa_kev", {"operation": "kev_sync", "extra": 1})
+
+
+def test_a_finished_kev_sync_read_by_two_requests_is_stored_and_audited_once(enrichment, client, login_as, monkeypatch, database, user_ids):
+    """Two pages open at once read the same finished catalogue message. Only the request that claims the pending
+    catalogue stores it; before the fix both replaced the entries and both wrote a kev_updated audit entry."""
+    from flask import g
+
+    from socify import enrichment as module
+    from socify import outbox
+
+    login_as("soc_manager")
+    enrichment.config.update(EGRESS_ENABLED=True)
+    assert client.post("/api/enrichment/kev/sync").json["kev"]["state"] == "pending"
+    _deliver(enrichment, monkeypatch, lambda url: (200, KEV))
+    # Delivery is done, but nothing has read the result back yet.
+    assert database.execute("SELECT state FROM kev_catalogs WHERE workspace_id = 1").fetchone()[0] == "pending"
+    original = outbox.connect_outbox
+    started, nested = [], []
+
+    def other_request_first(path):
+        if not started:
+            started.append(True)
+            nested.append(module.sync_results(1))
+        return original(path)
+
+    monkeypatch.setattr(outbox, "connect_outbox", other_request_first)
+    with enrichment.test_request_context():
+        g.current_user = {"id": user_ids["soc_manager"], "workspace_id": 1, "role": "soc_manager"}
+        assert module.sync_results(1) == 0
+    assert nested == [1]
+    assert database.execute("SELECT COUNT(*) FROM security_audit_logs WHERE action = 'kev_updated'").fetchone()[0] == 1
+    assert database.execute("SELECT state, entry_count FROM kev_catalogs WHERE workspace_id = 1").fetchone()[:] == ("ready", 1)

@@ -136,7 +136,7 @@ docker compose up -d --build
 
 </div>
 
-**3. أنشئ حساب مدير الفريق.** يطلب الأمر كلمة المرور.
+**3. أنشئ حساب مدير الأمن السيبراني.** يطلب الأمر كلمة المرور.
 
 <div dir="ltr">
 
@@ -163,7 +163,7 @@ docker compose exec socify python -m scripts.bootstrap_team --email you@example.
 
 ## الأمان
 
-- التسجيل بدعوة من مدير الفريق فقط، والدعوة وحدها تحدد الفريق والدور.
+- التسجيل بدعوة من مدير الأمن السيبراني فقط، والدعوة وحدها تحدد الفريق والدور.
 - الصلاحيات تُفحص على الخادم، لا في الواجهة وحدها.
 - مصادقة ثنائية برموز TOTP ورموز استعادة، وحماية CSRF، وسياسة محتوى صارمة (CSP)، وجلسات قابلة للإلغاء.
 - الأدلة والتقارير وبيانات الاعتماد وأسرار المصادقة الثنائية مشفّرة في القاعدة، مع إمكان تدوير المفتاح دون فقد الأدلة.
@@ -195,6 +195,21 @@ python -m venv .venv
 </div>
 
 على Windows استخدم `.venv\Scripts\` بدل `.venv/bin/`. اختبارات المتصفح تُشغَّل بـ`pytest -m e2e tests/e2e` بعد `python -m playwright install chromium` و`npm install --no-save axe-core@4.14.0`، وبعضها يحتاج خدمة التحليل المعزولة على Linux كما في CI.
+
+أو شغّلها على Linux في حاويات كما في CI، من أي نظام فيه Docker: خدمة التحليل المعزولة في حاويتها، والاختبارات في حاوية ثانية بلا شبكة، بصور تُبنى مرة وتُعاد (Chromium وأدوات التقارير وaxe-core فيها مسبقًا)، وتُحذف الحاويات بعد كل تشغيل. التشغيل بالتوازي (`pytest-xdist`)، وكل عامل يفتح Chromium مرة واحدة ويعطي كل اختبار سياقًا معزولًا خاصًا به.
+
+<div dir="ltr">
+
+```bash
+scripts/run_tests_docker.sh fast tests/integration/test_containment.py -x   # targeted
+scripts/run_tests_docker.sh unit                                            # every non-browser test, coverage >= 90 %
+scripts/run_tests_docker.sh e2e                                             # every browser test, 4 workers
+scripts/run_tests_docker.sh geometry                                        # the visual geometry gate
+```
+
+</div>
+
+وعلى Windows: `.\scripts\run_tests_docker.ps1 unit` بالأوضاع نفسها.
 
 ## الأدلة
 

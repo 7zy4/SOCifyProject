@@ -148,8 +148,29 @@ def when(value: Any) -> Any:
         return value
 
 
+def _identity(kind: str, item: dict[str, Any]) -> tuple[str, str] | None:
+    """What makes two records the same asset or indicator (socify.autopsy_api.duplicate_record): type and trimmed,
+    case-insensitive name; type and value."""
+    if kind == "asset":
+        return str(item.get("type")), str(item.get("name") or "").strip().casefold()
+    if kind == "indicator":
+        return str(item.get("type")), str(item.get("value") or "")
+    return None
+
+
 def _records(payload: dict[str, Any], kind: str) -> list[dict[str, Any]]:
-    return [record.get("payload", {}) for record in payload.get("records", {}).get(kind, [])]
+    """The case's records of one kind. An asset or indicator recorded twice (cases from before duplicates were refused)
+    is listed and counted once, so a report never inflates the assets affected."""
+    items, seen = [], set()
+    for record in payload.get("records", {}).get(kind, []):
+        item = record.get("payload", {})
+        key = _identity(kind, item)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        items.append(item)
+    return items
 
 
 # A document is a list of sections; a section holds blocks the renderers draw as bordered tables:

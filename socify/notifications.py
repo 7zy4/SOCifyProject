@@ -39,6 +39,7 @@ KINDS = (
     "containment_completed",
     "regulatory_due_soon",
     "regulatory_overdue",
+    "delegate_withdrawn_open_work",
 )
 MANAGER_ROLES = {"soc_manager", "admin"}
 RETENTION_DAYS = 90

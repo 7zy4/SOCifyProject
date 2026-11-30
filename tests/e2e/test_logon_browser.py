@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, new_page
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, new_page, shared_playwright
 from tests.unit.test_windows_logon import logon_xml
 
 
@@ -20,7 +19,7 @@ def test_logon_investigation_and_report_layout(app, language, width):
     output = Path("artifacts/logon/screenshots")
     output.mkdir(parents=True, exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = new_page(browser, viewport={"width": width, "height": 1000})
             page.add_init_script(f"localStorage.setItem('socify-interface-language','{language}');")

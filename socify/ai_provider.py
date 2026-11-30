@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .triage_knowledge import static_risk
+from .validation import TECHNIQUE_IN_TEXT
 
 RESPONSE_LIMIT = 512 * 1024
 
@@ -262,9 +263,7 @@ def offline_triage(pack: dict[str, Any]) -> dict[str, Any]:
     else:
         verdict, confidence = "needs_investigation", 0.35
     basis = (class_items + intel_items + static_items + lolbin_items + severity_items + attack_items)[:6] or [item["id"] for item in items[:1]]
-    attack_ids = sorted(
-        {value for item in items if item.get("kind") in {"attack", "lolbas"} for value in re.findall(r"\bT\d{4}(?:\.\d{3})?\b", str(item.get("text", "")))}
-    )
+    attack_ids = sorted({value for item in items if item.get("kind") in {"attack", "lolbas"} for value in TECHNIQUE_IN_TEXT.findall(str(item.get("text", "")))})
     playbooks = [entry for entry in pack.get("playbooks", []) if isinstance(entry, dict)]
     playbook = next(
         (entry.get("id") for entry in playbooks if classification != "undetermined_pending_evidence" and classification in str(entry.get("match", ""))), None

@@ -1,0 +1,60 @@
+# Test stack: the isolated analysis service built and hardened exactly as in production, and one test container beside
+# it with no network, sharing only the analysis socket. Driven by scripts/run_tests_docker.sh (or .ps1), which copies
+# the working tree in, runs one pytest command and removes everything afterwards (docker compose down --volumes).
+name: socify-test
+services:
+  analysis:
+    image: socify-test-analysis:local
+    build:
+      context: .
+      target: analysis
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-m", "scripts.healthcheck", "analysis"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+      start_interval: 1s
+    command: ["python", "-m", "scripts.run_analysis_service"]
+    environment:
+      SOCIFY_ISOLATED_ANALYSIS_CONTAINER: "1"
+    network_mode: none
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 32
+    volumes:
+      - test-ipc:/analysis-ipc
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  tests:
+    image: socify-test-e2e:local
+    build:
+      context: .
+      target: test-e2e
+    depends_on:
+      analysis:
+        condition: service_healthy
+    init: true
+    # Idle until the runner has copied the tree in; each pytest command runs with `docker compose exec`.
+    command: ["sleep", "infinity"]
+    environment:
+      SOCIFY_ANALYSIS_SOCKET: /analysis-ipc/analysis.sock
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+    network_mode: none
+    shm_size: 512m
+    volumes:
+      - test-ipc:/analysis-ipc:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  test-ipc:

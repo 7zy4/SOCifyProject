@@ -242,7 +242,7 @@ def publish_indicator(manager, version, valid_until, verdict="malicious"):
     item = {"type": "ip", "value": IP, "verdict": verdict, "confidence": 80, "valid_from": "2020-01-01T00:00:00Z", "valid_until": valid_until}
     scope.locator("input[type=file]").set_input_files({"name": "validity-window.json", "mimeType": "application/json", "buffer": json.dumps([item]).encode()})
     manager.click("button", "حفظ", scope)
-    listed = manager.page.locator("section.panel").filter(has=manager.page.get_by_role("heading", name=manager.text("إصدارات مصادر TI وGeoIP"), exact=True))
+    listed = manager.page.locator("section.panel").filter(has=manager.page.get_by_role("heading", name=manager.text("إصدارات مصادر TI و GeoIP"), exact=True))
     manager.click("button", "تفعيل الإصدار", listed.locator("tbody tr").first)
 
 

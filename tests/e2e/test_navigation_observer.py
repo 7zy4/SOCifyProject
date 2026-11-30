@@ -1,9 +1,9 @@
 """Observer resilience checks; these are infrastructure tests, not user journeys."""
 
 import pytest
-from playwright.sync_api import Error, sync_playwright
+from playwright.sync_api import Error
 
-from tests.e2e.browser_helpers import launch_browser
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 from tests.e2e.test_review_workflow import ReviewJourney
 from tests.waiting import playwright_pause, wait_until
 
@@ -28,7 +28,7 @@ class MissingCancellationSession:
 
 @pytest.mark.e2e
 def test_completed_navigation_retires_only_the_previous_document():
-    with sync_playwright() as play:
+    with shared_playwright() as play:
         browser = launch_browser(play)
         page = browser.new_page()
         held = []
@@ -62,7 +62,7 @@ def test_completed_navigation_retires_only_the_previous_document():
 
 @pytest.mark.e2e
 def test_failed_navigation_keeps_the_existing_document_requests():
-    with sync_playwright() as play:
+    with shared_playwright() as play:
         browser = launch_browser(play)
         page = browser.new_page()
         held = []
@@ -93,7 +93,7 @@ def test_failed_navigation_keeps_the_existing_document_requests():
 
 @pytest.mark.e2e
 def test_old_document_request_started_during_navigation_is_retired():
-    with sync_playwright() as play:
+    with shared_playwright() as play:
         browser = launch_browser(play)
         page = browser.new_page()
         held = {}

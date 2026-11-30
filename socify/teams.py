@@ -14,18 +14,20 @@ from .timeutils import iso_now, utc_now
 from .validation import ValidationError, public_error_message
 
 teams_api = Blueprint("teams", __name__)
-MEMBER_ROLES = {"analyst", "auditor", "instructor", "soc_manager", "l1_analyst", "l2_responder", "investigator", "reviewer"}
 
 
 def allowed_roles():
-    return MEMBER_ROLES - {"instructor"}
+    """Roles a team manager may give: every active role except the platform administrator (socify.roles)."""
+    from .roles import TEAM_ROLES
+
+    return TEAM_ROLES
 
 
 def manager():
     return (current_user() or {}).get("role") in {"admin", "soc_manager"}
 
 
-DELEGATE_GRANT_MESSAGE = "سحب وصول حساب مرتبط لمدير الفريق نفسه أو لمدير المزود"
+DELEGATE_GRANT_MESSAGE = "سحب وصول حساب مرتبط لمدير الأمن السيبراني نفسه أو لمدير المزود"
 HANDOFF_MESSAGE = "حدد بديلًا قبل سحب الوصول والمهام"
 
 
@@ -62,6 +64,17 @@ def member_open_work(workspace: int, user_id: int) -> tuple[list, dict[str, int]
         ),
     }
     return cases, counts
+
+
+def native_manager_ids(workspace: int) -> list[int]:
+    """The team's own active managers and admins (never a linked MSSP account): who must act on what a provider left."""
+    return [
+        int(row[0])
+        for row in get_db().execute(
+            "SELECT id FROM users WHERE workspace_id = ? AND is_active = 1 AND role IN ('soc_manager', 'admin') AND delegate_of IS NULL ORDER BY id",
+            (workspace,),
+        )
+    ]
 
 
 def native_managers(workspace: int, excluding: int | None = None) -> int:
@@ -105,9 +118,7 @@ def team_detail():
             member["provider_name"] = providers.get(row["id"])
         members.append(member)
     roles = []
-    for role in sorted(MEMBER_ROLES):
-        if role == "instructor":
-            continue
+    for role in sorted(allowed_roles()):
         available = effective_permissions({"role": role})
         policy = get_db().execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (workspace_id(), role)).fetchone()
         roles.append(

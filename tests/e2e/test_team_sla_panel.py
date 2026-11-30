@@ -4,10 +4,10 @@ import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 
 def _login(page, base, email):
@@ -30,7 +30,7 @@ def test_manager_sets_the_team_sla_policy_and_an_analyst_reads_it(app, database,
         return ar if language == "ar" else en
 
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             context = browser.new_context(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": 1440, "height": 1000})
             page = context.new_page()

@@ -41,7 +41,7 @@ def import_source(j, name, prefix, country, asn):
     raw = json.dumps([{"type": "cidr", "value": prefix, "country": country, "asn": asn, "verdict": "unknown", "confidence": 0}]).encode()
     form.locator("input[type=file]").set_input_files({"name": name + ".json", "mimeType": "application/json", "buffer": raw})
     j.click("button", "حفظ", form)
-    row = panel(j, "إصدارات مصادر TI وGeoIP").locator("tr").filter(has=j.page.get_by_role("cell", name=name, exact=True))
+    row = panel(j, "إصدارات مصادر TI و GeoIP").locator("tr").filter(has=j.page.get_by_role("cell", name=name, exact=True))
     j.click("button", "تفعيل الإصدار", row)
     bundle = json.dumps({"format": "geoip", "content": json.loads(raw)}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(bundle).hexdigest()

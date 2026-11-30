@@ -16,12 +16,12 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..timeutils import parse_timestamp
-from ..validation import ValidationError
+from ..validation import TECHNIQUE_ID, ValidationError
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 ENTITY_KINDS = ("hosts", "users", "ips", "domains", "urls", "hashes")
 MAX_ENTITIES = 50
-MITRE_ID = re.compile(r"T\d{4}(?:\.\d{3})?")
+MITRE_ID = TECHNIQUE_ID
 HASH = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})")
 DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _WORDS = {

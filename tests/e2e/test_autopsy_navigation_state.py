@@ -1,11 +1,12 @@
-import shutil
 import threading
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
+
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 
 
 @pytest.fixture
@@ -15,8 +16,8 @@ def operational_browser(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        with shared_playwright() as playwright:
+            browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))

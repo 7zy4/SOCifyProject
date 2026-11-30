@@ -390,3 +390,121 @@ def test_renaming_the_provider_account_renames_its_linked_copies(app, client, ms
     assert tuple(database.execute("SELECT name_ar, name_en FROM users WHERE id = ?", (delegate,)).fetchone()) == ("محلل المزود", "Provider analyst")
     # Nobody else's account changes.
     assert database.execute("SELECT COUNT(*) FROM users WHERE name_en = 'Provider analyst'").fetchone()[0] == 2
+
+
+def _audits(database, workspace):
+    return [
+        (row["action"], row["resource_id"], row["result"], json.loads(row["details"]))
+        for row in database.execute(
+            "SELECT action, resource_id, result, details FROM security_audit_logs WHERE resource_type = 'mssp_tenant' AND workspace_id = ? ORDER BY id",
+            (workspace,),
+        )
+    ]
+
+
+def test_switch_and_return_audits_stay_in_the_teams_they_concern(app, client, mssp_setup, database):
+    """Client A never sees anything about client B: a direct switch from A to B is recorded in B and the provider (A only
+    sees its linked account leave), a refused switch only in the provider, and returning home in the provider and the
+    client left. Before the fix the cached principal of the session just ended made these entries land in client A."""
+    client_a, client_b, provider = 1, mssp_setup["other"], mssp_setup["provider"]
+    with app.app_context():
+        mssp.link(get_db(), provider, client_b)
+        get_db().commit()
+    grant_a = _grant(client, app, mssp_setup, tenant=client_a).json["id"]
+    grant_b = _grant(client, app, mssp_setup, tenant=client_b).json["id"]
+    baseline = {workspace: len(_audits(database, workspace)) for workspace in (client_a, client_b, provider)}
+    _act_in(client, app, mssp_setup, client_a)
+    # Refused while acting in client A: recorded in the provider only.
+    assert client.post("/api/mssp/switch", json={"workspace_id": 999}).json["error"]["code"] == "TENANT_NOT_GRANTED"
+    # Straight from client A to client B.
+    assert client.post("/api/mssp/switch", json={"workspace_id": client_b}).status_code == 200
+    assert client.get("/api/mssp/context").json["acting"]["workspace_id"] == client_b
+    assert client.post("/api/mssp/return").status_code == 200
+    seen = {workspace: _audits(database, workspace)[baseline[workspace] :] for workspace in (client_a, client_b, provider)}
+    assert [(action, resource, result) for action, resource, result, _ in seen[client_a]] == [
+        ("switch", str(client_a), "success"),
+        ("leave", str(client_a), "success"),
+    ]
+    assert all(details.get("grant_id") != grant_b and str(client_b) not in json.dumps(details) for *_, details in seen[client_a])
+    assert [(action, resource, result) for action, resource, result, _ in seen[client_b]] == [
+        ("switch", str(client_b), "success"),
+        ("return", str(client_b), "success"),
+    ]
+    assert [details.get("grant_id") for action, *_, details in seen[client_b] if action == "switch"] == [grant_b]
+    assert [(action, resource, result) for action, resource, result, _ in seen[provider]] == [
+        ("switch", str(client_a), "success"),
+        ("switch", "999", "denied"),
+        ("switch", str(client_b), "success"),
+        ("return", str(client_b), "success"),
+    ]
+    assert [details.get("grant_id") for action, _, result, details in seen[provider] if action == "switch" and result == "success"] == [grant_a, grant_b]
+    # The provider member's own session is back, in their own team.
+    assert client.get("/api/mssp/context").json["acting"] is None
+
+
+def test_a_refused_switch_while_acting_in_a_client_is_not_written_into_that_client(app, client, mssp_setup, database):
+    _grant(client, app, mssp_setup)
+    _act_in(client, app, mssp_setup, 1)
+    before = len(_audits(database, 1))
+    assert client.post("/api/mssp/switch", json={"workspace_id": mssp_setup["other"]}).status_code == 403
+    assert len(_audits(database, 1)) == before
+    denied = _audits(database, mssp_setup["provider"])[-1]
+    assert denied[0] == "switch" and denied[2] == "denied" and denied[1] == str(mssp_setup["other"])
+
+
+def test_a_regrant_with_another_role_updates_the_membership_too(app, client, mssp_setup, database):
+    grant_id = _grant(client, app, mssp_setup, role="l2_responder").json["id"]
+    assert client.delete(f"/api/mssp/grants/{grant_id}").status_code == 200
+    assert _grant(client, app, mssp_setup, role="reviewer").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    account = database.execute("SELECT role FROM users WHERE id = ?", (delegate,)).fetchone()[0]
+    membership = database.execute("SELECT role FROM workspace_memberships WHERE workspace_id = 1 AND user_id = ?", (delegate,)).fetchone()[0]
+    assert account == membership == "reviewer"
+
+
+def test_upgrade_heals_a_linked_membership_left_on_an_old_role(app, mssp_setup, client, database):
+    _grant(client, app, mssp_setup, role="reviewer")
+    delegate = _delegate_id(app, mssp_setup)
+    database.execute("UPDATE workspace_memberships SET role = 'l2_responder' WHERE workspace_id = 1 AND user_id = ?", (delegate,))
+    with app.app_context():
+        mssp.migrate(get_db())
+        get_db().commit()
+    assert database.execute("SELECT role FROM workspace_memberships WHERE workspace_id = 1 AND user_id = ?", (delegate,)).fetchone()[0] == "reviewer"
+
+
+def test_a_provider_revoke_reports_open_work_to_the_client_managers(app, client, login_as, user_ids, mssp_setup, autopsy_case, database):
+    """The provider cannot hand the client team's work over, so a revoke that leaves a case with the withdrawn account
+    says so: in the answer, in both teams' audit entries, and as a notification to the client team's own managers."""
+    grant_id = _grant(client, app, mssp_setup).json["id"]
+    delegate = _delegate_id(app, mssp_setup)
+    database.execute("UPDATE incident_cases SET assignee = ? WHERE id = ?", (delegate, autopsy_case))
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    answer = client.delete(f"/api/mssp/grants/{grant_id}")
+    assert answer.status_code == 200 and answer.json["revoked"] is True
+    assert answer.json["open_work"]["open_cases"] == 1
+    for workspace in (1, mssp_setup["provider"]):
+        details = _audits(database, workspace)[-1][3]
+        assert details["origin"] == "provider" and details["open_work"]["open_cases"] == 1
+    notified = database.execute(
+        "SELECT user_id, detail FROM notifications WHERE kind = 'delegate_withdrawn_open_work' AND workspace_id = 1 ORDER BY user_id"
+    ).fetchall()
+    native = [
+        row[0]
+        for row in database.execute(
+            "SELECT id FROM users WHERE workspace_id = 1 AND is_active = 1 AND role IN ('soc_manager', 'admin') AND delegate_of IS NULL ORDER BY id"
+        )
+    ]
+    assert [row["user_id"] for row in notified] == native and native
+    assert json.loads(notified[0]["detail"]) | {} == {**json.loads(notified[0]["detail"]), "member": "MSSP Analyst", "open_cases": "1"}
+    # The client's manager sees it in the bell and is sent to the team page to hand the work over.
+    login_as("soc_manager")
+    items = client.get("/api/notifications").json["items"]
+    assert any(item["kind"] == "delegate_withdrawn_open_work" and item["case"] is None and item["detail"]["member"] == "MSSP Analyst" for item in items)
+
+
+def test_a_provider_revoke_without_open_work_notifies_nobody(app, client, mssp_setup, database):
+    grant_id = _grant(client, app, mssp_setup).json["id"]
+    answer = client.delete(f"/api/mssp/grants/{grant_id}")
+    assert answer.status_code == 200 and not any(answer.json["open_work"].values())
+    assert database.execute("SELECT COUNT(*) FROM notifications WHERE kind = 'delegate_withdrawn_open_work'").fetchone()[0] == 0
+    assert "open_work" not in _audits(database, 1)[-1][3]

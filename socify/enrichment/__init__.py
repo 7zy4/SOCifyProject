@@ -196,29 +196,40 @@ def sync_results(workspace: int) -> int:
             with transaction():
                 if status == "sent" and isinstance(detail, dict) and detail.get("state") in {"found", "not_found"}:
                     expires = (utc_now() + timedelta(hours=int(current_app.config.get("ENRICHMENT_TTL_HOURS", 24)))).isoformat().replace("+00:00", "Z")
-                    get_db().execute(
+                    updated = get_db().execute(
                         "UPDATE enrichment_results SET state = ?, summary = ?, error_code = NULL, completed_at = ?, expires_at = ? WHERE id = ? AND state = 'pending'",
                         (detail["state"], json.dumps(detail.get("summary") or {}), now, expires, row["id"]),
                     )
                 else:
-                    get_db().execute(
+                    updated = get_db().execute(
                         "UPDATE enrichment_results SET state = 'failed', error_code = ?, completed_at = ? WHERE id = ? AND state = 'pending'",
                         (_code(error), now, row["id"]),
                     )
-            changed += 1
+                changed += updated.rowcount
         if catalog is not None:
             message = _finished(connection, int(catalog["outbox_id"]), workspace)
             if message is not None:
                 status, detail, error = message
                 with transaction():
-                    if status == "sent" and isinstance(detail, dict):
-                        try:
-                            _store_kev(workspace, parse_kev_detail(detail), "egress", int(catalog["updated_by"] or 0) or None)
-                        except ValueError:
-                            _kev_failed(workspace, "KEV_INVALID")
-                    else:
-                        _kev_failed(workspace, _code(error))
-                changed += 1
+                    # Claim the pending catalogue first: of two requests that read the same finished message, only the
+                    # one that claims it stores the entries and writes the audit entry.
+                    claimed = (
+                        get_db()
+                        .execute(
+                            "UPDATE kev_catalogs SET updated_at = ? WHERE workspace_id = ? AND state = 'pending' AND outbox_id = ?",
+                            (iso_now(), workspace, catalog["outbox_id"]),
+                        )
+                        .rowcount
+                    )
+                    if claimed == 1:
+                        if status == "sent" and isinstance(detail, dict):
+                            try:
+                                _store_kev(workspace, parse_kev_detail(detail), "egress", int(catalog["updated_by"] or 0) or None)
+                            except ValueError:
+                                _kev_failed(workspace, "KEV_INVALID")
+                        else:
+                            _kev_failed(workspace, _code(error))
+                        changed += 1
     finally:
         connection.close()
     return changed
@@ -369,7 +380,7 @@ def request_enrichment(case_id: int):
     workspace = workspace_id()
     settings = _settings(workspace)
     if not settings["providers"]:
-        return error_response("ENRICHMENT_DISABLED", "لم يفعّل مدير الفريق مزود إثراء بعد", 409)
+        return error_response("ENRICHMENT_DISABLED", "لم يفعّل مدير الأمن السيبراني مزود إثراء بعد", 409)
     data = request.get_json(silent=True)
     values = case_values(case_id)
     if isinstance(data, dict) and set(data) == {"all"} and data["all"] is True:
@@ -452,7 +463,7 @@ def settings_view():
 @require_permission("cases.assign")
 def settings_update():
     if not _manager(current_user() or {}):
-        return error_response("PERMISSION_DENIED", "إعدادات الإثراء لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إعدادات الإثراء لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     if (
         not isinstance(data, dict)
@@ -488,7 +499,7 @@ def settings_update():
 def kev_sync():
     """Fetch the current KEV catalogue from CISA through the egress service."""
     if not _manager(current_user() or {}):
-        return error_response("PERMISSION_DENIED", "تحديث كتالوج الثغرات لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "تحديث كتالوج الثغرات لمدير الأمن السيبراني", 403)
     if not current_app.config.get("EGRESS_ENABLED"):
         return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ ارفع ملف الكتالوج بدل المزامنة", 409)
     workspace = workspace_id()
@@ -513,7 +524,7 @@ def kev_sync():
 def kev_upload():
     """Replace the team's KEV catalogue with an uploaded copy of CISA's JSON file (for teams without outbound access)."""
     if not _manager(current_user() or {}):
-        return error_response("PERMISSION_DENIED", "تحديث كتالوج الثغرات لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "تحديث كتالوج الثغرات لمدير الأمن السيبراني", 403)
     upload = request.files.get("file")
     if upload is None:
         return error_response("INVALID_KEV_FILE", "اختر ملف الكتالوج بصيغة JSON", 422)

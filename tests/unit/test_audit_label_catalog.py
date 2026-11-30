@@ -48,9 +48,24 @@ DYNAMIC = {
     ("autopsy_workspace.py", "case_id"): set(),
 }
 
-# Detail keys added outside a literal ``details={...}``: socify.audit (API token), socify.mssp.revoke and
-# socify.teams.deactivate_member.
-EXTRA_DETAIL_KEYS = {"api_token_id", "origin", "reason", "grants_revoked", "handoff_to", "cases", "user_id", "grant_id"}
+# Detail keys added outside a literal ``details={...}``: socify.audit (API token), socify.mssp.revoke (with the open
+# work a provider revoke leaves, socify.teams.member_open_work) and socify.teams.deactivate_member.
+EXTRA_DETAIL_KEYS = {
+    "api_token_id",
+    "origin",
+    "reason",
+    "grants_revoked",
+    "handoff_to",
+    "cases",
+    "user_id",
+    "grant_id",
+    "open_work",
+    "open_cases",
+    "open_tasks",
+    "open_assignments",
+    "open_corrective",
+    "open_escalations",
+}
 # Enumerated detail values the audit page shows as words.
 DETAIL_VALUES = {"client", "provider", "approved", "accepted", "dismissed", "rejected", "success", "denied", "failure", "error"}
 

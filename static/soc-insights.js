@@ -356,7 +356,7 @@ window.SOCifyInsights = (() => {
       root.append(node("div", {class:"performance-operations"}, [completionChart(data),speedChart(data),durationChart(data)]));
       if (data.ai_triage && data.ai_triage.runs) root.append(aiPanel(data.ai_triage));
       if(data.members.length) {
-        const members = panel(t("الفريق والإنجاز", "Team delivery"),table([{label:t("المحلل", "Analyst"),value:r=>data.can_manage?node("a",{class:"badge badge-person",href:queueURL({member:r.id,page:1}),title:r.name,text:r.name}):personChip(r.name)},{label:t("الدور", "Role"),value:r=>r.role === "instructor" ? t("مدرب", "Instructor") : label(r.role)},{label:t("نشطة", "Active"),value:r=>n(r.open)},{label:t("مغلقة خلال الفترة", "Closed in period"),value:r=>n(r.closed)},{label:t("مهام أنجزها", "Tasks completed"),value:r=>n(r.tasks_completed)}],data.members),true);
+        const members = panel(t("الفريق والإنجاز", "Team delivery"),table([{label:t("المحلل", "Analyst"),value:r=>data.can_manage?node("a",{class:"badge badge-person",href:queueURL({member:r.id,page:1}),title:r.name,text:r.name}):personChip(r.name)},{label:t("الدور", "Role"),value:r=>label(r.role)},{label:t("نشطة", "Active"),value:r=>n(r.open)},{label:t("مغلقة خلال الفترة", "Closed in period"),value:r=>n(r.closed)},{label:t("مهام أنجزها", "Tasks completed"),value:r=>n(r.tasks_completed)}],data.members),true);
         members.classList.add("performance-members");root.append(members);
       }
       const queueTitle = data.queue_kind === "closed" ? t("القضايا المغلقة", "Closed cases") : data.queue_kind === "awaiting_review" ? t("بانتظار المراجعة", "Awaiting review") : t("قائمة المتابعة", "Work queue");

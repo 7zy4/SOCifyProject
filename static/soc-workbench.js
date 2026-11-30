@@ -262,7 +262,7 @@
     const body = node("div", { class: "panel-body" });
     if (!inbox.items.length) {
       body.append(emptyState(t("لا توجد تقارير مصعّدة حاليًا"),null));
-      return panel(t("صندوق التقارير المصعّدة لمدير مركز العمليات"), body, false);
+      return panel(t("صندوق التقارير المصعّدة لمدير الأمن السيبراني"), body, false);
     }
     body.append(table([
       { label: t("القضية"), value: item => node("a", { class: "case-link cell-title", href: `/cases/${item.case_id}?tab=reports` }, [node("bdi", { class: "case-reference", dir: "ltr", text: item.case_reference }), node("span", { "data-user-content": "true", text: item.case_title })]) },
@@ -285,7 +285,7 @@
         },
       },
     ], inbox.items));
-    return panel(t("صندوق التقارير المصعّدة لمدير مركز العمليات"), body, true);
+    return panel(t("صندوق التقارير المصعّدة لمدير الأمن السيبراني"), body, true);
   }
   async function email(caseId) {
     const root=node("div",{class:"tool-results email-review"});

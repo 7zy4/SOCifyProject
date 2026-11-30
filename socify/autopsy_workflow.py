@@ -102,7 +102,7 @@ def validate_calendar(value):
         or not isinstance(value.get("mode"), str)
         or value.get("mode") not in {"24x7", "business"}
     ):
-        raise ValidationError("تقويم SLA غير صالح")
+        raise ValidationError("تقويم مهلة الاستجابة غير صالح")
     name = text_value(value.get("timezone", "UTC"), 100, True)
     try:
         if name.upper() not in ("UTC", "ETC/UTC"):
@@ -142,7 +142,7 @@ def _windows(start, end, calendar):
     zone = UTC if calendar["timezone"].upper() in ("UTC", "ETC/UTC") else ZoneInfo(calendar["timezone"])
     day, final = start.astimezone(zone).date(), end.astimezone(zone).date()
     if (final - day).days > 3660:
-        raise ValidationError("الفترة تتجاوز عشر سنوات؛ يلزم مراجعة نطاق SLA")
+        raise ValidationError("الفترة تتجاوز عشر سنوات؛ يلزم مراجعة نطاق مهلة الاستجابة")
     holidays = set(calendar["holidays"])
     while day <= final:
         if day.weekday() in calendar["weekdays"] and day.isoformat() not in holidays:
@@ -202,7 +202,7 @@ def business_seconds(start, end, calendar):
     first, final = start.astimezone(zone).date(), end.astimezone(zone).date()
     span = (final - first).days
     if span > 3660:
-        raise ValidationError("الفترة تتجاوز عشر سنوات؛ يلزم مراجعة نطاق SLA")
+        raise ValidationError("الفترة تتجاوز عشر سنوات؛ يلزم مراجعة نطاق مهلة الاستجابة")
     # A full boundary year can contain an unrepresentable UTC day that is
     # outside the requested interval. Keep the daily calculation there.
     if span <= 28 or first.year == 1 or final.year == 9999:
@@ -252,7 +252,7 @@ def sla_status(case, now=None, *, retained_records=None):
         policy = policies[-1] if policies else None
         actions = retained_records.get("workflow_sla_action", [])
     if policy is None:
-        return {"configured": False, "status": "not_configured", "notification": "لم يحدد المدير سياسة SLA لهذه القضية"}
+        return {"configured": False, "status": "not_configured", "notification": "لم يحدد المدير سياسة مهلة الاستجابة لهذه القضية"}
     start, end = parse_timestamp(case["created_at"]), min(now, parse_timestamp(case["closed_at"])) if case["closed_at"] else now
     paused, total_paused = None, 0.0
     for action in actions:
@@ -275,7 +275,7 @@ def sla_status(case, now=None, *, retained_records=None):
         "paused_work_seconds": total_paused,
         "remaining_work_seconds": remaining,
         "projected_due_at": None if paused is not None or status == "closed" or remaining <= 0 else _project_due(now, remaining, policy["calendar"]),
-        "notification": "تجاوزت القضية ميزانية SLA" if remaining < 0 else None,
+        "notification": "تجاوزت القضية مهلة الاستجابة" if remaining < 0 else None,
         "basis": "الوقت المحتسب وفق تقويم القضية؛ توقفات المدير موثقة. الطي الزمني يحتسب أول بداية وآخر نهاية محليتين، ولا يرسل تنبيهًا خارجيًا.",
     }
 
@@ -286,7 +286,7 @@ def configure_sla(case_id: int):
     try:
         data = _body({"version", "minutes", "calendar", "reason"}, {"version", "minutes", "calendar", "reason"})
         if type(data["minutes"]) is not int or not 1 <= data["minutes"] <= 525600:
-            raise ValidationError("ميزانية SLA من دقيقة إلى سنة")
+            raise ValidationError("مهلة الاستجابة من دقيقة إلى سنة")
         calendar, reason = validate_calendar(data["calendar"]), text_value(data["reason"], 1000, True)
         with transaction():
             case = _case_row(case_id)
@@ -329,7 +329,7 @@ def sla_action(case_id: int, action: str):
             _case_version(case, data["version"])
             status = sla_status(case)
             if case["status"] == "closed" or not status["configured"] or (action == "pause") == (status["status"] == "paused"):
-                return error_response("SLA_STATE_CONFLICT", "تغيرت حالة SLA أو لا تنطبق العملية", 409)
+                return error_response("SLA_STATE_CONFLICT", "تغيرت حالة مهلة الاستجابة أو لا تنطبق العملية", 409)
             identifier = insert_record(case_id, "workflow_sla_action", {"action": action, "reason": reason, "at": iso_now(), "actor_id": actor_id()})
             from .team_sla import sync_due_date
 

@@ -14,6 +14,7 @@ whole case (cases.read, case membership and every restricted batch in it), becau
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -37,9 +38,10 @@ from .security import (
     workspace_id,
 )
 from .timeutils import iso_now, utc_now
-from .validation import ValidationError
+from .validation import TECHNIQUE_ID, TECHNIQUE_IN_TEXT, ValidationError
 
 ai_triage_api = Blueprint("ai_triage", __name__)
+logger = logging.getLogger(__name__)
 
 VERDICTS = ("true_positive", "benign_positive", "false_positive", "needs_investigation")
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -50,7 +52,6 @@ MAX_ITEMS = 140
 LEASE_SECONDS = 300
 MAX_ATTEMPTS = 3
 QUEUE_LIMIT = 50
-TECHNIQUE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 
 SCHEMA = """
@@ -93,12 +94,21 @@ CREATE TABLE IF NOT EXISTS ai_triage_runs (
 CREATE INDEX IF NOT EXISTS idx_ai_runs_subject ON ai_triage_runs(subject_type, subject_id, id);
 CREATE INDEX IF NOT EXISTS idx_ai_runs_queue ON ai_triage_runs(state, id)
 """
+# One queued or running triage per alert or case. Requests check it inside their write transaction; the index holds
+# it for any other writer too.
+ACTIVE_UNIQUE = "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_runs_active ON ai_triage_runs(subject_type, subject_id) WHERE state IN ('queued', 'running')"
 
 
 def migrate(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA.split(";"):
         if statement.strip():
             connection.execute(statement)
+    try:
+        connection.execute(ACTIVE_UNIQUE)
+    except sqlite3.IntegrityError:
+        # Two active runs for one subject, queued before requests were checked inside their transaction. They finish
+        # within minutes; the index is created at the next start after that.
+        logger.warning("ai triage: duplicate active runs exist; the one-active-run index waits until they finish")
 
 
 def _clean(value: object, limit: int = ITEM_TEXT) -> str:
@@ -137,7 +147,7 @@ def read_settings():
 def save_settings():
     user = current_user() or {}
     if user.get("role") not in MANAGER_ROLES:
-        return error_response("PERMISSION_DENIED", "إعدادات الفرز الذكي لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إعدادات الفرز الذكي لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     if (
         not isinstance(data, dict)
@@ -156,7 +166,7 @@ def save_settings():
             (workspace_id(), int(data["enabled"]), data["auto_intake_min_severity"], data["manual_minutes"], actor_id(), iso_now()),
         )
         record_audit(get_db(), "update", "ai_settings", workspace_id(), details=data)
-    return jsonify({"settings": team_settings(workspace_id())})
+    return read_settings()
 
 
 # Evidence packs -------------------------------------------------------------------------------------------------
@@ -176,7 +186,7 @@ class _Pack:
         self.items.append({"id": f"{prefix}{self.counters[prefix]}", "kind": kind, "label": _clean(label, 80), "text": value})
 
     def finish(self, workspace: int) -> dict[str, Any]:
-        techniques = sorted({word for item in self.items for word in re.findall(r"\bT\d{4}(?:\.\d{3})?\b", item["text"] + " " + item["label"])})
+        techniques = sorted({word for item in self.items for word in TECHNIQUE_IN_TEXT.findall(item["text"] + " " + item["label"])})
         items = list(self.items)
         pack: dict[str, Any] = {
             "subject": self.subject,
@@ -269,7 +279,7 @@ def _knowledge(pack: _Pack, texts: list[str]) -> None:
     from .triage_knowledge import countermeasures, lolbins
 
     seen = " ".join(text for text in texts if text)
-    techniques = set(re.findall(r"\bT\d{4}(?:\.\d{3})?\b", " ".join(item["text"] for item in pack.items if item["kind"] == "attack")))
+    techniques = set(TECHNIQUE_IN_TEXT.findall(" ".join(item["text"] for item in pack.items if item["kind"] == "attack")))
     for name, ids, abuse in lolbins(seen)[:10]:
         pack.add("L", "lolbas", f"LOLBin {name}", f"{name} appears in the evidence: commonly {abuse} ({', '.join(ids)})")
         techniques.update(ids)
@@ -440,7 +450,7 @@ def validate(raw: dict[str, Any], pack: dict[str, Any]) -> tuple[dict[str, Any],
         # A verdict without one supported finding is not a verdict.
         verdict, confidence = "needs_investigation", min(confidence, 0.3)
     candidates = (
-        [value for value in (raw.get("attack_ids") or [])[:20] if isinstance(value, str) and TECHNIQUE.match(value)]
+        [value for value in (raw.get("attack_ids") or [])[:20] if isinstance(value, str) and TECHNIQUE_ID.fullmatch(value)]
         if isinstance(raw.get("attack_ids"), list)
         else []
     )
@@ -674,11 +684,13 @@ def alert_request(alert_id: int):
     alert = _alert(alert_id)
     if alert is None:
         return error_response("INTAKE_ALERT_NOT_FOUND", "التنبيه الوارد غير موجود", 404)
-    refusal = _queue_refusal("intake_alert", alert_id, workspace_id())
-    if refusal is not None:
-        return refusal
+    pack = alert_pack(alert)
     with transaction():
-        run_id = queue("intake_alert", alert_id, alert_pack(alert), workspace_id(), actor_id())
+        # Checked inside the write transaction that queues: two requests sent at once cannot both pass.
+        refusal = _queue_refusal("intake_alert", alert_id, workspace_id())
+        if refusal is not None:
+            return refusal
+        run_id = queue("intake_alert", alert_id, pack, workspace_id(), actor_id())
         record_audit(get_db(), "ai_triage_requested", "intake_alert", alert_id, details={"run_id": run_id})
     return jsonify({"run": _view(get_db().execute("SELECT * FROM ai_triage_runs WHERE id = ?", (run_id,)).fetchone(), current_user() or {})}), 202
 
@@ -692,6 +704,7 @@ def case_request(case_id: int):
     case = _case_row(case_id)
     if case is None or not _sees_case(current_user() or {}, case_id):
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+    # A quick refusal before the case's evidence pack is built; the deciding check is the one inside the transaction.
     refusal = _queue_refusal("case", case_id, workspace_id())
     if refusal is not None:
         return refusal
@@ -700,6 +713,9 @@ def case_request(case_id: int):
     except ValidationError:
         return error_response("AI_TRIAGE_PACK_FAILED", "تعذر تجهيز أدلة القضية للفرز", 422)
     with transaction():
+        refusal = _queue_refusal("case", case_id, workspace_id())
+        if refusal is not None:
+            return refusal
         run_id = queue("case", case_id, pack, workspace_id(), actor_id())
         record_audit(get_db(), "ai_triage_requested", "case", case_id, details={"run_id": run_id})
     return jsonify({"run": _view(get_db().execute("SELECT * FROM ai_triage_runs WHERE id = ?", (run_id,)).fetchone(), current_user() or {})}), 202
@@ -743,10 +759,16 @@ def decide(run_id: int):
                     edited = True
                     result["summary"] = {**(result["summary"] or {"ar": "", "en": "", "citations": []}), language: text}
     with transaction():
+        if data["decision"] == "accepted" and row["subject_type"] == "case":
+            # Accepting changes the case (techniques, a note, custody); a closed or cancelled case is not changed.
+            status = get_db().execute("SELECT status FROM incident_cases WHERE id = ?", (row["subject_id"],)).fetchone()
+            if status is None or status["status"] in {"closed", "cancelled"}:
+                return error_response("CASE_CLOSED", "القضية مغلقة؛ لا تُطبق عليها نتيجة الفرز. استبعد النتيجة أو أعد فتح القضية", 409)
         changed = (
             get_db()
             .execute(
-                "UPDATE ai_triage_runs SET decision = ?, decided_by = ?, decided_at = ?, decision_note = ?, edited = ?, result = ? WHERE id = ? AND decision IS NULL",
+                "UPDATE ai_triage_runs SET decision = ?, decided_by = ?, decided_at = ?, decision_note = ?, edited = ?, result = ? "
+                "WHERE id = ? AND state = 'completed' AND decision IS NULL",
                 (data["decision"], user["id"], iso_now(), note or None, int(edited), json.dumps(result, ensure_ascii=False), run_id),
             )
             .rowcount

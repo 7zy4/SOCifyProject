@@ -163,7 +163,7 @@ def list_integrations():
 def create_integration():
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة تكاملات الاستقبال لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إدارة تكاملات الاستقبال لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or set(data) - {"kind", "name", "auth_mode", "auto_case"}:
         return error_response("INVALID_INTEGRATION", "أرسل النوع والاسم وطريقة المصادقة وقواعد الإنشاء التلقائي فقط", 422)
@@ -204,7 +204,7 @@ def create_integration():
 def update_integration(integration_id: int):
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة تكاملات الاستقبال لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إدارة تكاملات الاستقبال لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     row = get_db().execute("SELECT * FROM intake_integrations WHERE id = ? AND workspace_id = ?", (integration_id, int(user["workspace_id"]))).fetchone()
     if row is None:
@@ -571,7 +571,7 @@ def alert_detail(alert_id: int):
 
 def _attach(case_id: int, row: sqlite3.Row, *, detection: bool) -> int:
     """Attach the raw alert to a case as evidence with its hash and custody entry; optionally record the detection moment."""
-    from ..autopsy_api import insert_record
+    from ..autopsy_api import duplicate_record, insert_record
     from ..autopsy_domain import custody, validate_record
 
     raw = decrypt_secret(row["raw_ciphertext"])
@@ -637,7 +637,9 @@ def _attach(case_id: int, row: sqlite3.Row, *, detection: bool) -> int:
                 # One entity the case model refuses (an unusual host name, say) must not cost the analyst the whole case.
                 skipped += 1
                 continue
-            insert_record(case_id, kind, validated)
+            # A host or value the case already holds (from an earlier alert, say) is not added a second time.
+            if duplicate_record(case_id, kind, validated) is None:
+                insert_record(case_id, kind, validated)
         if skipped:
             custody(case_id, "intake_entities_skipped", {"intake_alert_id": row["id"], "skipped": skipped})
     return evidence_id

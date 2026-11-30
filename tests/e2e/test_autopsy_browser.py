@@ -1,14 +1,14 @@
 import hashlib
 import json
-import shutil
 import threading
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from scripts.local_services import local_worker_services
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -18,8 +18,8 @@ def test_case_first_operational_browser_with_csrf_and_mobile_layout(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        with shared_playwright() as playwright:
+            browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))
             page.goto(f"http://127.0.0.1:{server.server_port}/login")
@@ -65,8 +65,8 @@ def test_manager_procedure_library_and_report_worker_browser(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with local_worker_services(app.config), sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        with local_worker_services(app.config), shared_playwright() as playwright:
+            browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -122,8 +122,8 @@ def test_local_sample_manual_reputation_and_team_assignment_browser(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with local_worker_services(app.config), sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        with local_worker_services(app.config), shared_playwright() as playwright:
+            browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -180,7 +180,7 @@ def test_local_sample_manual_reputation_and_team_assignment_browser(app):
             choice.press("Tab")
             page.locator("input[name=job_id]").wait_for()
             page.locator("input[name=job_id]").fill("browser-assigned.jsonl | 1 سجل")
-            page.locator("input[name=assignee]").fill("L2 Browser Responder | مستجيب L2")
+            page.locator("input[name=assignee]").fill("L2 Browser Responder | أخصائي استجابة للحوادث السيبرانية")
             page.locator("textarea[name=instructions]").fill("Record shared team findings")
             page.locator("form").filter(has=page.locator("textarea[name=instructions]")).get_by_role("button", name="إسناد الدفعة", exact=True).click()
             page.get_by_role("cell", name="Record shared team findings", exact=True).wait_for()
@@ -218,7 +218,7 @@ def test_local_sample_manual_reputation_and_team_assignment_browser(app):
             assert page.locator("#menu-toggle").get_attribute("aria-expanded") == "true"
             page.get_by_role("link", name="الفريق", exact=True).click()
             page.locator("input[name=email]").fill("invited-investigator@example.test")
-            page.locator("input[name=role]").fill("محقق")
+            page.locator("input[name=role]").fill("أخصائي التحليل الجنائي الرقمي")
             page.locator("form").filter(has=page.locator("input[name=email]")).get_by_role("button", name="إنشاء دعوة", exact=True).click()
             invite = page.get_by_role("dialog").locator("input[readonly]")
             invite.wait_for()
@@ -251,8 +251,8 @@ def test_case_import_preview_commit_and_export_browser(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        with shared_playwright() as playwright:
+            browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))
             page.goto(f"http://127.0.0.1:{server.server_port}/login")

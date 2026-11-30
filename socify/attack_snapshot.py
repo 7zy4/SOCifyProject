@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .timeutils import iso_now
-from .validation import ValidationError
+from .validation import TECHNIQUE_ID, ValidationError
 
 Technique = tuple[str, str, str, str, str, int, int, int]
 
@@ -72,7 +72,7 @@ def _parse_techniques(payload: object) -> list[Technique]:
             )
         )
     identifiers = [item[0] for item in techniques]
-    if any(not re.fullmatch(r"T\d{4}(?:\.\d{3})?", value) for value in identifiers):
+    if any(not TECHNIQUE_ID.fullmatch(value) for value in identifiers):
         raise ValidationError("snapshot contains an invalid ATT&CK technique identifier")
     if len(set(identifiers)) != len(identifiers):
         raise ValidationError("snapshot contains duplicate ATT&CK technique identifiers")

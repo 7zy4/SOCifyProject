@@ -9,10 +9,10 @@ import time
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 
 def _receive(app, login_as, client):
@@ -51,7 +51,7 @@ def test_analyst_dismisses_noise_and_opens_a_case_from_an_incoming_alert(app, cl
         return ar if language == "ar" else en
 
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": 1440, "height": 1000})
             page.set_default_timeout(15000)
@@ -116,7 +116,7 @@ def test_the_intake_channel_opens_before_any_investigation_is_selected(app, clie
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="en-US", viewport={"width": 1440, "height": 1000})
             page.set_default_timeout(15000)

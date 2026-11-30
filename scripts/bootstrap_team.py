@@ -190,7 +190,7 @@ def main() -> None:
             print(f"Recovery file: {destination}")
             print("Open the private file in your editor. Do not share its contents.")
             return
-        password = os.environ.get("SOCIFY_BOOTSTRAP_PASSWORD") or getpass.getpass("كلمة مرور مدير الفريق: ")
+        password = os.environ.get("SOCIFY_BOOTSTRAP_PASSWORD") or getpass.getpass("كلمة مرور مدير الأمن السيبراني: ")
         user_id = create_manager(app, options.email, options.name, options.team, password)
     except ValueError as exc:
         parser.exit(2, f"{exc}\n")

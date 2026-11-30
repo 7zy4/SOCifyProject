@@ -6,7 +6,7 @@ from flask import Blueprint, abort, current_app, jsonify, request
 
 from .api_tokens import accepts_token
 from .db import get_db
-from .security import ROLE_PERMISSIONS, current_user, error_response, login_required, require_permission, workspace_id
+from .security import ALL_PERMISSIONS, ROLE_PERMISSIONS, current_user, error_response, login_required, require_permission, workspace_id
 from .timeutils import iso_now
 from .version import VERSION
 from .worker_health import heartbeat_ages, worker_healthy
@@ -272,10 +272,17 @@ def audit_logs():
 @platform_api.get("/api/admin/role-matrix")
 @require_permission("users.read")
 def role_matrix():
-    resources: set[str] = set()
-    for permissions in ROLE_PERMISSIONS.values():
-        resources.update(permission for permission in permissions if permission != "*")
-    rows = []
-    for role, permissions in ROLE_PERMISSIONS.items():
-        rows.append({"role": role, "permissions": sorted(resources if "*" in permissions else permissions)})
+    """Each active role with its framework job title code and every permission it holds; the administrator's "*" is
+    spelled out, its administrator-only permissions included. The retired instructor role is not listed."""
+    from .roles import ROLES
+
+    rows = [
+        {
+            "role": role.slug,
+            "scywf_code": role.scywf_code,
+            "permissions": sorted(ALL_PERMISSIONS if "*" in ROLE_PERMISSIONS[role.slug] else ROLE_PERMISSIONS[role.slug]),
+        }
+        for role in ROLES
+        if role.active and role.slug in ROLE_PERMISSIONS
+    ]
     return jsonify({"items": rows, "default_deny": True})
