@@ -16,8 +16,12 @@ def test_own_display_names_follow_language_without_changing_identity(client, log
         assert next(item for item in monitored if item["id"] == case["id"])["assignee_name"] == name
     assert dict(database.execute("SELECT id,name,email,role FROM users WHERE id=?", (actor,)).fetchone()) == original
     login_as("analyst")
-    assert client.get("/api/auth/me").json["user"]["name_ar"] == ""
+    # Seeded accounts carry a display name in each language (a person and the role's SCyWF title); cleared, the
+    # account name is shown in both.
+    assert client.get("/api/auth/me", headers={"X-SOCify-Language": "en"}).json["user"]["name"] == "Khalid - Cybersecurity Defense Analyst"
+    assert client.get("/api/auth/me", headers={"X-SOCify-Language": "ar"}).json["user"]["name"] == "خالد - محلل دفاع الأمن السيبراني"
     assert client.put("/api/profile/display-name", json={"name_ar": "", "name_en": ""}).status_code == 200
+    assert client.get("/api/auth/me").json["user"]["name_ar"] == ""
     assert (
         client.get("/api/auth/me", headers={"X-SOCify-Language": "en"}).json["user"]["name"]
         == database.execute("SELECT name FROM users WHERE id=?", (user_ids["analyst"],)).fetchone()[0]

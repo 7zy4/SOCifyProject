@@ -21,11 +21,12 @@ from socify.seeding import _seed_rules, _user
 from socify.timeutils import iso_now, utc_now
 
 # Each demo account carries an Arabic and an English display name; the interface shows the one for its language.
+# Each name carries the person's job title from the Saudi Cybersecurity Workforce Framework (socify.roles).
 TEAM = [
-    ("manager", "نورة - مديرة المركز", "Noura - SOC manager", "soc_manager"),
-    ("analyst", "عمر - محلل", "Omar - Analyst", "l1_analyst"),
-    ("responder", "ريم - مستجيبة", "Reem - Incident responder", "l2_responder"),
-    ("reviewer", "سلمان - مراجع", "Salman - Reviewer", "reviewer"),
+    ("manager", "نورة - مديرة الأمن السيبراني", "Noura - Cybersecurity Manager", "soc_manager"),
+    ("analyst", "عمر - محلل دفاع الأمن السيبراني", "Omar - Cybersecurity Defense Analyst", "l1_analyst"),
+    ("responder", "ريم - أخصائية استجابة للحوادث السيبرانية", "Reem - Cybersecurity Incident Responder", "l2_responder"),
+    ("reviewer", "سلمان - أخصائي الالتزام في الأمن السيبراني", "Salman - Cybersecurity Compliance Officer", "reviewer"),
 ]
 MARKER = b"SOCIFY-DEMO-INVOICE\nInert synthetic evidence, never executable.\nhttps://invoice-update.test/review\n198.51.100.42\n"
 
@@ -58,8 +59,7 @@ def provision(directory: Path):
         for handle, name, name_en, role in TEAM:
             password = secrets.token_urlsafe(20) + "!7aA"
             email = f"{handle}@socify.test"
-            identifier = _user(db, email, name, role, "مركز العمليات الأمنية", password)
-            db.execute("UPDATE users SET name_ar = ?, name_en = ? WHERE id = ?", (name, name_en, identifier))
+            identifier = _user(db, email, name, role, "مركز العمليات الأمنية", password, name_en=name_en, team_en="Security Operations Center")
             db.execute("INSERT INTO demo_accounts(user_id) VALUES (?)", (identifier,))
             users.append({"id": identifier, "email": email, "name": name, "role": role, "password": password})
         _seed_rules(db, users[0]["id"])

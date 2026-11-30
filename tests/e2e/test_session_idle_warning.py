@@ -6,11 +6,11 @@ from datetime import timedelta
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from socify.timeutils import utc_now
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -21,7 +21,7 @@ def test_idle_warning_keeps_the_session_and_an_ended_session_returns_to_sign_in(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": 390, "height": 900})
             page.set_default_timeout(15000)

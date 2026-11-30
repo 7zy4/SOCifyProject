@@ -975,7 +975,7 @@ def get_report(case_id: int):
         return error_response("PERMISSION_DENIED", "تنزيل التقرير المؤرشف يتطلب صلاحية تنزيل الأدلة", 403)
     report_format = request.args.get("format", "json")
     if report_format not in {"json", "html"}:
-        return error_response("REPORT_FORMAT_UNSUPPORTED", "الصيغ المتاحة هي JSON وHTML", 422)
+        return error_response("REPORT_FORMAT_UNSUPPORTED", "الصيغ المتاحة هي JSON و HTML", 422)
     revision_value = request.args.get("revision")
     try:
         revision = int(revision_value) if revision_value is not None else None

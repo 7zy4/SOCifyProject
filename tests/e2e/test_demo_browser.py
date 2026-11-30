@@ -6,12 +6,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from scripts.prepare_demo import provision
 from socify import create_app
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -38,7 +38,7 @@ def test_real_demo_scope_review_roles_and_visual_matrix(tmp_path):
     output.mkdir()
     primary, related, pending = [manifest[key] for key in ("primary_case", "related_case", "pending_case")]
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))
@@ -118,7 +118,9 @@ def test_real_demo_scope_review_roles_and_visual_matrix(tmp_path):
             page.get_by_role("button", name="بدء التحقيق في هذه القضية", exact=True).wait_for()
             account_menu(page)
             page.locator("[data-account-switch]").click()
-            page.get_by_role("dialog").get_by_role("button", name="عمر - محلل | محلل L1", exact=True).click()
+            page.get_by_role("dialog").get_by_role(
+                "button", name="عمر - محلل دفاع الأمن السيبراني | محلل دفاع الأمن السيبراني من المستوى الأول", exact=True
+            ).click()
             page.wait_for_url("**/cases")
             loaded()
             expect(page.locator(".case-selection-card")).to_have_count(3)
@@ -131,7 +133,9 @@ def test_real_demo_scope_review_roles_and_visual_matrix(tmp_path):
             loaded()
             account_menu(page)
             page.locator("[data-account-switch]").click()
-            page.get_by_role("dialog").get_by_role("button", name="سلمان - مراجع | مراجع", exact=True).click()
+            page.get_by_role("dialog").get_by_role(
+                "button", name="سلمان - أخصائي الالتزام في الأمن السيبراني | أخصائي الالتزام في الأمن السيبراني", exact=True
+            ).click()
             page.wait_for_url("**/cases")
             loaded()
             page.locator(f'.case-selection-card input[value="{primary}"]').check()

@@ -99,6 +99,10 @@ for _role in ("analyst", "l1_analyst", "l2_responder", "investigator", "soc_mana
     ROLE_PERMISSIONS[_role].update({"intake.read", "intake.triage"})
 for _role in ("auditor", "reviewer"):
     ROLE_PERMISSIONS[_role].add("intake.read")
+# Permissions no role but the administrator ("*") holds. With the roles' own they are every permission a route or check
+# names (tests/security/test_role_matrix.py scans the code for any other), which is what "*" means on the role matrix.
+ADMIN_ONLY_PERMISSIONS = frozenset({"users.manage", "team.manage"})
+ALL_PERMISSIONS = frozenset(set().union(*(permissions for permissions in ROLE_PERMISSIONS.values() if "*" not in permissions)) | ADMIN_ONLY_PERMISSIONS)
 
 SENSITIVE_KEYS = {"password", "current_password", "new_password", "api_key", "secret", "token", "credential", "authorization", "backup_codes"}
 

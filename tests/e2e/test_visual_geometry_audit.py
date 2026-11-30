@@ -5,14 +5,17 @@ It fails on what a reviewer would otherwise have to catch by eye:
    checkbox or Open button not being the element under its own centre;
 2. sliced badges and buttons: content taller or wider than the box that clips it;
 3. uneven case cards: cards on one row ending at different heights, or Open buttons of different heights;
-4. sidebar: a repeated group label, or the last link not clear of the account footer when the navigation is scrolled down;
-   on a phone the open drawer is modal (the workspace behind it inert, the drawer inside the viewport with nothing
-   clipped or under its footer) and Escape closes it with focus back on the menu button;
+4. sidebar: a repeated group label, the last link not clear of the account footer when the navigation is scrolled down,
+   or, on the first screen, a link cut at the navigation's lower edge with no fade saying more links follow (or a fade
+   with nothing below it); on a phone the open drawer is modal (the workspace behind it inert, the drawer inside the
+   viewport with nothing clipped or under its footer) and Escape closes it with focus back on the menu button;
 5. raw keys and bidi leaks: a visible ``snake_case`` key, a permission or role shown by its internal name, a
    placeholder delegate address, a regulator code glued to a colon, a formatted time outside its own ``<time>``, facts
    joined with " | " in one text run, sideways page overflow, or an axe violation;
 6. runtime: an uncaught error, a console error, a server error (5xx) or a request storm on any page;
-7. a word of a table cell broken letter by letter across lines (only a long hash, URL or key may break inside itself).
+7. a word of a table cell broken letter by letter across lines (only a long hash, URL or key may break inside itself);
+8. on a phone, a stacked table (a list of cards) cut by a height cap or trapped in a scroll box of its own;
+9. a role shown by a retired label instead of its SCyWF job title ("محلل L1", "مدير الفريق", "Team manager"...).
 
 With SOCIFY_GEOMETRY_SHOTS set to a folder, every audited screen is saved there for review.
 """
@@ -26,7 +29,6 @@ from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
 from scripts.bootstrap_team import create_manager
@@ -34,7 +36,7 @@ from socify import mssp
 from socify.containment import connectors
 from socify.db import get_db
 from socify.security import ROLE_PERMISSIONS
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 PROVIDER_PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
 FEED_NAME = "Geometry partner feed"
@@ -89,6 +91,23 @@ AUDIT = r"""
       const visible = { left: own.left, right: own.right, top: Math.max(own.top, navBox.top), bottom: Math.min(own.bottom, navBox.bottom) };
       if (visible.bottom - visible.top > 1 && overlap(visible, footBox)) problems.push(`overlap: ${describe(foot)} covers the link ${describe(link)}`);
     }
+  }
+  // 4b. The sidebar as it first appears (not scrolled): a link only partly in view at the navigation's lower edge must
+  //     sit under the fade that says more links follow; a fade with nothing below it would hide the last link.
+  const firstNav = document.getElementById("primary-nav");
+  if (firstNav && shown(firstNav) && (!compact || drawerOpen)) {
+    const saved = firstNav.scrollTop;
+    firstNav.scrollTop = 0;
+    const style = getComputedStyle(firstNav);
+    const fading = [style.maskImage, style.webkitMaskImage].some((value) => value && value !== "none");
+    const more = firstNav.scrollTop + firstNav.clientHeight < firstNav.scrollHeight - 2;
+    const edge = firstNav.getBoundingClientRect().bottom;
+    for (const link of [...firstNav.querySelectorAll("a")].filter(shown)) {
+      const own = link.getBoundingClientRect();
+      if (own.top < edge - 1 && own.bottom > edge + 1 && !fading) problems.push(`sidebar: the link ${describe(link)} is cut at the navigation's lower edge (${Math.round(own.top)} to ${Math.round(own.bottom)}, edge ${Math.round(edge)}) with no fade`);
+    }
+    if (fading && !more) problems.push("sidebar: the navigation fades out although no link follows below");
+    firstNav.scrollTop = saved;
   }
 
   // 1. Occlusion at the top of the page. The inert workspace behind an open drawer is not compared with the drawer.
@@ -189,6 +208,17 @@ AUDIT = r"""
         if (lines.size > 1) problems.push(`word split: "${match[0]}" breaks across ${lines.size} lines in ${describe(cell)}`);
       }
     }
+  }
+  // 8. On a phone a stacked table is a list of cards in the page's flow: never cut by a height cap or scrolled inside.
+  if (matchMedia("(max-width:700px)").matches) {
+    for (const stacked of [...document.querySelectorAll(".table-wrap.assignment-table")].filter(shown)) {
+      const style = getComputedStyle(stacked);
+      if (stacked.scrollHeight > stacked.clientHeight + 1 && style.overflowY !== "visible") problems.push(`stacked table clipped: ${stacked.scrollHeight}px of cards in a ${stacked.clientHeight}px box (${describe(stacked)})`);
+    }
+  }
+  // 9. Roles read as their SCyWF job titles; none of the retired labels may appear.
+  for (const retired of ["محلل L1", "مستجيب L2", "مسؤول المنصة", "مدير الفريق", "مدير مركز العمليات", "L1 analyst", "L2 responder", "Team manager", "SOC manager", "Platform administrator"]) {
+    if (text.includes(retired)) problems.push(`retired role label "${retired}" is visible`);
   }
   if (document.documentElement.scrollWidth > window.innerWidth) problems.push(`page overflows sideways: ${document.documentElement.scrollWidth} > ${window.innerWidth}`);
   return problems;
@@ -444,7 +474,7 @@ def test_every_screen_passes_the_geometry_and_bidi_audit(app, client, login_as, 
         _shot(page, label, language, theme, viewport)
 
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             base = f"http://127.0.0.1:{server.server_port}"
             context, page = _login(browser, base, "manager@socify.local", DEMO_LOGIN_VALUE, language, viewport, theme)

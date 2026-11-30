@@ -200,7 +200,7 @@ window.SOCifyAI = (() => {
     if (!data.can_manage) return panel(t("الفرز الذكي"), body, true);
     const enabled = node("input", { type: "checkbox", name: "enabled", checked: data.settings.enabled });
     const threshold = node("select", { name: "auto_intake_min_severity" }, [["", t("يدويًا فقط")], ...["critical", "high", "medium", "low"].map((value) => [value, SOCifyLocale.template`تلقائيًا من خطورة ${autopsyLabel(value)} فأعلى`])].map(([value, label]) => node("option", { value, selected: value === (data.settings.auto_intake_min_severity || ""), text: label })));
-    const minutes = node("input", { type: "number", name: "manual_minutes", min: 1, max: 480, required: true, value: data.settings.manual_minutes, dir: "ltr" });
+    const minutes = node("input", { name: "manual_minutes", inputmode: "numeric", pattern: "[0-9]+", "data-numeric": "", autocomplete: "off", required: true, value: data.settings.manual_minutes, dir: "ltr" });
     const errors = node("p", { class: "notice span-2", role: "alert", hidden: true });
     const submit = node("button", { type: "submit", class: "button primary", text: t("حفظ") });
     const form = SOCifyDrafts.track(node("form", { class: "form-grid" }, [

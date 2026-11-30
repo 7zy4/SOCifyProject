@@ -107,7 +107,7 @@ window.SOCifyEnrichment = (() => {
       };
       let status;
       if (!data.egress_enabled) status = t("الإثراء الخارجي غير متاح لأن الإرسال الخارجي معطّل في الخادم. تظهر هنا الاستخبارات المحلية وكتالوج الثغرات.");
-      else if (!data.providers.length) status = t("لم يفعّل مدير الفريق مزود إثراء خارجيًا بعد.");
+      else if (!data.providers.length) status = t("لم يفعّل مدير الأمن السيبراني مزود إثراء خارجيًا بعد.");
       else status = metaLine([metaPair(t("المزودون"), data.providers.map((provider) => names[provider.name] || provider.name).join("، ")), SOCifyLocale.template`تبقى النتائج ${data.ttl_hours} ساعة`], "");
       const parts = [node("p", { class: "panel-caption" }, status)];
       const any = data.items.some((item) => !item.skip_reason && item.type !== "cve");
@@ -140,7 +140,7 @@ window.SOCifyEnrichment = (() => {
             ...current.providers.map((provider, index) => field(metaLine([node("bdi", { dir: "auto", text: names[provider.name] || provider.name }), provider.types.map((type) => typeLabels[type]()).join("، ")], ""), boxes[index])),
           ]),
           field(t("النطاقات الداخلية التي لا تُرسل، نطاق في كل سطر"), domains, true),
-          node("p", { class: "field-hint span-2", text: t("VirusTotal بمفتاحك المرخص: الواجهة العامة لا تُستخدم في منتج أو خدمة تجارية. ThreatFox وURLhaus وMalwareBazaar تحتاج مفتاح abuse.ch، والاستخدام التجاري قد يحتاج اشتراكًا.") }),
+          node("p", { class: "field-hint span-2" }, sentenceNodes(t("{0} بمفتاحك المرخص: الواجهة العامة لا تُستخدم في منتج أو خدمة تجارية. {1} و {2} و {3} تحتاج مفتاح {4}، والاستخدام التجاري قد يحتاج اشتراكًا."), ["VirusTotal", "ThreatFox", "URLhaus", "MalwareBazaar", "abuse.ch"].map((name) => node("bdi", { dir: "ltr", text: name })))),
           errors,
           current.can_manage ? node("div", { class: "action-row span-2" }, save) : null,
         ].filter(Boolean));
@@ -171,7 +171,7 @@ window.SOCifyEnrichment = (() => {
   // case indicators on the Indicators view, and against alert and case evidence in AI triage.
   function feedsSection() {
     const section = node("section", { class: "enrichment-kev" }, [
-      node("h3", { text: t("موجزات استخبارات التهديد المحلية (STIX 2.1 وMISP)") }),
+      node("h3", { text: t("موجزات استخبارات التهديد المحلية (STIX 2.1 و MISP)") }),
       node("p", { class: "panel-caption", text: t("ارفع حزمة STIX 2.1 أو تصدير حدث MISP بصيغة JSON (حتى 2 MiB). لا يُجلب شيء من الشبكة؛ يُتحقق من كل مؤشر ويُحفظ إصدارًا ثابتًا لفريقك وحده.") }),
     ]);
     const list = node("div");

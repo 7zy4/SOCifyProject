@@ -2,7 +2,7 @@
 
 Object.assign(autopsyLabels, { draft: SOCifyLocale.text("مسودة"), published: SOCifyLocale.text("منشور") });
 
-Object.assign(autopsyLabels, { any: SOCifyLocale.text("أي عضو مخول"), manager: SOCifyLocale.text("المدير"), analysis: SOCifyLocale.text("التحليل"), review: SOCifyLocale.text("المراجعة"), pending: SOCifyLocale.text("بانتظار التنفيذ"), awaiting_approval: SOCifyLocale.text("بانتظار اعتماد المدير"), notes: SOCifyLocale.text("ملاحظة القرار أو النتيجة"), override_reason: SOCifyLocale.text("سبب استثناء استقلال المراجع إن لزم"), user_id: SOCifyLocale.text("عضو الفريق"), responsibility: SOCifyLocale.text("المسؤولية") });
+Object.assign(autopsyLabels, { any: SOCifyLocale.text("أي عضو مخول"), manager: autopsyLabels.soc_manager, analysis: SOCifyLocale.text("التحليل"), review: SOCifyLocale.text("المراجعة"), pending: SOCifyLocale.text("بانتظار التنفيذ"), awaiting_approval: SOCifyLocale.text("بانتظار اعتماد المدير"), notes: SOCifyLocale.text("ملاحظة القرار أو النتيجة"), override_reason: SOCifyLocale.text("سبب استثناء استقلال المراجع إن لزم"), user_id: SOCifyLocale.text("عضو الفريق"), responsibility: SOCifyLocale.text("المسؤولية") });
 
 // Pack and custom templates carry Arabic text with optional English beside it; older templates rely on the catalogue.
 const procedureEnglish = () => SOCifyLocale.language === "en";

@@ -26,6 +26,7 @@ from .report_docx import (
     run_xml,
     set_direction,
 )
+from .roles import BY_SLUG, ROLES
 from .task_titles import TITLES, task_title
 
 FORMATS = {
@@ -310,14 +311,17 @@ ENUM_LABELS = {
     "high": "عالية",
     "medium": "متوسطة",
     "low": "منخفضة",
-    "soc_manager": "مدير الفريق",
-    "investigator": "محقق",
-    "reviewer": "مراجع",
-    "analyst": "محلل",
     "owner": "مسؤول القضية",
-    "l1": "المستوى الأول",
-    "l2": "المستوى الثاني",
+    "previous_shift": "المناوبة السابقة",
     "monitoring": "المراقبة",
+    # Roles read as their SCyWF job titles (socify.roles); escalation levels, case responsibilities and playbook step
+    # roles name the role that holds them.
+    **{role.slug: role.title_ar for role in ROLES},
+    "l1": BY_SLUG["l1_analyst"].title_ar,
+    "l2": BY_SLUG["l2_responder"].title_ar,
+    "investigation": BY_SLUG["investigator"].title_ar,
+    "management": BY_SLUG["soc_manager"].title_ar,
+    "manager": BY_SLUG["soc_manager"].title_ar,
 }
 
 
@@ -351,6 +355,8 @@ def lines(value, depth=0):
                     "alert_verdict",
                     "role",
                     "responsibility",
+                    "from_level",
+                    "to_level",
                     "time_basis",
                     "entry_type",
                     "kind",
@@ -548,7 +554,7 @@ def sections(payload):
         ("تسجيل الدخول", "logon_events"),
         ("الخط الزمني المشترك للأدلة والتحقيق والإجراءات", "chronology"),
         ("الإثراء المحلي ومصادر السمعة وإصداراتها", "observables"),
-        ("SLA وجمع الأدلة ومراجعة ما بعد الحادثة", "workflow"),
+        ("مهلة الاستجابة وجمع الأدلة ومراجعة ما بعد الحادثة", "workflow"),
         ("توثيق MITRE ATT&CK وإصداره وأدلته", "techniques"),
         ("خط زمني للسجلات المختارة كأدلة وتوقيت مصادرها", "evidenced_timeline"),
         ("الملاحظات المشتركة الموروثة", "shared_notes"),

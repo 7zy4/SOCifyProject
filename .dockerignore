@@ -25,15 +25,17 @@ dist
 tests
 work
 
-# Only what the services run goes into the image: no docs, samples, maintainer tools or development files.
+# Only what the services run goes into the image: no docs, samples, maintainer tools or development files. The
+# Dockerfile also copies an explicit list of folders; requirements-dev.txt stays in the context for the opt-in test
+# stages, which never become a service image.
 docs
 fixtures
 tools
 .devcontainer
 .secrets.baseline
 .gitignore
-requirements-dev.*
 requirements-audit.*
+scripts/run_tests_docker.*
 README.md
 CHANGELOG.md
 SECURITY.md

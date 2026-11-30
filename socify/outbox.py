@@ -258,7 +258,7 @@ def _manager() -> dict[str, Any] | None:
 def outbox_list():
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "متابعة الرسائل الصادرة لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "متابعة الرسائل الصادرة لمدير الأمن السيبراني", 403)
     if not current_app.config.get("EGRESS_ENABLED"):
         return jsonify({"enabled": False, "items": []})
     connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))
@@ -277,7 +277,7 @@ def outbox_list():
 def outbox_retry(message_id: int):
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "متابعة الرسائل الصادرة لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "متابعة الرسائل الصادرة لمدير الأمن السيبراني", 403)
     if not current_app.config.get("EGRESS_ENABLED"):
         return error_response("EGRESS_DISABLED", "الإرسال الخارجي غير مفعّل", 409)
     connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))

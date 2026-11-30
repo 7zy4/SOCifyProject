@@ -272,3 +272,216 @@ def test_an_approval_uses_the_connector_as_the_team_has_it_at_decision_time(cont
     containment.config.update(CONTAINMENT_CONNECTORS={"wazuh-lab": {"kind": "wazuh", "actions": ["block_indicator"]}})
     gone = client.post(f"/api/containment/{live['id']}/rollback", json={"reason": "Connector was removed"})
     assert gone.status_code == 409 and gone.json["error"]["code"] == "CONTAINMENT_CONNECTOR_DISABLED"
+
+
+def _second_client(app, client):
+    """Another browser of the same signed-in person, for two requests sent at once."""
+    other = app.test_client()
+    other.set_cookie("session", client.get_cookie("session").value)
+    return other
+
+
+def test_two_requests_sent_at_once_for_one_target_create_one(containment, client, login_as, autopsy_case, monkeypatch, database):
+    """The open-request check and the insert share one write transaction: with a slow step between them (here the
+    blast-radius lookup), the second request waits and then sees the first. Before the fix both were created."""
+    import threading
+    import time
+
+    from socify import containment as module
+
+    _enable(client, login_as)
+    login_as("analyst")
+    original = module._blast_radius
+
+    def slow(*args):
+        time.sleep(0.4)
+        return original(*args)
+
+    monkeypatch.setattr(module, "_blast_radius", slow)
+    answers = []
+    threads = [
+        threading.Thread(target=lambda browser=browser: answers.append(_ask(browser, autopsy_case)))
+        for browser in (client, _second_client(containment, client))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert sorted(answer.status_code for answer in answers) == [201, 409]
+    assert next(answer for answer in answers if answer.status_code == 409).json["error"]["code"] == "CONTAINMENT_DUPLICATE"
+    assert database.execute("SELECT COUNT(*) FROM containment_actions WHERE case_id = ? AND state = 'pending_approval'", (autopsy_case,)).fetchone()[0] == 1
+
+
+def test_the_database_itself_holds_one_open_request_per_target(containment, client, login_as, autopsy_case, database):
+    _enable(client, login_as)
+    login_as("analyst")
+    row = database.execute("SELECT * FROM containment_actions WHERE id = ?", (_ask(client, autopsy_case).json["action"]["id"],)).fetchone()
+    columns = [key for key in dict(row) if key != "id"]
+    duplicate = {**dict(row), "target_value": "WEB-01"}
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute(
+            f"INSERT INTO containment_actions({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", [duplicate[key] for key in columns]
+        )
+    # A closed request does not block a new one.
+    database.execute("UPDATE containment_actions SET state = 'rejected' WHERE id = ?", (row["id"],))
+    assert _ask(client, autopsy_case).status_code == 201
+
+
+def test_an_upgrade_with_duplicate_open_requests_starts_and_adds_the_index_once_they_are_decided(containment, client, login_as, autopsy_case, database):
+    from socify import containment as module
+    from socify.db import get_db
+
+    _enable(client, login_as)
+    login_as("analyst")
+    first = database.execute("SELECT * FROM containment_actions WHERE id = ?", (_ask(client, autopsy_case).json["action"]["id"],)).fetchone()
+    database.execute("DROP INDEX idx_containment_active_unique")
+    columns = [key for key in dict(first) if key != "id"]
+    database.execute(f"INSERT INTO containment_actions({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", [first[key] for key in columns])
+    indexes = lambda: {row[1] for row in database.execute("PRAGMA index_list(containment_actions)")}  # noqa: E731
+    with containment.app_context():
+        module.migrate(get_db())
+    assert "idx_containment_active_unique" not in indexes()
+    database.execute("UPDATE containment_actions SET state = 'cancelled' WHERE id = ?", (first["id"],))
+    with containment.app_context():
+        module.migrate(get_db())
+    assert "idx_containment_active_unique" in indexes()
+
+
+def test_an_approval_records_the_importance_it_was_decided_on(containment, client, login_as, autopsy_case, database):
+    _enable(client, login_as)
+    login_as("analyst")
+    record = _asset(client, autopsy_case, "app-07", "medium")
+    action = _ask(client, autopsy_case, target_value="app-07").json["action"]
+    database.execute("UPDATE autopsy_records SET payload = json_set(payload, '$.importance', 'critical') WHERE id = ?", (record,))
+    login_as("soc_manager")
+    approved = client.post(f"/api/containment/{action['id']}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
+    assert approved["criticality"] == "critical"
+    custody = database.execute(
+        "SELECT details FROM autopsy_custody WHERE case_id = ? AND action = 'containment_approved' ORDER BY id DESC LIMIT 1", (autopsy_case,)
+    ).fetchone()[0]
+    audit = database.execute(
+        "SELECT details FROM security_audit_logs WHERE action = 'containment_approved' AND resource_id = ? ORDER BY id DESC LIMIT 1", (str(action["id"]),)
+    ).fetchone()[0]
+    assert json.loads(custody)["criticality"] == json.loads(audit)["criticality"] == "critical"
+
+
+def test_the_connector_is_read_inside_the_write_transaction_of_every_decision(containment, client, login_as, autopsy_case, monkeypatch):
+    """Requesting, approving and rolling back read the team's connector inside the transaction that acts on it, so a
+    connector switched off by another manager at the same moment is never acted on from a stale read."""
+    from socify import containment as module
+    from socify.db import get_db
+
+    _enable(client, login_as)
+    seen = []
+    original = module.team_connectors
+
+    def spy(workspace):
+        seen.append(get_db().in_transaction)
+        return original(workspace)
+
+    login_as("analyst")
+    monkeypatch.setattr(module, "team_connectors", spy)
+    action_id = _ask(client, autopsy_case).json["action"]["id"]
+    login_as("soc_manager")
+    assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]["state"] == "succeeded"
+    assert client.post(f"/api/containment/{action_id}/rollback", json={"reason": "Host cleaned and verified"}).json["action"]["state"] == "rolled_back"
+    assert seen == [True, True, True]
+
+
+def test_rollback_follows_the_connector_as_the_team_has_it_now(containment, client, login_as, autopsy_case, database):
+    containment.config.update(
+        CONTAINMENT_CONNECTORS={"edge-fw": {"kind": "webhook", "actions": ALL_ACTIONS}, "defender": {"kind": "microsoft", "actions": ALL_ACTIONS}},
+        EGRESS_ENABLED=True,
+    )
+    _enable(client, login_as)
+    _enable(client, login_as, name="defender")
+    login_as("analyst")
+    sha1 = "a" * 40
+    quarantined = _ask(client, autopsy_case, action="quarantine_artifact", connector="defender", target_type="sha1", target_value=sha1, host="ws-07").json[
+        "action"
+    ]
+    assert quarantined["rollback_plan"] == "quarantine_artifact:manual"
+    isolated = _ask(client, autopsy_case).json["action"]
+    assert isolated["rollback_plan"] == "isolate_host"
+    login_as("soc_manager")
+    for action in (quarantined, isolated):
+        assert client.post(f"/api/containment/{action['id']}/decision", json={"decision": "approve"}).json["action"]["state"] == "succeeded"
+    # Defender cannot restore a quarantined file: refused up front, never queued or simulated as done.
+    manual = client.post(f"/api/containment/{quarantined['id']}/rollback", json={"reason": "File proved benign"})
+    assert manual.status_code == 409 and manual.json["error"]["code"] == "CONTAINMENT_ROLLBACK_MANUAL"
+    # A real action, with the connector now back in simulation: a simulated rollback would leave the host isolated.
+    database.execute("UPDATE containment_actions SET dry_run = 0 WHERE id = ?", (isolated["id"],))
+    simulated = client.post(f"/api/containment/{isolated['id']}/rollback", json={"reason": "Host cleaned and verified"})
+    assert simulated.status_code == 409 and simulated.json["error"]["code"] == "CONTAINMENT_CONNECTOR_SIMULATION"
+    # Switched off by the team: nothing runs through it.
+    assert client.put("/api/containment/connectors/edge-fw", json={"enabled": False, "dry_run": False}).status_code == 200
+    disabled = client.post(f"/api/containment/{isolated['id']}/rollback", json={"reason": "Host cleaned and verified"})
+    assert disabled.status_code == 409 and disabled.json["error"]["code"] == "CONTAINMENT_CONNECTOR_DISABLED"
+    states = {row[0]: row[1] for row in database.execute("SELECT id, state FROM containment_actions WHERE case_id = ?", (autopsy_case,))}
+    assert states[quarantined["id"]] == states[isolated["id"]] == "succeeded"
+
+
+def test_a_finished_result_read_by_two_requests_is_recorded_once(containment, client, login_as, autopsy_case, database, monkeypatch, user_ids):
+    """Two case views open at once both read a finished outbox message. Only the one that moves the action on records
+    it; before the fix both wrote the custody entry, the audit entry and the notifications."""
+    from flask import g
+
+    from socify import containment as module
+    from socify import outbox
+
+    _enable(client, login_as, dry_run=False)
+    containment.config.update(EGRESS_ENABLED=True)
+    login_as("analyst")
+    action_id = _ask(client, autopsy_case, action="block_indicator", target_type="ip", target_value="198.51.100.10").json["action"]["id"]
+    login_as("soc_manager")
+    message = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]["outbox_id"]
+    finished = connect_outbox(containment.config["OUTBOX_DATABASE"])
+    finished.execute("UPDATE outbox_messages SET status = 'sent' WHERE id = ?", (message,))
+    finished.commit()
+    finished.close()
+    original = outbox.connect_outbox
+    nested: list[int] = []
+    started = []
+
+    def other_request_first(path):
+        # The other view reads and records the same result while this one holds its stale list of pending actions.
+        if not started:
+            started.append(True)
+            nested.append(module.sync_results())
+        return original(path)
+
+    monkeypatch.setattr(outbox, "connect_outbox", other_request_first)
+    with containment.test_request_context():
+        g.current_user = {"id": user_ids["soc_manager"], "workspace_id": 1, "role": "soc_manager"}
+        assert module.sync_results() == 0
+    assert nested == [1]
+    count = lambda sql: database.execute(sql, (str(action_id),) if "resource_id" in sql else (autopsy_case,)).fetchone()[0]  # noqa: E731
+    assert count("SELECT COUNT(*) FROM autopsy_custody WHERE case_id = ? AND action = 'containment_succeeded'") == 1
+    assert (
+        count("SELECT COUNT(*) FROM security_audit_logs WHERE action = 'containment_succeeded' AND resource_type = 'containment_action' AND resource_id = ?")
+        == 1
+    )
+    # One notification each for the requester and the approver.
+    recipients = database.execute("SELECT user_id FROM notifications WHERE kind = 'containment_completed' AND case_id = ? ORDER BY user_id", (autopsy_case,))
+    assert [row[0] for row in recipients] == sorted([user_ids["analyst"], user_ids["soc_manager"]])
+
+
+def test_legacy_english_rollback_plans_become_keys(containment, client, login_as, autopsy_case, database):
+    from socify import containment as module
+    from socify.db import get_db
+
+    _enable(client, login_as)
+    login_as("analyst")
+    first = _ask(client, autopsy_case).json["action"]["id"]
+    second = _ask(client, autopsy_case, action="block_indicator", target_type="ip", target_value="198.51.100.11").json["action"]["id"]
+    database.execute(
+        "UPDATE containment_actions SET rollback_plan = ? WHERE id = ?", ("Release the host from isolation (unisolate) once eradication is verified.", first)
+    )
+    database.execute(
+        "UPDATE containment_actions SET rollback_plan = ? WHERE id = ?",
+        ("Restore the file from quarantine by hand on the endpoint console if it proves benign. Rollback is manual for this action.", second),
+    )
+    with containment.app_context():
+        module.migrate(get_db())
+    plans = dict(database.execute("SELECT id, rollback_plan FROM containment_actions WHERE id IN (?, ?)", (first, second)).fetchall())
+    assert plans == {first: "isolate_host", second: "quarantine_artifact:manual"}

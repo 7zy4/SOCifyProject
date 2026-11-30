@@ -45,6 +45,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         items[:] = kept
 
 
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Stop this process's shared Playwright driver and Chromium (tests.e2e.browser_helpers), if a journey started them.
+
+    Under pytest-xdist each worker is its own session and process, so each closes its own browser."""
+    helpers = sys.modules.get("tests.e2e.browser_helpers")
+    if helpers is not None:
+        helpers.stop_shared_playwright()
+
+
 def issue_session(app: Flask, user_id: int, workspace_id: int = 1) -> str:
     """Record a server-side session as a successful login does and return the browser's raw session identifier.
 
@@ -85,6 +94,8 @@ def autopsy_case(app, client, login_as):
 
 @pytest.fixture(scope="session")
 def template_database(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    # Session-scoped, so built once per process; under pytest-xdist every worker has its own session and its own base
+    # temporary directory, so workers never share (or contend on) a template or a test database.
     path = tmp_path_factory.mktemp("socify-template") / "template.db"
     connection = connect_path(str(path), True)
     try:

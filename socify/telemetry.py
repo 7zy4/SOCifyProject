@@ -1,11 +1,10 @@
 """Read-only adapters for structured sensor and endpoint evidence."""
 
 import math
-import re
 from typing import Any
 
 from .timeutils import iso_timestamp, parse_timestamp
-from .validation import ValidationError
+from .validation import TECHNIQUE_ID, ValidationError
 
 
 def falco_profile(record: dict[str, Any]) -> dict[str, Any]:
@@ -80,7 +79,7 @@ def falco_profile(record: dict[str, Any]) -> dict[str, Any]:
         "command_line": text(values.get("proc.cmdline"), 2048) or "",
         "action": text(values.get("evt.type")) or "",
         "tags": tags,
-        "mitre_ids": list(dict.fromkeys(tag for tag in tags if re.fullmatch(r"T\d{4}(?:\.\d{3})?", tag)))[:20],
+        "mitre_ids": list(dict.fromkeys(tag for tag in tags if TECHNIQUE_ID.fullmatch(tag)))[:20],
         "normalized_fields": {key: value for key, value in fields.items() if value is not None},
         "parser_version": "socify-falco-1",
     }

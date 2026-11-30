@@ -84,7 +84,7 @@ def branding_view():
 @login_required
 def branding_update():
     if not _manager():
-        return error_response("PERMISSION_DENIED", "هوية التقارير لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "هوية التقارير لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     try:
         if not isinstance(data, dict) or set(data) - {"display_name", "accent", "header", "footer"}:
@@ -110,7 +110,7 @@ def branding_update():
 @login_required
 def logo_upload():
     if not _manager():
-        return error_response("PERMISSION_DENIED", "هوية التقارير لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "هوية التقارير لمدير الأمن السيبراني", 403)
     upload = request.files.get("file")
     try:
         content = png_logo(upload.stream.read(MAX_LOGO + 1) if upload else b"")
@@ -130,7 +130,7 @@ def logo_upload():
 @login_required
 def logo_remove():
     if not _manager():
-        return error_response("PERMISSION_DENIED", "هوية التقارير لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "هوية التقارير لمدير الأمن السيبراني", 403)
     with transaction():
         get_db().execute(
             "UPDATE workspace_branding SET logo = NULL, updated_by = ?, updated_at = ? WHERE workspace_id = ?", (actor_id(), iso_now(), workspace_id())

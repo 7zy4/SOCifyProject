@@ -41,6 +41,9 @@ tr { break-inside: avoid; }
 .report-outline ul { padding-inline-start: 16pt; columns: 2; column-gap: 20pt; margin: 0; }
 .report-outline li { margin-block: 3pt; break-inside: avoid; font-size: 10pt; }
 .report-line { margin: 0 0 4pt; }
+/* The team's footer line closes the document: set apart from the last table, with room below its descenders so the
+   last line never sits on the page's bottom margin. */
+.report-brand-footer { margin-block-start: 16pt; padding-block: 8pt; border-block-start: 0.75pt solid var(--line-soft); color: var(--paper-muted); font-size: 9pt; line-height: 1.7; break-inside: avoid; }
 .report-line.depth-1 { padding-inline-start: 12pt; }
 .report-line.depth-2 { padding-inline-start: 24pt; }
 .report-line.depth-3 { padding-inline-start: 36pt; }

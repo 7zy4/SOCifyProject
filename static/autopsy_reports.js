@@ -299,7 +299,7 @@ async function autopsyQuickDropdownReportPanel(caseId) {
         escalateBtn.disabled = false;
       }
     }, "primary");
-    escalateBtn.title = SOCifyLocale.text("يحفظ الإجابات ويرسل التقرير السريع إلى مدير مركز العمليات ليقرر: اعتماد أو استكمال أو إغلاق");
+    escalateBtn.title = SOCifyLocale.text("يحفظ الإجابات ويرسل التقرير السريع إلى مدير الأمن السيبراني ليقرر: اعتماد أو استكمال أو إغلاق");
     actions.prepend(saveBtn, escalateBtn);
   }
   grid.append(actions, statusNotice);
@@ -339,9 +339,9 @@ async function autopsyQuickDropdownReportPanel(caseId) {
       ["needs_followup", SOCifyLocale.text("طلب استكمال تحقيق إضافي (Needs Follow-up)")],
       ...(data.closure?.can_close ? [["closed", SOCifyLocale.text("اعتماد وإغلاق القضية")]] : []),
     ].map(([v, l]) => node("option", { value: v, selected: v === (data.report.manager_decision || "approved"), text: l })));
-    const mgrComment = node("input", { name: "comment", maxlength: 500, value: data.report.manager_comment || "", placeholder: SOCifyLocale.text("توجيه أو تعليق مدير مركز العمليات…") });
+    const mgrComment = node("input", { name: "comment", maxlength: 500, value: data.report.manager_comment || "", placeholder: SOCifyLocale.text("توجيه أو تعليق مدير الأمن السيبراني…") });
     const mgrForm = node("form", { class: "filter-row" }, [
-      field(SOCifyLocale.text("قرار مدير مركز العمليات"), decSelect),
+      field(SOCifyLocale.text("قرار مدير الأمن السيبراني"), decSelect),
       field(SOCifyLocale.text("تعليق المدير"), mgrComment),
       node("button", { type: "submit", class: "button primary", text: SOCifyLocale.text("اعتماد قرار المدير") }),
     ]);

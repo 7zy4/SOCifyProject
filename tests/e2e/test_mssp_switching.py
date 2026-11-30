@@ -5,13 +5,13 @@ import threading
 
 import bcrypt
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from scripts.bootstrap_team import create_manager
 from socify import mssp
 from socify.db import get_db
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
 
@@ -49,7 +49,7 @@ def test_switch_to_a_client_and_back(app, client, autopsy_case, language):
         return ar if language == "ar" else en
 
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             base = f"http://127.0.0.1:{server.server_port}"
             context = browser.new_context(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": 1440, "height": 1000})

@@ -1,16 +1,85 @@
-"""Browser launch and accessibility helpers shared by the browser journeys."""
+"""Browser launch and accessibility helpers shared by the browser journeys.
 
+One Playwright driver and one Chromium per test process (per pytest-xdist worker), started on first use: a journey
+opens its own browser contexts in it, never another browser. A context has its own cookies, storage, cache and
+permissions, so a journey sees nothing another left behind; ``close()`` on the browser a journey was given closes
+exactly the contexts that journey opened. Before this, every journey started its own driver and Chromium.
+"""
+
+import contextlib
 import os
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import Browser, Playwright, sync_playwright
+
+_SHARED: dict[str, Any] = {}
 
 
-def launch_browser(playwright):
+@contextlib.contextmanager
+def shared_playwright() -> Iterator[Playwright]:
+    """The process's Playwright driver, started on first use and stopped when the test session ends (conftest)."""
+    if "playwright" not in _SHARED:
+        manager = sync_playwright()
+        _SHARED["manager"], _SHARED["playwright"] = manager, manager.start()
+    yield _SHARED["playwright"]
+
+
+def stop_shared_playwright() -> None:
+    browser = _SHARED.pop("browser", None)
+    if browser is not None and browser.is_connected():
+        browser.close()
+    if _SHARED.pop("playwright", None) is not None:
+        _SHARED.pop("manager").__exit__(None, None, None)
+
+
+def _launch(playwright: Playwright) -> Browser:
     channel = os.environ.get("SOCIFY_BROWSER_CHANNEL")
     if channel:
         return playwright.chromium.launch(channel=channel)
     executable = shutil.which("chromium") or shutil.which("google-chrome")
     return playwright.chromium.launch(executable_path=executable) if executable else playwright.chromium.launch()
+
+
+class LentBrowser:
+    """The process's Chromium lent to one journey: what it opens is its own, and ``close()`` closes only that."""
+
+    def __init__(self, browser: Browser):
+        self._browser = browser
+        self._contexts: list[Any] = []
+
+    def new_context(self, **options: Any) -> Any:
+        context = self._browser.new_context(**options)
+        self._contexts.append(context)
+        return context
+
+    def new_page(self, **options: Any) -> Any:
+        # Playwright opens such a page in a context of its own, closed with it.
+        page = self._browser.new_page(**options)
+        self._contexts.append(page.context)
+        return page
+
+    @property
+    def contexts(self) -> list[Any]:
+        return list(self._contexts)
+
+    def close(self) -> None:
+        while self._contexts:
+            with contextlib.suppress(Exception):  # a context the journey already closed
+                self._contexts.pop().close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._browser, name)
+
+
+def launch_browser(playwright: Playwright) -> LentBrowser:
+    """This process's Chromium (launched once, again only if it went away), lent to the calling journey."""
+    browser = _SHARED.get("browser")
+    if browser is None or not browser.is_connected():
+        browser = _SHARED["browser"] = _launch(playwright)
+    return LentBrowser(browser)
 
 
 def account_menu(page):

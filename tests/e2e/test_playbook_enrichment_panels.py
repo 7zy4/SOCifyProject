@@ -5,11 +5,11 @@ import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from socify.containment import connectors
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 SHA = "c" * 64
 
@@ -52,7 +52,7 @@ def test_follow_a_suggested_playbook_and_read_indicator_enrichment(app, client, 
         return ar if language == "ar" else en
 
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             base = f"http://127.0.0.1:{server.server_port}"
             context = browser.new_context(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": 1440, "height": 1000})

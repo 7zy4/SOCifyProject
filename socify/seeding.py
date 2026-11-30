@@ -7,23 +7,47 @@ import bcrypt
 from .db import inserted_id
 from .timeutils import iso_now
 
+# Seeded accounts: address, Arabic and English display names (a person and the role's job title in the Saudi
+# Cybersecurity Workforce Framework, socify.roles), role, and the team label in Arabic and English.
 DEMO_USERS = [
-    ("admin@socify.local", "مدير النظام", "admin", "إدارة المنصة"),
-    ("manager@socify.local", "مدير مركز العمليات", "soc_manager", "فريق SOC"),
-    ("analyst@socify.local", "محلل التدريب", "analyst", "فريق SOC"),
-    ("instructor@socify.local", "مدرب SOCify", "instructor", "التدريب"),
-    ("auditor@socify.local", "مراجع القراءة", "auditor", "التدقيق"),
+    (
+        "admin@socify.local",
+        "فهد - أخصائي البنية التحتية للأمن السيبراني",
+        "Fahad - Cybersecurity Infrastructure Specialist",
+        "admin",
+        "إدارة المنصة",
+        "Platform administration",
+    ),
+    (
+        "manager@socify.local",
+        "هند - مديرة الأمن السيبراني",
+        "Hind - Cybersecurity Manager",
+        "soc_manager",
+        "مركز العمليات الأمنية",
+        "Security Operations Center",
+    ),
+    (
+        "analyst@socify.local",
+        "خالد - محلل دفاع الأمن السيبراني",
+        "Khalid - Cybersecurity Defense Analyst",
+        "analyst",
+        "مركز العمليات الأمنية",
+        "Security Operations Center",
+    ),
+    ("instructor@socify.local", "سارة - مدربة الأمن السيبراني", "Sara - Cybersecurity Instructor", "instructor", "التدريب", "Training"),
+    ("auditor@socify.local", "ماجد - مدقق الأمن السيبراني", "Majed - Cybersecurity Auditor", "auditor", "التدقيق", "Audit"),
 ]
 
 
-def _user(connection: sqlite3.Connection, email: str, name: str, role: str, team: str, password: str) -> int:
+def _user(connection: sqlite3.Connection, email: str, name: str, role: str, team: str, password: str, name_en: str = "", team_en: str = "") -> int:
     existing = connection.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
     if existing:
         return int(existing["id"])
     password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode()
     cursor = connection.execute(
-        "INSERT INTO users (email, password_hash, name, role, team, workspace_id, created_at, password_changed_at, is_active) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 1)",
-        (email, password_hash, name, role, team, iso_now(), iso_now()),
+        "INSERT INTO users (email, password_hash, name, name_ar, name_en, role, team, team_en, workspace_id, created_at, password_changed_at, is_active) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1)",
+        (email, password_hash, name, name, name_en, role, team, team_en, iso_now(), iso_now()),
     )
     user_id = inserted_id(cursor)
     connection.execute("INSERT OR IGNORE INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES (1, ?, ?, ?)", (user_id, role, iso_now()))
@@ -153,7 +177,10 @@ def _seed_iocs(connection: sqlite3.Connection) -> None:
 def seed_demo_data(connection: sqlite3.Connection, password: str) -> dict[str, str]:
     connection.execute("BEGIN IMMEDIATE")
     try:
-        users = {email: _user(connection, email, name, role, team, password) for email, name, role, team in DEMO_USERS}
+        users = {
+            email: _user(connection, email, name, role, team, password, name_en=name_en, team_en=team_en)
+            for email, name, name_en, role, team, team_en in DEMO_USERS
+        }
         creator = users["admin@socify.local"]
         _seed_rules(connection, creator)
         _seed_iocs(connection)
@@ -161,4 +188,4 @@ def seed_demo_data(connection: sqlite3.Connection, password: str) -> dict[str, s
     except Exception:
         connection.rollback()
         raise
-    return {email: password for email, _, _, _ in DEMO_USERS}
+    return {entry[0]: password for entry in DEMO_USERS}

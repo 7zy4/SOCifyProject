@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 from tests.unit.test_falco import falco
 
 
@@ -20,7 +19,7 @@ def test_runtime_context_typography_and_case_report(app, language, width):
     output = Path("artifacts/runtime/screenshots")
     output.mkdir(parents=True, exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": width, "height": 1000})
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))

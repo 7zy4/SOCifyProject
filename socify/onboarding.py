@@ -108,7 +108,7 @@ def _manager() -> dict[str, Any] | None:
 
 
 def _not_manager():
-    return error_response("PERMISSION_DENIED", "قائمة البدء متاحة لمدير الفريق", 403)
+    return error_response("PERMISSION_DENIED", "قائمة البدء متاحة لمدير الأمن السيبراني", 403)
 
 
 @onboarding_api.get("/api/onboarding")

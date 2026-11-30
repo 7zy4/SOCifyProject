@@ -365,3 +365,87 @@ def test_offline_knowledge_is_cited_lolbins_d3fend_and_static_findings(offline, 
     static = [entry for entry in run["citations"].values() if entry["kind"] == "static"]
     assert static and "YARA Office_Macro_AutoOpen" in static[0]["text"] and "risk 70/100" in static[0]["text"]
     assert run["result"]["verdict"] == "true_positive"
+
+
+def test_two_triage_requests_sent_at_once_queue_one_run(offline, client, login_as, autopsy_case, database, monkeypatch):
+    """The active-run check sits inside the transaction that queues, so two requests that both built their evidence pack
+    cannot both queue. Before the fix the check ran first and both runs were queued."""
+    login_as("analyst")
+    original = ai_triage.case_pack
+
+    def slow(case):
+        time.sleep(0.4)
+        return original(case)
+
+    monkeypatch.setattr(ai_triage, "case_pack", slow)
+    other = offline.test_client()
+    other.set_cookie("session", client.get_cookie("session").value)
+    answers = []
+    threads = [
+        threading.Thread(target=lambda browser=browser: answers.append(browser.post(f"/api/cases/{autopsy_case}/ai-triage"))) for browser in (client, other)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert sorted(answer.status_code for answer in answers) == [202, 409]
+    assert next(answer for answer in answers if answer.status_code == 409).json["error"]["code"] == "AI_TRIAGE_RUNNING"
+    assert database.execute("SELECT COUNT(*) FROM ai_triage_runs WHERE subject_type = 'case' AND subject_id = ?", (autopsy_case,)).fetchone()[0] == 1
+
+
+def test_the_database_itself_holds_one_active_run_per_subject(offline, client, login_as, autopsy_case, database):
+    import sqlite3
+
+    login_as("analyst")
+    assert client.post(f"/api/cases/{autopsy_case}/ai-triage").status_code == 202
+    row = database.execute("SELECT * FROM ai_triage_runs").fetchone()
+    columns = [key for key in dict(row) if key != "id"]
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute(f"INSERT INTO ai_triage_runs({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", [row[key] for key in columns])
+
+
+def test_an_accepted_triage_never_changes_a_closed_case(offline, client, login_as, autopsy_case, database):
+    login_as("analyst")
+    run_id = client.post(f"/api/cases/{autopsy_case}/ai-triage").json["run"]["id"]
+    _work(offline)
+    for status in ("closed", "cancelled"):
+        database.execute("UPDATE incident_cases SET status = ? WHERE id = ?", (status, autopsy_case))
+        before = database.execute("SELECT mitre_ids, version FROM incident_cases WHERE id = ?", (autopsy_case,)).fetchone()
+        refused = client.post(f"/api/ai/runs/{run_id}/decision", json={"decision": "accepted"})
+        assert refused.status_code == 409 and refused.json["error"]["code"] == "CASE_CLOSED"
+        assert tuple(database.execute("SELECT mitre_ids, version FROM incident_cases WHERE id = ?", (autopsy_case,)).fetchone()) == tuple(before)
+        assert database.execute("SELECT COUNT(*) FROM case_notes WHERE case_id = ?", (autopsy_case,)).fetchone()[0] == 0
+        assert database.execute("SELECT COUNT(*) FROM autopsy_custody WHERE case_id = ? AND action = 'ai_triage_applied'", (autopsy_case,)).fetchone()[0] == 0
+        assert database.execute("SELECT decision FROM ai_triage_runs WHERE id = ?", (run_id,)).fetchone()[0] is None
+    # Dismissing changes nothing in the case, so it stays possible.
+    dismissed = client.post(f"/api/ai/runs/{run_id}/decision", json={"decision": "dismissed", "note": "Case already closed"})
+    assert dismissed.status_code == 200 and dismissed.json["run"]["decision"] == "dismissed"
+
+
+def test_a_run_requeued_while_it_is_being_decided_is_not_decided(offline, client, login_as, autopsy_case, database, monkeypatch):
+    """The decision only lands on a run that is still completed when it is written (a worker may have taken it back)."""
+    login_as("analyst")
+    run_id = client.post(f"/api/cases/{autopsy_case}/ai-triage").json["run"]["id"]
+    _work(offline)
+    original = ai_triage._clean
+
+    def requeued_meanwhile(value, limit=ai_triage.ITEM_TEXT):
+        from socify.db import get_db
+
+        get_db().execute("UPDATE ai_triage_runs SET state = 'queued' WHERE id = ?", (run_id,))
+        return original(value, limit)
+
+    monkeypatch.setattr(ai_triage, "_clean", requeued_meanwhile)
+    answer = client.post(f"/api/ai/runs/{run_id}/decision", json={"decision": "accepted"})
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "AI_RUN_NOT_DECIDABLE"
+    assert database.execute("SELECT decision, state FROM ai_triage_runs WHERE id = ?", (run_id,)).fetchone()[:] == (None, "queued")
+    assert database.execute("SELECT COUNT(*) FROM autopsy_custody WHERE case_id = ? AND action = 'ai_triage_applied'", (autopsy_case,)).fetchone()[0] == 0
+
+
+def test_saving_the_settings_answers_with_the_same_shape_as_reading_them(offline, client, login_as):
+    login_as("soc_manager")
+    read = client.get("/api/ai/settings").json
+    saved = client.put("/api/ai/settings", json={"enabled": True, "auto_intake_min_severity": "critical", "manual_minutes": 30}).json
+    assert set(saved) == set(read) == {"provider", "settings", "can_manage"}
+    assert saved["settings"] == {"enabled": True, "auto_intake_min_severity": "critical", "manual_minutes": 30} and saved["can_manage"] is True
+    assert saved["provider"] == read["provider"]

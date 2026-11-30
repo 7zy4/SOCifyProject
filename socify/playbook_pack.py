@@ -19,9 +19,10 @@ import unicodedata
 from typing import Any
 
 from .timeutils import iso_now
+from .validation import TECHNIQUE_ID
 
 PACK_VERSION = "2026.11"
-TECHNIQUE = re.compile(r"T\d{4}(?:\.\d{3})?")
+TECHNIQUE = TECHNIQUE_ID
 ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 

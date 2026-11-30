@@ -54,7 +54,7 @@ def test_analyst_uses_the_current_source_after_import_recovery(app, language, sc
             j.nav("مكتبة القواعد")
             source(j, "benign", "2")
             assert save(j).status == 201
-            listed = j.page.locator("section.panel").filter(has=j.page.get_by_role("heading", name=j.text("إصدارات مصادر TI وGeoIP"), exact=True))
+            listed = j.page.locator("section.panel").filter(has=j.page.get_by_role("heading", name=j.text("إصدارات مصادر TI و GeoIP"), exact=True))
             j.click("button", "تفعيل الإصدار", listed.locator("tbody tr").first)
         recovered = save(manager)
         assert recovered.status == 201 and recovered.json()["id"] == committed[0]["id"]

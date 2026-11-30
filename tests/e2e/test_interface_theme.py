@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -20,7 +20,7 @@ def test_theme_system_persistence_languages_and_operational_surfaces(app):
     screenshots = Path("work/interface-review")
     screenshots.mkdir(parents=True, exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000}, color_scheme="dark")
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))
@@ -109,7 +109,7 @@ def test_mobile_operational_navigation_opens_inside_viewport(app, language):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 360, "height": 844})
             base = f"http://127.0.0.1:{server.server_port}"
@@ -147,7 +147,7 @@ def test_theme_control_works_when_browser_storage_is_unavailable(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", color_scheme="dark")
             page.add_init_script("Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new Error('Storage unavailable'); };")
@@ -174,7 +174,7 @@ def test_theme_change_swaps_every_colour_at_once(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", color_scheme="dark")
             page.goto(f"http://127.0.0.1:{server.server_port}/login")
@@ -210,7 +210,7 @@ def test_public_pages_theme_typography_and_responsive_layout(app):
     screenshots = Path("work/interface-review")
     screenshots.mkdir(parents=True, exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             page.add_init_script(path=str(Path("node_modules/axe-core/axe.min.js").resolve()))
@@ -243,7 +243,7 @@ def test_operational_governance_routes_render_their_authorized_content(app):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA")
             base = f"http://127.0.0.1:{server.server_port}"

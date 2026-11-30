@@ -188,7 +188,7 @@ def _rows(workspace: int) -> list[sqlite3.Row]:
 def list_tokens():
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الأمن السيبراني", 403)
     return jsonify({"items": [_view(row) for row in _rows(int(user["workspace_id"]))], "scopes": list(SCOPES)})
 
 
@@ -197,7 +197,7 @@ def list_tokens():
 def create_token():
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الأمن السيبراني", 403)
     if user.get("delegate_of"):
         # A token would outlive the MSSP grant that lets this linked account act; the client team issues its own.
         return error_response("PERMISSION_DENIED", "لا تصدر الحسابات المرتبطة بمزود الخدمة رموز API", 403)
@@ -250,7 +250,7 @@ def create_token():
 def revoke_token(token_id: int):
     user = _manager()
     if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الأمن السيبراني", 403)
     with transaction():
         changed = get_db().execute(
             "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL", (iso_now(), token_id, int(user["workspace_id"]))

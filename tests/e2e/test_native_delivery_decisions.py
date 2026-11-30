@@ -348,7 +348,8 @@ def review_native_report(manager, path, result, markers):
 
 def approve_reviewed_report(manager, path):
     # The existing UI helper uses the first card; enforce its exact identity.
-    expect(manager.page.locator(".report-revision").first.locator("bdi").first).to_have_text(f"SHA-256: {report(manager, path)['sha256']}")
+    # The card's heading is a meta line of isolates (revision, template, language); the file's fingerprint is in its details.
+    expect(manager.page.locator(".report-revision").first.locator("details bdi")).to_have_text(f"SHA-256: {report(manager, path)['sha256']}")
     approve(manager)
     approved = report(manager, path)
     assert approved["state"] == "approved" and approved["approved_by"] != approved["created_by"]
@@ -678,7 +679,7 @@ def test_public_source_reaches_native_delivery_and_performance(app, monkeypatch,
         }
         manager_context(j, manager)
         manager.click("link", "الاستجابة")
-        form = panel(manager, "SLA وجمع الأدلة ومراجعة ما بعد الحادثة").locator("form").filter(has=manager.page.locator("input[name=minutes]"))
+        form = panel(manager, "مهلة الاستجابة وجمع الأدلة ومراجعة ما بعد الحادثة").locator("form").filter(has=manager.page.locator("input[name=minutes]"))
         form.locator("input[name=minutes]").fill("120")
         form.locator("input[name=reason]").fill("Two-hour continuous review target agreed for this isolated retained evidence case.")
         manager.click("button", "حفظ", form)

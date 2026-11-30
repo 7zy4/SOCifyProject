@@ -167,6 +167,7 @@ const auditLabels = {
   "resume": "استئناف",
   "retry": "إعادة المحاولة",
   "return": "العودة إلى الفريق الأصلي",
+  "leave": "مغادرة فريق العميل",
   "review": "مراجعة",
   "revoke": "سحب",
   "role_change": "تغيير الدور",
@@ -377,6 +378,12 @@ const auditLabels = {
   "observable_id": "القيمة المرصودة",
   "occurred_at": "وقت الحدوث",
   "origin": "الجهة المنفذة",
+  "open_work": "الأعمال المفتوحة",
+  "open_cases": "القضايا المفتوحة",
+  "open_tasks": "المهام المفتوحة",
+  "open_assignments": "إسنادات السجلات المفتوحة",
+  "open_corrective": "الإجراءات التصحيحية المفتوحة",
+  "open_escalations": "التصعيدات المفتوحة",
   "original_sha256": "بصمة الأصل",
   "original_uploader": "رافع الأصل",
   "outbox_id": "الرسالة الصادرة",
@@ -576,6 +583,18 @@ async function api(path, options = {}) {
   return payload;
 }
 
+// The sidebar links scroll on a short screen. While links remain below, the list carries .has-more and fades at its
+// lower edge (socify.css): a link half in view then reads as "more below", never as a link sliced by the footer.
+function trackNavigationOverflow() {
+  const nav = document.getElementById("primary-nav");
+  if (!nav) return;
+  const update = () => nav.classList.toggle("has-more", nav.scrollTop + nav.clientHeight < nav.scrollHeight - 2);
+  nav.addEventListener("scroll", update, { passive: true });
+  if (window.ResizeObserver) new ResizeObserver(update).observe(nav);
+  new MutationObserver(update).observe(nav, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+  update();
+}
+
 function setHeading(section) {
   const [title, kicker] = titles[section] || titles.dashboard;
   document.getElementById("section-title").textContent = title;
@@ -624,6 +643,15 @@ function table(columns, rows) {
     })));
   });
   return node("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": SOCifyLocale.template`جدول بيانات: ${columns.map((column) => column.label).join(SOCifyLocale.text("، "))}` }, node("table", {}, [head, body]));
+}
+
+// A translated sentence whose {0}, {1} placeholders take nodes: a product, team or provider name goes in as its own
+// isolate, so a Latin name keeps its place in an Arabic sentence and the sentence stays one catalogue entry.
+function sentenceNodes(sentence, values) {
+  return sentence.split(/(\{\d+\})/).filter(Boolean).map((part) => {
+    const slot = /^\{(\d+)\}$/.exec(part);
+    return slot ? values[Number(slot[1])] : part;
+  });
 }
 
 // A label given as text, or as a node such as a meta line of separately isolated parts.
@@ -733,9 +761,9 @@ async function renderAdmin() {
   begin("admin");
   const [users, roles] = await Promise.all([api("/api/admin/users"), api("/api/admin/role-matrix")]);
   const root = node("div");
-  const userColumns = [{ label: SOCifyLocale.text("المستخدم"), value: (row) => node("div", { class: "cell-title" }, [node("strong", { "data-user-content": "true", text: row.name }), row.is_delegate ? delegateBadge(row.provider_name) : node("small", { dir: "ltr", text: row.email })]) }, { label: SOCifyLocale.text("الدور"), value: (row) => node("span", { class: "badge", text: autopsyLabel(row.role) }) }, { label: SOCifyLocale.text("الفريق"), value: "team" }, { label: SOCifyLocale.text("نشط"), value: (row) => row.is_active ? SOCifyLocale.text("نعم") : SOCifyLocale.text("لا") }, { label: SOCifyLocale.text("آخر دخول"), value: (row) => timeNode(row.last_login) }];
-  const roleColumns = [{ label: SOCifyLocale.text("الدور"), value: (row) => node("span", { class: "badge", text: autopsyLabel(row.role) }) }, { label: SOCifyLocale.text("الصلاحيات"), value: (row) => node("ul", { class: "permission-list" }, row.permissions.map((name) => node("li", { text: permissionLabel(name) }))) }];
-  root.append(pageHead(SOCifyLocale.text("الصلاحيات"), null), node("div", { class: "panel-grid" }, [panel(SOCifyLocale.text("المستخدمون"), table(userColumns, users.items), true), panel(SOCifyLocale.text("مصفوفة الصلاحيات"), table(roleColumns, roles.items), true)]));
+  const userColumns = [{ label: SOCifyLocale.text("المستخدم"), value: (row) => node("div", { class: "cell-title" }, [node("strong", { "data-user-content": "true", text: row.name }), row.is_delegate ? delegateBadge(row.provider_name) : node("small", { dir: "ltr", text: row.email })]) }, { label: SOCifyLocale.text("الدور"), value: (row) => roleBadge(row.role) }, { label: SOCifyLocale.text("الفريق"), value: (row) => node("bdi", { "data-user-content": "true", text: row.team || "—" }) }, { label: SOCifyLocale.text("نشط"), value: (row) => row.is_active ? SOCifyLocale.text("نعم") : SOCifyLocale.text("لا") }, { label: SOCifyLocale.text("آخر دخول"), value: (row) => timeNode(row.last_login) }];
+  const roleColumns = [{ label: SOCifyLocale.text("الدور"), value: (row) => roleBadge(row.role) }, { label: SOCifyLocale.text("الصلاحيات"), value: (row) => node("ul", { class: "permission-list" }, row.permissions.map((name) => node("li", { text: permissionLabel(name) }))) }];
+  root.append(pageHead(SOCifyLocale.text("الصلاحيات"), null), node("div", { class: "panel-grid" }, [panel(SOCifyLocale.text("المستخدمون"), stackedTable(userColumns, users.items), true), panel(SOCifyLocale.text("مصفوفة الصلاحيات"), stackedTable(roleColumns, roles.items), true)]));
   finish(root);
 }
 
@@ -749,6 +777,7 @@ function handleError(error) {
 }
 
 async function initialize() {
+  trackNavigationOverflow();
   const me = await api("/api/auth/me");
   state.user = me.user;
   state.permissions = new Set(me.permissions);

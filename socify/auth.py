@@ -9,7 +9,7 @@ from typing import Any, TypeGuard
 from urllib.parse import unquote
 
 import bcrypt
-from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 from flask_wtf.csrf import generate_csrf
 
 from .audit import record_audit
@@ -17,7 +17,6 @@ from .db import get_db, inserted_id, transaction
 from .maintenance import prune_if_due
 from .recovery_codes import hash_recovery_code, verify_recovery_code
 from .security import (
-    ROLE_PERMISSIONS,
     actor_id,
     current_user,
     decrypt_secret,
@@ -304,6 +303,9 @@ def _start_session(user: sqlite3.Row) -> dict[str, Any]:
     now = utc_now()
     expiry = now + current_app.permanent_session_lifetime
     session.clear()
+    # The principal cached for this request belonged to the session just ended; whatever runs next in the request (an
+    # audit entry, a permission check) resolves the new one.
+    g.pop("current_user", None)
     session.permanent = True
     session["user_id"] = int(row["id"])
     session["workspace_id"] = int(row["workspace_id"] or 1)
@@ -456,7 +458,7 @@ def _register(data: dict[str, Any]):
 def _register_account(data: dict[str, Any]):
     token = data.get("invitation_token")
     if not isinstance(token, str) or not 32 <= len(token) <= 200 or not token.strip():
-        return error_response("REGISTRATION_DISABLED", "إنشاء الحسابات يتطلب دعوة صالحة من مدير الفريق", 403)
+        return error_response("REGISTRATION_DISABLED", "إنشاء الحسابات يتطلب دعوة صالحة من مدير الأمن السيبراني", 403)
     if set(data) - {"email", "name", "password", "invitation_token", "csrf_token"}:
         return error_response("INVALID_REGISTRATION", "أرسل حقول الدعوة والحساب المعروفة فقط", 422)
     email = data.get("email")
@@ -778,7 +780,7 @@ def mfa_disable():
 
 
 ADMIN_USERS = (
-    "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, role, team, is_active, created_at, last_login, delegate_of, "
+    "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, role, socify_user_name(team,team,team_en) AS team, is_active, created_at, last_login, delegate_of, "
     "EXISTS (SELECT 1 FROM mfa_enrollments m WHERE m.user_id = users.id AND m.enabled = 1) AS mfa_enabled "
     "FROM users WHERE workspace_id = ? AND id = COALESCE(?, id) ORDER BY name"
 )
@@ -826,12 +828,15 @@ def update_user(user_id: int):
         return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
     updates: dict[str, Any] = {}
     if "role" in data:
-        if not isinstance(data["role"], str) or data["role"] not in ROLE_PERMISSIONS:
+        # The roles the team page offers plus the administrator role; a retired role (instructor) is never given again.
+        from .roles import ACTIVE_ROLES
+
+        if not isinstance(data["role"], str) or data["role"] not in ACTIVE_ROLES:
             return error_response("INVALID_ROLE", "الدور غير صالح", 422)
         updates["role"] = data["role"]
     if "is_active" in data:
         if not isinstance(data["is_active"], bool):
-            return error_response("INVALID_USER_STATE", "is_active يجب أن تكون قيمة منطقية", 422)
+            return error_response("INVALID_USER_STATE", "حدد حالة الحساب: نشط أو موقوف", 422)
         if user_id == actor_id() and not data["is_active"]:
             return error_response("SELF_DISABLE_DENIED", "لا يمكن تعطيل حساب الجلسة الحالية", 409)
         updates["is_active"] = 1 if data["is_active"] else 0
@@ -860,14 +865,19 @@ def update_user(user_id: int):
 
             revoke_delegate(user_id, actor_id(), None)
         get_db().execute(f"UPDATE users SET {assignments} WHERE id = ?", (*updates.values(), user_id))
+        role_changed = "role" in updates and updates["role"] != row["role"]
         if "role" in updates:
             get_db().execute(
                 "UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?",
                 (updates["role"], int(_active_user()["workspace_id"]), user_id),
             )
-        if updates.get("is_active") == 0:
+        if updates.get("is_active") == 0 or role_changed:
+            # As on the team page: a session opened under the old role does not keep its permissions.
             get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
-        record_audit(get_db(), "update", "user", user_id, details={"fields": list(updates)})
+        details: dict[str, Any] = {"fields": list(updates)}
+        if role_changed:
+            details.update({"from": row["role"], "to": updates["role"]})
+        record_audit(get_db(), "update", "user", user_id, details=details)
     return jsonify(admin_user_items(int(_active_user()["workspace_id"]), user_id)[0])
 
 

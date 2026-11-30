@@ -19,7 +19,7 @@ autopsy_api = Blueprint("autopsy", __name__)
 
 
 def manager() -> bool:
-    """True when the signed-in user is a SOC manager or administrator."""
+    """True when the signed-in user is a Cybersecurity Manager (soc_manager) or a platform administrator."""
     return (current_user() or {}).get("role") in {"admin", "soc_manager"}
 
 
@@ -75,6 +75,31 @@ def records_for_case(case_id: int, kind: str | None = None, limit: int = 100, be
         args.append(actor_id())
     rows = get_db().execute(f"SELECT * FROM autopsy_records WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
     return [record_view(row) for row in rows]
+
+
+DUPLICATE_ERRORS = {"indicator": ("DUPLICATE_INDICATOR", "المؤشر موجود في القضية"), "asset": ("DUPLICATE_ASSET", "الأصل موجود في القضية")}
+
+
+def duplicate_record(case_id: int, kind: str, payload: dict[str, Any], excluding: int | None = None) -> int | None:
+    """The record already standing for this one in the case, or None: an indicator with the same type and value, an
+    asset with the same type and name (trimmed, case-insensitive). Every way a record enters a case asks this, so one
+    host or value is one record and counts once in the case and its reports."""
+    if kind == "indicator":
+        condition, values = "json_extract(payload, '$.type') = ? AND json_extract(payload, '$.value') = ?", (payload["type"], payload["value"])
+    elif kind == "asset":
+        condition = "json_extract(payload, '$.type') = ? AND lower(trim(json_extract(payload, '$.name'))) = lower(trim(?))"
+        values = (payload["type"], payload["name"])
+    else:
+        return None
+    row = (
+        get_db()
+        .execute(
+            f"SELECT id FROM autopsy_records WHERE case_id = ? AND kind = ? AND id IS NOT ? AND {condition} ORDER BY id LIMIT 1",  # nosec B608  # fixed conditions
+            (case_id, kind, excluding, *values),
+        )
+        .fetchone()
+    )
+    return int(row["id"]) if row else None
 
 
 def insert_record(case_id: int, kind: str, payload: dict[str, Any], actor: int | None = None) -> int:
@@ -524,17 +549,10 @@ def record_create(case_id: int, kind: str):
                 )
         except (ValueError, UnicodeError) as exc:
             return error_response("INVALID_RECORD", public_error_message(exc, "تحقق من حقول السجل"), 422)
-        if kind == "indicator":
-            duplicate = (
-                get_db()
-                .execute(
-                    "SELECT id FROM autopsy_records WHERE case_id = ? AND kind = 'indicator' AND json_extract(payload, '$.type') = ? AND json_extract(payload, '$.value') = ?",
-                    (case_id, payload["type"], payload["value"]),
-                )
-                .fetchone()
-            )
-            if duplicate:
-                return error_response("DUPLICATE_INDICATOR", "المؤشر موجود في القضية", 409, {"record_id": duplicate["id"]})
+        duplicate = duplicate_record(case_id, kind, payload)
+        if duplicate is not None:
+            code, message = DUPLICATE_ERRORS[kind]
+            return error_response(code, message, 409, {"record_id": duplicate})
         record_id = insert_record(case_id, kind, payload)
     return jsonify({"id": record_id, "kind": kind, "payload": payload, "version": 1}), 201
 
@@ -583,6 +601,10 @@ def record_update(case_id: int, record_id: int):
                     payload.setdefault("responded_at", iso_now())
         except (ValueError, UnicodeError) as exc:
             return error_response("INVALID_RECORD", public_error_message(exc, "تحقق من حقول السجل"), 422)
+        duplicate = duplicate_record(case_id, row["kind"], payload, excluding=record_id)
+        if duplicate is not None:
+            code, message = DUPLICATE_ERRORS[row["kind"]]
+            return error_response(code, message, 409, {"record_id": duplicate})
         serialized = canonical(payload)
         if row["kind"] == "root_cause":
             branch_ids = {item["id"] for item in payload.get("whys", [])}

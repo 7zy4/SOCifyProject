@@ -61,6 +61,13 @@ def migrate(connection: sqlite3.Connection) -> None:
             connection.execute(statement)
     if "delegate_of" not in {row[1] for row in connection.execute("PRAGMA table_info(users)")}:
         connection.execute("ALTER TABLE users ADD COLUMN delegate_of INTEGER REFERENCES users(id)")
+    # A linked account re-granted with another role once kept its first role in the membership; the account's role
+    # (set from the grant) is the one in force.
+    connection.execute(
+        "UPDATE workspace_memberships SET role = (SELECT u.role FROM users u WHERE u.id = workspace_memberships.user_id) "
+        "WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = workspace_memberships.user_id AND u.workspace_id = workspace_memberships.workspace_id "
+        "AND u.delegate_of IS NOT NULL AND u.role != workspace_memberships.role)"
+    )
     # A linked account carries its owner's own name; the provider is shown beside it, never inside it. Accounts created
     # before this rule had " (<provider>)" appended to every name field.
     connection.execute(
@@ -125,8 +132,14 @@ def _home_id(user: dict[str, Any]) -> int:
     return int(user.get("delegate_of") or user["id"])
 
 
+def _workspace_of(user_id: int) -> int:
+    return int(get_db().execute("SELECT workspace_id FROM users WHERE id = ?", (user_id,)).fetchone()["workspace_id"])
+
+
 def _switch_session(target_user_id: int, home: int | None) -> None:
-    """End this session and start one for ``target_user_id``; ``home`` marks a linked-account session."""
+    """End this session and start one for ``target_user_id``; ``home`` marks a linked-account session. The request's
+    cached principal is dropped with the old session (``_start_session``), so nothing later in this request acts, or is
+    recorded, as the account that was left."""
     from .auth import _start_session
 
     raw = session.get("session_id")
@@ -195,14 +208,24 @@ def switch():
     if not isinstance(data, dict) or set(data) != {"workspace_id"} or type(data["workspace_id"]) is not int:
         return error_response("INVALID_TENANT_SWITCH", "حدد الفريق العميل", 422)
     home = _home_id(user)
+    home_workspace = _workspace_of(home)
     grant = next((row for row in _grants_for(home) if row["tenant_workspace_id"] == data["workspace_id"]), None)
     if grant is None:
-        record_audit(get_db(), "switch", "mssp_tenant", data["workspace_id"], "denied", {"home_user_id": home})
-        get_db().commit()
+        # A refused switch is the operator's own business: recorded in their home team only, never in the client asked
+        # for nor in a client they are acting in now.
+        with transaction():
+            record_audit(get_db(), "switch", "mssp_tenant", data["workspace_id"], "denied", {"home_user_id": home}, actor=home, workspace=home_workspace)
         return error_response("TENANT_NOT_GRANTED", "لا تملك صلاحية العمل لدى هذا العميل", 403)
+    left = int(user["workspace_id"]) if user.get("delegate_of") and int(user["workspace_id"]) != int(grant["tenant_workspace_id"]) else None
     with transaction():
         _switch_session(int(grant["delegate_user_id"]), home)
-        record_audit(get_db(), "switch", "mssp_tenant", grant["tenant_workspace_id"], details={"home_user_id": home, "grant_id": grant["id"]}, actor=home)
+        if left is not None:
+            # Moving straight from one client to another: the client left sees its linked account leave, and nothing
+            # about the client it went to.
+            record_audit(get_db(), "leave", "mssp_tenant", left, details={"home_user_id": home}, actor=home, workspace=left)
+        details = {"home_user_id": home, "grant_id": grant["id"]}
+        for workspace in (int(grant["provider_workspace_id"]), int(grant["tenant_workspace_id"])):
+            record_audit(get_db(), "switch", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=home, workspace=workspace)
     return jsonify({"acting": {"workspace_id": grant["tenant_workspace_id"], "name": grant["tenant_name"], "role": grant["role"]}})
 
 
@@ -213,9 +236,12 @@ def return_home():
     if not user.get("delegate_of"):
         return error_response("NOT_ACTING", "أنت في فريقك", 409)
     home = int(user["delegate_of"])
+    client = int(user["workspace_id"])
     with transaction():
         _switch_session(home, None)
-        record_audit(get_db(), "return", "mssp_tenant", user["workspace_id"], details={"home_user_id": home}, actor=home)
+        # Both teams see the session end: the provider its member's return, the client its linked account leaving.
+        for workspace in (_workspace_of(home), client):
+            record_audit(get_db(), "return", "mssp_tenant", client, details={"home_user_id": home}, actor=home, workspace=workspace)
     return jsonify({"acting": None})
 
 
@@ -299,7 +325,7 @@ def overview():
 def grants_view():
     user = current_user() or {}
     if not _provider_manager(user):
-        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الفريق المزود", 403)
+        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الأمن السيبراني في الفريق المزود", 403)
     tenants = (
         get_db()
         .execute(
@@ -341,7 +367,7 @@ def grant_create():
     """Give a provider team member a role in a linked client team, through a linked account there."""
     user = current_user() or {}
     if not _provider_manager(user):
-        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الفريق المزود", 403)
+        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الأمن السيبراني في الفريق المزود", 403)
     data = request.get_json(silent=True)
     if (
         not isinstance(data, dict)
@@ -397,23 +423,27 @@ def _delegate(member: sqlite3.Row, tenant: int, role: str) -> int:
     # The person's own name; the provider is shown beside it from the grant (``affiliations``), never appended to it.
     names = (member["name"], member["name_ar"], member["name_en"])
     if existing:
+        identifier = int(existing["id"])
         get_db().execute(
             "UPDATE users SET role = ?, is_active = 1, password_hash = ?, name = ?, name_ar = ?, name_en = ? WHERE id = ?",
-            (role, unusable, *names, existing["id"]),
+            (role, unusable, *names, identifier),
         )
-        return int(existing["id"])
-    team = get_db().execute("SELECT name FROM workspaces WHERE id = ?", (tenant,)).fetchone()["name"]
-    # Not an address anyone can receive mail at (.invalid is reserved); it only keeps the email column unique.
-    email = f"mssp-{member['id']}-{tenant}-{secrets.token_hex(4)}@delegate.invalid"
-    identifier = inserted_id(
-        get_db().execute(
-            "INSERT INTO users(email, password_hash, name, name_ar, name_en, role, team, workspace_id, created_at, password_changed_at, is_active, delegate_of) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
-            (email, unusable, *names, role, team, tenant, iso_now(), iso_now(), member["id"]),
+    else:
+        team = get_db().execute("SELECT name FROM workspaces WHERE id = ?", (tenant,)).fetchone()["name"]
+        # Not an address anyone can receive mail at (.invalid is reserved); it only keeps the email column unique.
+        email = f"mssp-{member['id']}-{tenant}-{secrets.token_hex(4)}@delegate.invalid"
+        identifier = inserted_id(
+            get_db().execute(
+                "INSERT INTO users(email, password_hash, name, name_ar, name_en, role, team, workspace_id, created_at, password_changed_at, is_active, delegate_of) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (email, unusable, *names, role, team, tenant, iso_now(), iso_now(), member["id"]),
+            )
         )
-    )
+    # The membership carries the same role as the account, also when a reused account is granted a different one.
     get_db().execute(
-        "INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?)", (tenant, identifier, role, iso_now())
+        "INSERT INTO workspace_memberships(workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role",
+        (tenant, identifier, role, iso_now()),
     )
     return identifier
 
@@ -423,7 +453,7 @@ def _delegate(member: sqlite3.Row, tenant: int, role: str) -> int:
 def grant_revoke(grant_id: int):
     user = current_user() or {}
     if not _provider_manager(user):
-        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الفريق المزود", 403)
+        return error_response("PERMISSION_DENIED", "إدارة العملاء لمدير الأمن السيبراني في الفريق المزود", 403)
     with transaction():
         grant = (
             get_db()
@@ -432,25 +462,44 @@ def grant_revoke(grant_id: int):
         )
         if grant is None:
             return error_response("TENANT_GRANT_NOT_FOUND", "الصلاحية غير موجودة", 404)
-        revoke(grant, actor_id())
-    return jsonify({"revoked": True})
+        open_work = revoke(grant, actor_id())
+    return jsonify({"revoked": True, "open_work": open_work})
 
 
-def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", reason: str | None = None) -> None:
+def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", reason: str | None = None) -> dict[str, int]:
     """End a grant now: the linked account is deactivated and every session it has is ended, recorded in both teams.
 
-    ``origin`` says who ended it: the provider's manager, or the client team's own manager withdrawing the access."""
+    ``origin`` says who ended it: the provider's manager, or the client team's own manager withdrawing the access. The
+    client's manager hands the account's work over before withdrawing it (socify.teams); the provider cannot, since the
+    work lives in the client team. So a provider revoke counts what the account still holds there, records it, and tells
+    the client team's own managers, so no case, task or escalation is left with nobody. Returns that count."""
+    from .teams import member_open_work, native_manager_ids
+
     now = iso_now()
+    tenant, delegate = int(grant["tenant_workspace_id"]), int(grant["delegate_user_id"])
+    _, open_work = member_open_work(tenant, delegate)
     get_db().execute("UPDATE tenant_grants SET revoked_at = ?, revoked_by = ? WHERE id = ?", (now, actor, grant["id"]))
-    get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (grant["delegate_user_id"],))
-    get_db().execute(
-        "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'grant_revoked' WHERE user_id = ? AND revoked_at IS NULL", (now, grant["delegate_user_id"])
-    )
+    get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (delegate,))
+    get_db().execute("UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'grant_revoked' WHERE user_id = ? AND revoked_at IS NULL", (now, delegate))
     details: dict[str, Any] = {"grant_id": grant["id"], "user_id": grant["user_id"], "origin": origin}
     if reason:
         details["reason"] = reason
-    record_audit(get_db(), "revoke", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=actor, workspace=grant["provider_workspace_id"])
-    record_audit(get_db(), "revoke", "mssp_tenant", grant["tenant_workspace_id"], details=details, actor=actor, workspace=grant["tenant_workspace_id"])
+    if any(open_work.values()):
+        details["open_work"] = open_work
+    record_audit(get_db(), "revoke", "mssp_tenant", tenant, details=details, actor=actor, workspace=grant["provider_workspace_id"])
+    record_audit(get_db(), "revoke", "mssp_tenant", tenant, details=details, actor=actor, workspace=tenant)
+    if origin == "provider" and any(open_work.values()):
+        from .notifications import notify
+
+        name = get_db().execute("SELECT socify_user_name(name, name_ar, name_en) FROM users WHERE id = ?", (delegate,)).fetchone()[0]
+        notify(
+            native_manager_ids(tenant),
+            "delegate_withdrawn_open_work",
+            workspace=tenant,
+            dedup_key=f"delegate-withdrawn:{grant['id']}",
+            detail={"member": str(name or ""), **{key: str(value) for key, value in open_work.items()}},
+        )
+    return open_work
 
 
 def revoke_delegate(delegate_user_id: int, actor: int | None, reason: str | None) -> int:

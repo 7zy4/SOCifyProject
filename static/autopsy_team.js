@@ -15,7 +15,8 @@ const teamPermissionLabels = {
   "cases.override": "اعتماد القضايا وربطها", "integrations.manage": "إدارة التكاملات",
   "intel.manage": "إدارة مصادر الاستخبارات", "playbooks.manage": "إدارة إجراءات الاستجابة",
   "rules.manage": "إدارة قواعد الكشف", "samples.download": "تنزيل العينات المحجورة",
-  "sources.manage": "إدارة مصادر السجلات", "users.read": "عرض المستخدمين"
+  "sources.manage": "إدارة مصادر السجلات", "users.read": "عرض المستخدمين",
+  "users.manage": "إدارة المستخدمين", "team.manage": "إدارة الفريق"
 };
 
 // A permission as a person reads it, never its internal key.
@@ -111,12 +112,12 @@ async function teamSlaPanel() {
   if (!data.can_manage) return panel(t("مهلة الاستجابة"), body, true);
 
   const current = policy || { minutes: data.suggested_minutes, calendar: { mode: "24x7", timezone: "UTC" } };
-  const hours = Object.fromEntries(severities.map((severity) => [severity, node("input", { name: `hours_${severity}`, type: "number", min: 0.25, max: 8760, step: 0.25, required: true, value: current.minutes[severity] / 60, dir: "ltr" })]));
+  const hours = Object.fromEntries(severities.map((severity) => [severity, node("input", { name: `hours_${severity}`, inputmode: "decimal", pattern: "[0-9]+([.][0-9]+)?", "data-numeric": "", autocomplete: "off", required: true, value: current.minutes[severity] / 60, dir: "ltr" })]));
   const mode = node("select", { name: "mode" }, ["24x7", "business"].map((value) => node("option", { value, selected: value === current.calendar.mode, text: autopsyLabel(value) })));
   const zone = autopsyChoice("timezone", autopsy.catalog.source_timezones || ["UTC"], current.calendar.timezone || "UTC", true);
   const weekdays = node("select", { name: "weekdays" }, ["sun_thu", "mon_fri"].map((value) => node("option", { value, selected: value === (current.calendar.weekdays?.includes(6) ? "sun_thu" : current.calendar.weekdays ? "mon_fri" : "sun_thu"), text: autopsyLabel(value) })));
-  const start = node("input", { name: "start_hour", type: "number", min: 0, max: 23, required: true, value: current.calendar.start_hour ?? 8, dir: "ltr" });
-  const end = node("input", { name: "end_hour", type: "number", min: 1, max: 24, required: true, value: current.calendar.end_hour ?? 16, dir: "ltr" });
+  const start = node("input", { name: "start_hour", inputmode: "numeric", pattern: "[0-9]+", "data-numeric": "", autocomplete: "off", required: true, value: current.calendar.start_hour ?? 8, dir: "ltr" });
+  const end = node("input", { name: "end_hour", inputmode: "numeric", pattern: "[0-9]+", "data-numeric": "", autocomplete: "off", required: true, value: current.calendar.end_hour ?? 16, dir: "ltr" });
   const holidays = node("input", { name: "holidays", maxlength: 1200, value: (current.calendar.holidays || []).join(", "), placeholder: "2026-12-18, 2027-02-22", dir: "ltr", autocomplete: "off" });
   const businessFields = [field(t("أيام العمل"), weekdays), field(t("ساعة بدء العمل"), start), field(t("ساعة انتهاء العمل"), end), field(t("أيام الإجازة"), holidays)];
   const errors = node("p", { class: "notice span-2", role: "alert", hidden: true });
@@ -175,10 +176,11 @@ window.SOCifyAutopsy.team = async () => {
       : [panel(t("تغيير الدور وسحب الجلسات الحالية"), autopsyForm({ role: { label: t("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => { await api(`/api/team/members/${row.id}`, { method: "PATCH", body }); await reload(); }, row), true), panel(t("إيقاف الوصول وتسليم المسؤوليات"), handoff, true)];
     dialog = autopsyModal(SOCifyLocale.template`إدارة ${row.name}`, node("div", {}, sections));
   };
-  root.append(panel(t("أعضاء الفريق"), table([
+  // Stacked on phones: every member is a card with its role, state and action, nothing cut off beside the screen.
+  root.append(panel(t("أعضاء الفريق"), stackedTable([
     { label: t("الاسم"), value: (row) => node("span", { "data-user-content": "true", text: row.name }) },
     { label: t("البريد"), value: contact },
-    { label: t("الدور"), value: (row) => autopsyLabel(row.role) },
+    { label: t("الدور"), value: (row) => roleBadge(row.role) },
     { label: t("الحالة"), value: (row) => (row.is_active ? t("نشط") : t("موقوف")) },
     { label: t("إدارة"), value: (row) => (data.can_manage && row.is_active && row.role !== "admin" && !(row.is_delegate && state.user?.delegate_of) ? button(t("إدارة العضو"), () => manage(row)) : "—") },
   ], data.members), true));

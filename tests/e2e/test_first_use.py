@@ -3,10 +3,10 @@ import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -17,7 +17,7 @@ def test_first_visit_can_reach_case_alerts_from_log_intake(app, language, width)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA" if language == "ar" else "en-US", viewport={"width": width, "height": 1000})
             page.add_init_script(path="node_modules/axe-core/axe.min.js")

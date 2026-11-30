@@ -2,10 +2,9 @@ import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -14,7 +13,7 @@ def test_branded_choices_and_documented_why_answers(app, tmp_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 390, "height": 844})
             page.goto(f"http://127.0.0.1:{server.server_port}/login")

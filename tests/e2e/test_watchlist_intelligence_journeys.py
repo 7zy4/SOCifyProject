@@ -76,7 +76,7 @@ def bundle(manager, name, verdict="malicious", value=IP, activate=True):
         }
     )
     manager.click("button", "حفظ", form)
-    row = panel(manager, "إصدارات مصادر TI وGeoIP").locator("tr").filter(has=manager.page.get_by_role("cell", name=name, exact=True))
+    row = panel(manager, "إصدارات مصادر TI و GeoIP").locator("tr").filter(has=manager.page.get_by_role("cell", name=name, exact=True))
     expect(row).to_be_visible()
     if activate:
         manager.click("button", "تفعيل الإصدار", row)

@@ -5,10 +5,9 @@ import shutil
 import threading
 
 import pytest
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser
+from tests.e2e.browser_helpers import launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -20,7 +19,7 @@ def test_200_percent_zoom_keyboard_modal_and_searchable_choices(app, tmp_path, z
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             if zoom_mode == "native":
                 profile = tmp_path / "browser-profile"
                 preferences = profile / "Default" / "Preferences"

@@ -150,7 +150,7 @@ def save_note(j, body, *, keyboard=False):
 
 def configure_policy(j):
     j.click("link", "الاستجابة")
-    form = panel(j, "SLA وجمع الأدلة ومراجعة ما بعد الحادثة").locator("form").filter(has=j.page.locator("input[name=minutes]"))
+    form = panel(j, "مهلة الاستجابة وجمع الأدلة ومراجعة ما بعد الحادثة").locator("form").filter(has=j.page.locator("input[name=minutes]"))
     form.locator("input[name=minutes]").fill("120")
     form.locator("input[name=reason]").fill("Agreed target for this active investigation after reviewing measurement coverage")
     j.click("button", "حفظ", form)

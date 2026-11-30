@@ -17,6 +17,8 @@ window.SOCifyNotifications = (() => {
   // inside an Arabic sentence "CASE-2026-000001" and "NCA" then keep their own order and place.
   const REFERENCE = "\ue000";
   const REGULATOR = "\ue001";
+  // A member's name is the team's own text in either script, so it keeps its own direction.
+  const MEMBER = "\ue002";
   const REGULATORS = { nca: "NCA", sama: "SAMA" };
 
   // "Initial notification (NCA)": the step in words and the regulator's code, from the notification's fixed detail.
@@ -46,19 +48,21 @@ window.SOCifyNotifications = (() => {
       case "containment_completed": return SOCifyLocale.template`انتهى تنفيذ احتواء في ${ref}`;
       case "regulatory_due_soon": return SOCifyLocale.template`يقترب موعد ${regulatoryStep(item)} في ${ref}`;
       case "regulatory_overdue": return SOCifyLocale.template`تجاوز ${regulatoryStep(item)} موعده في ${ref}`;
+      case "delegate_withdrawn_open_work": return SOCifyLocale.template`انتهى وصول الحساب المرتبط ${MEMBER} وبقيت لديه أعمال مفتوحة؛ سلّمها`;
       default: return t("إشعار");
     }
   }
 
   function sentenceNode(item) {
-    const values = { [REFERENCE]: item.case?.reference || "", [REGULATOR]: REGULATORS[item.detail?.regulator] || "" };
-    const parts = sentence(item).split(/([\ue000\ue001])/u).filter(Boolean);
-    return node("span", { class: "notification-text" }, parts.map((part) => (part in values ? node("bdi", { dir: "ltr", text: values[part] }) : part)));
+    const values = { [REFERENCE]: item.case?.reference || "", [REGULATOR]: REGULATORS[item.detail?.regulator] || "", [MEMBER]: item.detail?.member || "" };
+    const parts = sentence(item).split(/([\ue000\ue001\ue002])/u).filter(Boolean);
+    return node("span", { class: "notification-text" }, parts.map((part) => (part === MEMBER ? node("bdi", { dir: "auto", "data-user-content": "true", text: values[part] }) : part in values ? node("bdi", { dir: "ltr", text: values[part] }) : part)));
   }
 
   function target(item) {
     if (item.kind === "intake_alert") return "/monitoring?channel=intake";
     if (item.kind === "batch_assigned") return "/my-tasks";
+    if (item.kind === "delegate_withdrawn_open_work") return "/team";
     const base = `/cases/${item.case.id}`;
     if (["review_requested", "report_approved", "escalated", "escalation_decided"].includes(item.kind)) return `${base}?tab=reports`;
     if (["sla_warning", "sla_breached"].includes(item.kind)) return `${base}?tab=response`;

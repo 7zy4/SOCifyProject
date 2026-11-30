@@ -159,7 +159,7 @@ def save_policy():
 
     user = current_user() or {}
     if user.get("role") not in MANAGER_ROLES:
-        return error_response("PERMISSION_DENIED", "سياسة المهلة يضعها مدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "سياسة المهلة يضعها مدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     try:
         if not isinstance(data, dict) or set(data) != {"minutes", "calendar"}:

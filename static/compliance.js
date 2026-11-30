@@ -118,7 +118,7 @@ window.SOCifyCompliance = (() => {
     const body = node("div", { class: "panel-body compliance" });
     const render = (data) => {
       const parts = [];
-      parts.push(node("p", { class: "panel-caption", text: t("تُطبق الجهات التي اختارها مدير الفريق تلقائيًا على القضايا العالية والحرجة؛ عدّلها لهذه القضية عند الحاجة. المهل من إعدادات الفريق، وتبدأ من وقت اكتشاف الحادثة.") }));
+      parts.push(node("p", { class: "panel-caption", text: t("تُطبق الجهات التي اختارها مدير الأمن السيبراني تلقائيًا على القضايا العالية والحرجة؛ عدّلها لهذه القضية عند الحاجة. المهل من إعدادات الفريق، وتبدأ من وقت اكتشاف الحادثة.") }));
       const save = async (changes) => {
         try { render(await api(`/api/cases/${caseId}/compliance`, { method: "PUT", body: { version: data.version, ...changes } })); showMessage(t("حُفظ الامتثال"), "success"); }
         catch (error) { handleError(error); }
@@ -154,7 +154,7 @@ window.SOCifyCompliance = (() => {
           ] : ["—"]),
         ]))));
       } else if (data.regulators.length) {
-        parts.push(node("p", { class: "panel-caption", text: t("لم يحدد مدير الفريق مهلًا للجهات المختارة.") }));
+        parts.push(node("p", { class: "panel-caption", text: t("لم يحدد مدير الأمن السيبراني مهلًا للجهات المختارة.") }));
       }
       const gates = [];
       if (data.regulators.includes("nca")) {

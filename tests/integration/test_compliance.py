@@ -1,5 +1,6 @@
 """Regulatory compliance: verified catalogues, suggested controls, team deadlines, audited NCA and SAMA steps."""
 
+import contextlib
 import io
 import json
 from datetime import timedelta
@@ -273,3 +274,110 @@ def test_regulatory_report_templates_render_from_the_case_and_its_compliance(cli
         if template == "sama_formal":
             assert "12,000.50 SAR" in html and "85,000.00 SAR" in html and "FIN-WS-07" in html
             assert ("مُنحت" if language == "ar" else "Granted") in html
+
+
+VALID_CATALOG = {
+    "id": "team-std",
+    "authority": "NCA",
+    "code": "STD-1:2026",
+    "name": {"ar": "معيار الفريق", "en": "Team standard"},
+    "source": {"url": "https://nca.gov.sa/", "documents": ["https://nca.gov.sa/std.pdf"], "checked": "2026-11-29", "translated": ["ar"], "summarised": False},
+    "controls": [
+        {"id": "1", "level": "domain", "name": {"ar": "أ", "en": "A"}},
+        {"id": "1-1", "level": "control", "parent": "1", "text": {"ar": "ب", "en": "B"}},
+    ],
+    "report_fields": [{"id": "a", "name": {"ar": "حقل", "en": "Field"}}],
+}
+# Every place a malformed value used to reach code that crashed (500) or was silently cut or dropped.
+MALFORMED = [
+    ("authority", 7),
+    ("authority", " "),
+    ("authority", "N" * 41),
+    ("code", ["CSCC"]),
+    ("code", ""),
+    ("source", {"url": "https://nca.gov.sa/", "documents": 5}),
+    ("source", {"url": "https://nca.gov.sa/", "documents": ["http://nca.gov.sa/x.pdf"]}),
+    ("source", {"url": "https://nca.gov.sa/", "documents": [f"https://nca.gov.sa/{n}.pdf" for n in range(11)]}),
+    ("source", {"url": "https://nca.gov.sa/", "translated": 1}),
+    ("source", {"url": "https://nca.gov.sa/", "translated": [["ar"]]}),
+    ("source", {"url": "https://nca.gov.sa/", "translated": ["fr"]}),
+    ("source", {"url": "https://nca.gov.sa/", "checked": 20261129}),
+    ("source", {"url": "https://nca.gov.sa/", "checked": "yesterday"}),
+    ("source", {"url": "https://nca.gov.sa/", "summarised": "yes"}),
+    ("source", {"url": "https://nca.gov.sa/", "mirror": "https://example.test"}),
+    ("report_fields", {"id": "a"}),
+    ("report_fields", [{"name": {"ar": "حقل", "en": "Field"}}]),
+    ("report_fields", [{"id": ["a"], "name": {"ar": "حقل", "en": "Field"}}]),
+    ("report_fields", [{"id": "abcde", "name": {"ar": "حقل", "en": "Field"}}]),
+    ("report_fields", [{"id": "a", "name": {"ar": "حقل", "en": "Field"}}, {"id": "a", "name": {"ar": "حقل", "en": "Field"}}]),
+    ("report_fields", [{"id": "a", "name": "Field"}]),
+    ("report_fields", [{"id": "a", "name": {"ar": "حقل", "en": "Field"}, "extra": 1}]),
+    ("report_fields", [{"id": str(n), "name": {"ar": "حقل", "en": "Field"}} for n in range(21)]),
+    ("controls", [{"id": "1", "level": ["domain"], "name": {"ar": "أ", "en": "A"}}]),
+    (
+        "controls",
+        [{"id": "1", "level": "domain", "name": {"ar": "أ", "en": "A"}}, {"id": "2", "level": "control", "parent": ["1"], "text": {"ar": "ب", "en": "B"}}],
+    ),
+    ("controls", [{"id": "1", "level": "domain", "name": {"ar": "أ", "en": "A"}, "audience": ["provider"]}]),
+    ("controls", [{"id": "1", "level": "domain", "name": {"ar": "أ", "en": "A"}, "audience": "everyone"}]),
+]
+
+
+def test_a_valid_catalogue_is_kept_whole():
+    assert compliance.validate_catalog(VALID_CATALOG)["report_fields"] == [{"id": "a", "name": {"ar": "حقل", "en": "Field"}}]
+
+
+@pytest.mark.parametrize(("field", "value"), MALFORMED)
+def test_a_malformed_catalogue_field_is_refused_never_cut_or_crashed(field, value):
+    with pytest.raises(compliance.ValidationError):
+        compliance.validate_catalog({**VALID_CATALOG, field: value})
+
+
+@pytest.mark.parametrize(("field", "value"), MALFORMED)
+def test_importing_a_malformed_catalogue_answers_422(client, login_as, field, value):
+    login_as("soc_manager")
+    upload = {"file": (io.BytesIO(json.dumps({**VALID_CATALOG, field: value}).encode()), "catalog.json")}
+    answer = client.post("/api/compliance/catalogs", data=upload, content_type="multipart/form-data")
+    assert answer.status_code == 422 and answer.json["error"]["code"] == "INVALID_CATALOG"
+
+
+def test_any_json_value_in_any_catalogue_field_is_refused_or_accepted_never_a_crash():
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    values = st.recursive(
+        st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
+        lambda children: (
+            st.lists(children, max_size=3) | st.dictionaries(st.sampled_from(["id", "ar", "en", "name", "url", "level", "x"]), children, max_size=3)
+        ),
+        max_leaves=6,
+    )
+    paths = [
+        ("authority",),
+        ("code",),
+        ("name",),
+        ("source",),
+        ("source", "documents"),
+        ("source", "translated"),
+        ("source", "checked"),
+        ("source", "note"),
+        ("report_fields",),
+        ("controls",),
+        ("controls", 1, "parent"),
+        ("controls", 1, "level"),
+        ("controls", 0, "audience"),
+    ]
+
+    @settings(max_examples=300, deadline=None)
+    @given(st.sampled_from(paths), values)
+    def check(path, value):
+        document = json.loads(json.dumps(VALID_CATALOG))
+        target = document
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        # Refused (ValidationError) or accepted: anything else raised here fails the test.
+        with contextlib.suppress(compliance.ValidationError):
+            compliance.validate_catalog(document)
+
+    check()

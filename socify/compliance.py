@@ -55,7 +55,6 @@ GATES: dict[str, dict[str, Any]] = {
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
 CATALOG_ID = re.compile(r"[a-z0-9][a-z0-9-]{2,62}")
 CONTROL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,31}")
-TECHNIQUE = re.compile(r"T\d{4}(?:\.\d{3})?")
 MAX_MINUTES = 60 * 24 * 365
 
 # SOCify's suggestion of the ECC subdomains or controls an ATT&CK technique bears on; reviewed by the analyst.
@@ -144,17 +143,77 @@ def _text_pair(value: Any, limit: int, required: bool = True) -> dict[str, str]:
     return pair
 
 
+def _label(value: Any, limit: int, message: str) -> str:
+    """A required one-line label (authority, code): text, not blank, within ``limit``; never truncated silently."""
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit or "\n" in value:
+        raise ValidationError(message)
+    return value.strip()
+
+
+def _https(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith("https://") and len(value) <= 500
+
+
+def _source(source: Any) -> dict[str, Any]:
+    """The catalogue's ``source`` block, every field checked (docs/compliance-catalog-format.md)."""
+    if not isinstance(source, dict) or not _https(source.get("url")):
+        raise ValidationError("مصدر الكتالوج رابط https رسمي")
+    if set(source) - {"url", "documents", "checked", "note", "translated", "summarised"}:
+        raise ValidationError("حقول غير معروفة في مصدر الكتالوج")
+    documents = source.get("documents", [])
+    if not isinstance(documents, list) or len(documents) > 10 or not all(_https(url) for url in documents):
+        raise ValidationError("وثائق المصدر قائمة من 10 روابط https على الأكثر")
+    checked = source.get("checked", "")
+    if not isinstance(checked, str) or (checked and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", checked)):
+        raise ValidationError("تاريخ مراجعة المصدر بصيغة YYYY-MM-DD")
+    translated = source.get("translated", [])
+    if (
+        not isinstance(translated, list)
+        or not all(isinstance(language, str) and language in {"ar", "en"} for language in translated)
+        or len(set(translated)) != len(translated)
+    ):
+        raise ValidationError("اللغات المترجمة ar أو en فقط")
+    if not isinstance(source.get("summarised", False), bool):
+        raise ValidationError("حقل التلخيص قيمة منطقية")
+    note = source.get("note")
+    return {
+        "url": source["url"],
+        "documents": list(documents),
+        "checked": checked,
+        "note": _text_pair(note, 1000, required=False) if note is not None else {"ar": "", "en": ""},
+        "translated": list(translated),
+        "summarised": source.get("summarised") is True,
+    }
+
+
+def _report_fields(fields: Any) -> list[dict[str, Any]]:
+    """Report fields a regulator asks for: up to 20, each a short unique id and a bilingual name."""
+    if not isinstance(fields, list) or len(fields) > 20:
+        raise ValidationError("حقول التقرير قائمة من 20 حقلًا على الأكثر")
+    clean, seen = [], set()
+    for field in fields:
+        if not isinstance(field, dict) or set(field) != {"id", "name"}:
+            raise ValidationError("كل حقل تقرير له معرّف واسم فقط")
+        if not isinstance(field["id"], str) or not re.fullmatch(r"[A-Za-z0-9]{1,4}", field["id"]) or field["id"] in seen:
+            raise ValidationError("معرّف حقل التقرير غير صالح أو مكرر")
+        seen.add(field["id"])
+        clean.append({"id": field["id"], "name": _text_pair(field["name"], 200)})
+    return clean
+
+
 def validate_catalog(document: Any) -> dict[str, Any]:
-    """A catalogue in SOCify's format: id, authority, code, name, source and up to 2000 controls; raises ValidationError."""
+    """A catalogue in SOCify's format: id, authority, code, name, source and up to 2000 controls; raises ValidationError
+    (never another exception) for anything malformed, so an import answers 422 and nothing is stored."""
     if not isinstance(document, dict) or not {"id", "authority", "code", "name", "source", "controls"} <= set(document):
         raise ValidationError("الكتالوج يحتاج المعرّف والجهة والرمز والاسم والمصدر والضوابط")
     if set(document) - {"id", "authority", "code", "name", "source", "controls", "report_fields"}:
         raise ValidationError("حقول غير معروفة في الكتالوج")
     if not isinstance(document["id"], str) or not CATALOG_ID.fullmatch(document["id"]):
         raise ValidationError("معرّف الكتالوج غير صالح")
-    source = document["source"]
-    if not isinstance(source, dict) or not isinstance(source.get("url"), str) or not source["url"].startswith("https://") or len(source["url"]) > 500:
-        raise ValidationError("مصدر الكتالوج رابط https رسمي")
+    authority = _label(document["authority"], 40, "الجهة المصدرة نص من سطر واحد حتى 40 محرفًا")
+    code = _label(document["code"], 60, "رمز الإطار نص من سطر واحد حتى 60 محرفًا")
+    source = _source(document["source"])
+    report_fields = _report_fields(document.get("report_fields", []))
     controls = document["controls"]
     if not isinstance(controls, list) or not 1 <= len(controls) <= 2000:
         raise ValidationError("الكتالوج من ضابط إلى 2000 ضابط")
@@ -166,9 +225,10 @@ def validate_catalog(document: Any) -> dict[str, Any]:
         identifier = item.get("id")
         if not isinstance(identifier, str) or not CONTROL_ID.fullmatch(identifier) or identifier in seen:
             raise ValidationError("معرّف ضابط غير صالح أو مكرر")
-        if item.get("level") not in {"domain", "subdomain", "control", "subcontrol"}:
+        # Each value is checked for its type before any set lookup: a list or object there is refused, not a crash.
+        if not isinstance(item.get("level"), str) or item["level"] not in {"domain", "subdomain", "control", "subcontrol"}:
             raise ValidationError("مستوى الضابط غير صالح")
-        if item.get("parent") is not None and item["parent"] not in seen:
+        if item.get("parent") is not None and (not isinstance(item["parent"], str) or item["parent"] not in seen):
             raise ValidationError("الضابط الأب يسبق فروعه")
         entry: dict[str, Any] = {"id": identifier, "level": item["level"]}
         if item.get("parent") is not None:
@@ -179,28 +239,20 @@ def validate_catalog(document: Any) -> dict[str, Any]:
             entry["text"] = _text_pair(item["text"], 2000)
         if "name" not in entry and "text" not in entry:
             raise ValidationError("لكل ضابط اسم أو نص")
-        if item.get("audience") in {"provider", "tenant"}:
+        if "audience" in item:
+            if not isinstance(item["audience"], str) or item["audience"] not in {"provider", "tenant"}:
+                raise ValidationError("جمهور الضابط provider أو tenant")
             entry["audience"] = item["audience"]
         seen.add(identifier)
         clean.append(entry)
-    note = source.get("note")
     return {
         "id": document["id"],
-        "authority": str(document["authority"])[:40],
-        "code": str(document["code"])[:60],
+        "authority": authority,
+        "code": code,
         "name": _text_pair(document["name"], 200),
-        "source": {
-            "url": source["url"],
-            "documents": [url for url in source.get("documents", []) if isinstance(url, str) and url.startswith("https://")][:10],
-            "checked": str(source.get("checked", ""))[:20],
-            "note": _text_pair(note, 1000, required=False) if note is not None else {"ar": "", "en": ""},
-            "translated": [language for language in source.get("translated", []) if language in {"ar", "en"}],
-            "summarised": source.get("summarised") is True,
-        },
+        "source": source,
         "controls": clean,
-        "report_fields": [
-            {"id": str(field["id"])[:4], "name": _text_pair(field["name"], 200)} for field in document.get("report_fields", []) if isinstance(field, dict)
-        ][:20],
+        "report_fields": report_fields,
     }
 
 
@@ -500,7 +552,7 @@ def update_case_compliance(case_id: int):
         try:
             regulators = data.get("regulators", json.loads(state["regulators"]))
             if not isinstance(regulators, list) or not set(regulators) <= set(REGULATORS):
-                raise ValidationError("الجهات التنظيمية NCA وSAMA فقط")
+                raise ValidationError("الجهات التنظيمية NCA و SAMA فقط")
             controls = json.loads(state["controls"])
             dismissed = json.loads(state["dismissed"])
             if "controls" in data:
@@ -640,13 +692,13 @@ def settings_view():
 @require_permission("cases.assign")
 def settings_update():
     if not _manager(current_user() or {}):
-        return error_response("PERMISSION_DENIED", "إعدادات الامتثال لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "إعدادات الامتثال لمدير الأمن السيبراني", 403)
     data = request.get_json(silent=True)
     try:
         if not isinstance(data, dict) or set(data) != {"regulators", "cloud_role", "deadlines"}:
             raise ValidationError("أرسل الجهات والدور السحابي والمهل")
         if not isinstance(data["regulators"], list) or not set(data["regulators"]) <= set(REGULATORS):
-            raise ValidationError("الجهات التنظيمية NCA وSAMA فقط")
+            raise ValidationError("الجهات التنظيمية NCA و SAMA فقط")
         if data["cloud_role"] not in {"none", "provider", "tenant", "both"}:
             raise ValidationError("الدور السحابي غير معروف")
         deadlines_in = data["deadlines"]
@@ -696,7 +748,7 @@ def catalog_view(catalog_id: str):
 def catalog_import():
     """Import a framework the team follows (for example CSCC or an internal standard), written from its official text."""
     if not _manager(current_user() or {}):
-        return error_response("PERMISSION_DENIED", "استيراد الكتالوجات لمدير الفريق", 403)
+        return error_response("PERMISSION_DENIED", "استيراد الكتالوجات لمدير الأمن السيبراني", 403)
     upload = request.files.get("file")
     try:
         if upload is None:

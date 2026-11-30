@@ -3,10 +3,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, launch_browser
+from tests.e2e.browser_helpers import account_menu, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -17,7 +16,7 @@ def test_language_toggle_persists_and_preserves_case_content(app, tmp_path):
     output = tmp_path / "language-screenshots"
     output.mkdir(exist_ok=True)
     try:
-        with sync_playwright() as playwright:
+        with shared_playwright() as playwright:
             browser = launch_browser(playwright)
             page = browser.new_page(locale="ar-SA", viewport={"width": 1440, "height": 1000})
             errors = []
