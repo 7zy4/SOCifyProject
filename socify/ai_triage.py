@@ -153,7 +153,10 @@ def save_settings():
         not isinstance(data, dict)
         or set(data) != {"enabled", "auto_intake_min_severity", "manual_minutes"}
         or type(data["enabled"]) is not bool
-        or data["auto_intake_min_severity"] not in {None, "critical", "high", "medium", "low"}
+        or not (
+            data["auto_intake_min_severity"] is None
+            or (isinstance(data["auto_intake_min_severity"], str) and data["auto_intake_min_severity"] in {"critical", "high", "medium", "low"})
+        )
         or type(data["manual_minutes"]) is not int
         or not 1 <= data["manual_minutes"] <= 480
     ):
@@ -215,13 +218,43 @@ def _quick_report_options() -> dict[str, list[str]]:
     return {question["id"]: [option["value"] for option in question["options"]] for question in QUICK_REPORT_QUESTIONS}
 
 
+# The rule-based pattern (socify.ai_provider.CLASSIFY) each pack playbook answers, so offline triage can recommend it.
+# A pattern names one playbook only; a team's own templates reach a model through their match rules alone.
+PLAYBOOK_CLASSIFICATIONS = {
+    "ransomware": "ransomware_sabotage",
+    "phishing_bec": "phishing_bec",
+    "account_compromise": "unauthorized_access",
+    "malware": "malware_execution",
+    "data_exfiltration": "data_exfiltration",
+    "web_exploitation": "web_application_attack",
+}
+
+
 def _playbooks(workspace: int) -> list[dict[str, str]]:
+    """The team's published playbooks, each with its match rules in one short line: the pattern offline triage maps it
+    to (pack playbooks), and its ATT&CK techniques and keywords, which a model reads to choose one."""
     rows = (
         get_db()
-        .execute("SELECT id, name FROM autopsy_templates WHERE workspace_id = ? AND state = 'published' ORDER BY name LIMIT 40", (workspace,))
+        .execute(
+            "SELECT id, name, pack_key, details FROM autopsy_templates WHERE workspace_id = ? AND state = 'published' ORDER BY name LIMIT 40", (workspace,)
+        )
         .fetchall()
     )
-    return [{"id": f"template:{row['id']}", "name": _clean(row["name"], 160), "match": ""} for row in rows]
+    entries = []
+    for row in rows:
+        try:
+            rules = (json.loads(row["details"]) or {}).get("match") or {} if row["details"] else {}
+        except (ValueError, AttributeError):
+            rules = {}
+        parts = []
+        if row["pack_key"] in PLAYBOOK_CLASSIFICATIONS:
+            parts.append(f"classification: {PLAYBOOK_CLASSIFICATIONS[row['pack_key']]}")
+        if isinstance(rules, dict) and isinstance(rules.get("techniques"), list) and rules["techniques"]:
+            parts.append("techniques: " + ", ".join(str(item) for item in rules["techniques"][:8]))
+        if isinstance(rules, dict) and isinstance(rules.get("keywords"), list) and rules["keywords"]:
+            parts.append("keywords: " + ", ".join(str(item) for item in rules["keywords"][:8]))
+        entries.append({"id": f"template:{row['id']}", "name": _clean(row["name"], 160), "match": _clean("; ".join(parts), 400)})
+    return entries
 
 
 def _watchlist(pack: _Pack, workspace: int, values: list[str]) -> None:
@@ -522,9 +555,19 @@ def run_once(identity: str, now=None) -> int | None:
     now = now or utc_now()
     stamp = now.isoformat().replace("+00:00", "Z")
     with transaction():
+        # A run whose worker died MAX_ATTEMPTS times (a poison pill: it crashes every worker that takes it) is failed
+        # with a code instead of being leased again for ever and holding a place in the team's queue.
+        get_db().execute(
+            "UPDATE ai_triage_runs SET state = 'failed', error_code = 'AI_RUN_ATTEMPTS_EXHAUSTED', completed_at = ?, worker_id = NULL, lease_expires_at = NULL "
+            "WHERE state = 'running' AND lease_expires_at < ? AND attempts >= ?",
+            (stamp, stamp, MAX_ATTEMPTS),
+        )
         row = (
             get_db()
-            .execute("""SELECT * FROM ai_triage_runs WHERE state = 'queued' OR (state = 'running' AND lease_expires_at < ?) ORDER BY id LIMIT 1""", (stamp,))
+            .execute(
+                "SELECT * FROM ai_triage_runs WHERE state = 'queued' OR (state = 'running' AND lease_expires_at < ? AND attempts < ?) ORDER BY id LIMIT 1",
+                (stamp, MAX_ATTEMPTS),
+            )
             .fetchone()
         )
         if row is None:
@@ -535,18 +578,29 @@ def run_once(identity: str, now=None) -> int | None:
             (identity, lease, stamp, row["id"]),
         )
     started = time.monotonic()
-    pack = json.loads(decrypt_secret(row["pack_ciphertext"]))
     config = current_app.config
+    result, rejected, model, provider = None, 0, None, config.get("AI_PROVIDER")
+    state: str = "failed"
+    error: str | None = None
     try:
-        raw, model = ai_provider.run(config, pack)
-        result, rejected = validate(raw, pack)
-        state, error, provider = "completed", None, config.get("AI_PROVIDER")
-    except ai_provider.ProviderError as failure:
-        result, rejected, model, provider = None, 0, None, config.get("AI_PROVIDER")
-        state, error = (
-            ("queued" if row["attempts"] + 1 < MAX_ATTEMPTS and failure.code in {"AI_ENDPOINT_UNREACHABLE", "AI_ENDPOINT_ERROR"} else "failed"),
-            failure.code,
-        )
+        # A pack that no configured key opens (a rotated-away key, a damaged row) or that is not JSON fails this run
+        # alone, at once, with a code; it would fail the same way on every retry and must not crash the worker loop.
+        pack = json.loads(decrypt_secret(row["pack_ciphertext"]))
+    except ValueError:  # decrypt_secret's unreadable token; json.JSONDecodeError is a ValueError too
+        logger.error("ai_triage run %s: the evidence pack cannot be read", row["id"])
+        pack = None
+        state, error = "failed", "AI_PACK_UNREADABLE"
+    if pack is not None:
+        try:
+            raw, model = ai_provider.run(config, pack)
+            result, rejected = validate(raw, pack)
+            state, error = "completed", None
+        except ai_provider.ProviderError as failure:
+            result, rejected, model = None, 0, None
+            state, error = (
+                ("queued" if row["attempts"] + 1 < MAX_ATTEMPTS and failure.code in {"AI_ENDPOINT_UNREACHABLE", "AI_ENDPOINT_ERROR"} else "failed"),
+                failure.code,
+            )
     duration = int((time.monotonic() - started) * 1000)
     with transaction():
         get_db().execute(
@@ -713,6 +767,10 @@ def case_request(case_id: int):
     except ValidationError:
         return error_response("AI_TRIAGE_PACK_FAILED", "تعذر تجهيز أدلة القضية للفرز", 422)
     with transaction():
+        # Inside the queueing transaction: a case closed, cancelled or archived meanwhile takes no new triage.
+        status = get_db().execute("SELECT status, archived_at FROM incident_cases WHERE id = ?", (case_id,)).fetchone()
+        if status is None or status["status"] in {"closed", "cancelled"} or status["archived_at"] is not None:
+            return error_response("CASE_CLOSED", "القضية مغلقة؛ لا يُطلب لها فرز ذكي", 409)
         refusal = _queue_refusal("case", case_id, workspace_id())
         if refusal is not None:
             return refusal
@@ -734,7 +792,7 @@ def decide(run_id: int):
         return error_response("PERMISSION_DENIED", "ليست لديك صلاحية اعتماد نتيجة الفرز", 403)
     data = request.get_json(silent=True)
     allowed = {"decision", "note", "verdict", "summary_ar", "summary_en"}
-    if not isinstance(data, dict) or set(data) - allowed or data.get("decision") not in {"accepted", "dismissed"}:
+    if not isinstance(data, dict) or set(data) - allowed or not isinstance(data.get("decision"), str) or data["decision"] not in {"accepted", "dismissed"}:
         return error_response("INVALID_AI_DECISION", "اختر اعتماد النتيجة أو استبعادها", 422)
     note = _clean(data.get("note"), 1000)
     if data["decision"] == "dismissed" and len(note) < 3:

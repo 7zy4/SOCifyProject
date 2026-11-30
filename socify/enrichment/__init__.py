@@ -12,6 +12,7 @@ are cached per team for ``SOCIFY_ENRICHMENT_TTL_HOURS`` and never change an indi
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import sqlite3
 from datetime import timedelta
@@ -23,16 +24,18 @@ from ..audit import record_audit
 from ..db import get_db, transaction
 from ..security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from ..timeutils import iso_now, parse_timestamp, utc_now
-from .providers import CVE, PROVIDERS, parse_kev, sendable
+from .providers import CVE, PROVIDERS, RESERVED_SUFFIXES, parse_kev, sendable
 
 enrichment_api = Blueprint("enrichment", __name__)
+logger = logging.getLogger(__name__)
 
 MANAGER_ROLES = {"soc_manager", "admin"}
 MAX_VALUES_PER_REQUEST = 25
 PENDING_RETRY_AFTER = timedelta(hours=1)
+# A KEV sync still pending after this long is treated as lost (the egress service retries for well under an hour).
+KEV_PENDING_TIMEOUT = timedelta(hours=1)
+CLOSED_STATUSES = frozenset({"closed", "cancelled"})
 KEV_UPLOAD_LIMIT = 16 * 1024 * 1024
-# Suffixes that never name a public host, whatever the team lists.
-RESERVED_SUFFIXES = ("local", "localhost", "localdomain", "lan", "internal", "intranet", "corp", "home", "home.arpa", "test", "example", "invalid", "arpa")
 DOMAIN_SUFFIX = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 
 SCHEMA = """
@@ -174,14 +177,54 @@ def case_values(case_id: int) -> list[tuple[str, str]]:
 # Results from the egress service ------------------------------------------------------------------------------------
 
 
+def _expire_stale_claims(workspace: int) -> int:
+    """Claims that never got (or lost) their outbox message: a lookup claimed but not linked within the retry window,
+    and a KEV sync pending past its timeout, end as failed instead of showing "pending" for ever."""
+    lookup_cutoff = (utc_now() - PENDING_RETRY_AFTER).isoformat().replace("+00:00", "Z")
+    kev_cutoff = (utc_now() - KEV_PENDING_TIMEOUT).isoformat().replace("+00:00", "Z")
+    stale = (
+        get_db()
+        .execute(
+            "SELECT EXISTS (SELECT 1 FROM enrichment_results WHERE workspace_id = ? AND state = 'pending' AND outbox_id IS NULL AND requested_at < ?) "
+            "OR EXISTS (SELECT 1 FROM kev_catalogs WHERE workspace_id = ? AND state = 'pending' AND updated_at < ?)",
+            (workspace, lookup_cutoff, workspace, kev_cutoff),
+        )
+        .fetchone()[0]
+    )
+    if not stale:
+        # Reading a page takes no write lock unless there is something to close.
+        return 0
+    with transaction():
+        lookups = (
+            get_db()
+            .execute(
+                "UPDATE enrichment_results SET state = 'failed', error_code = 'ENRICHMENT_QUEUE_LOST', completed_at = ? "
+                "WHERE workspace_id = ? AND state = 'pending' AND outbox_id IS NULL AND requested_at < ?",
+                (iso_now(), workspace, lookup_cutoff),
+            )
+            .rowcount
+        )
+        catalog = (
+            get_db()
+            .execute(
+                "UPDATE kev_catalogs SET state = 'failed', error_code = 'KEV_SYNC_EXPIRED', outbox_id = NULL, updated_at = ? "
+                "WHERE workspace_id = ? AND state = 'pending' AND updated_at < ?",
+                (iso_now(), workspace, kev_cutoff),
+            )
+            .rowcount
+        )
+    return lookups + catalog
+
+
 def sync_results(workspace: int) -> int:
     """Read finished enrichment messages back from the outbox for one team; returns how many lookups changed."""
+    expired = _expire_stale_claims(workspace)
     pending = (
         get_db().execute("SELECT * FROM enrichment_results WHERE workspace_id = ? AND state = 'pending' AND outbox_id IS NOT NULL", (workspace,)).fetchall()
     )
     catalog = get_db().execute("SELECT * FROM kev_catalogs WHERE workspace_id = ? AND state = 'pending' AND outbox_id IS NOT NULL", (workspace,)).fetchone()
     if not pending and catalog is None:
-        return 0
+        return expired
     from ..outbox import connect_outbox
 
     connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))
@@ -207,6 +250,18 @@ def sync_results(workspace: int) -> int:
                     )
                 changed += updated.rowcount
         if catalog is not None:
+            if connection.execute("SELECT 1 FROM outbox_messages WHERE id = ? AND workspace_id = ?", (catalog["outbox_id"], workspace)).fetchone() is None:
+                # The message is gone (an outbox reset or prune): nothing will ever answer this sync.
+                with transaction():
+                    changed += (
+                        get_db()
+                        .execute(
+                            "UPDATE kev_catalogs SET state = 'failed', error_code = 'KEV_SYNC_LOST', outbox_id = NULL, updated_at = ? "
+                            "WHERE workspace_id = ? AND state = 'pending' AND outbox_id = ?",
+                            (iso_now(), workspace, catalog["outbox_id"]),
+                        )
+                        .rowcount
+                    )
             message = _finished(connection, int(catalog["outbox_id"]), workspace)
             if message is not None:
                 status, detail, error = message
@@ -232,7 +287,7 @@ def sync_results(workspace: int) -> int:
                         changed += 1
     finally:
         connection.close()
-    return changed
+    return changed + expired
 
 
 def _finished(connection: sqlite3.Connection, message_id: int, workspace: int) -> tuple[str, Any, str | None] | None:
@@ -360,7 +415,7 @@ def case_enrichment(case_id: int):
             "providers": [{"name": name, "types": list(PROVIDERS[name]["types"])} for name in settings["providers"]],
             "ttl_hours": int(current_app.config.get("ENRICHMENT_TTL_HOURS", 24)),
             "kev": kev_status(workspace),
-            "can_request": has_permission(current_user() or {}, "cases.update") and case["status"] != "closed",
+            "can_request": has_permission(current_user() or {}, "cases.update") and case["status"] not in CLOSED_STATUSES,
             "items": items,
         }
     )
@@ -373,7 +428,7 @@ def request_enrichment(case_id: int):
     case = _case(case_id)
     if case is None:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] == "closed":
+    if case["status"] in CLOSED_STATUSES:
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
     if not current_app.config.get("EGRESS_ENABLED"):
         return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ الإثراء الخارجي غير متاح", 409)
@@ -393,11 +448,16 @@ def request_enrichment(case_id: int):
     else:
         return error_response("INVALID_ENRICHMENT_REQUEST", "حدد مؤشرًا من القضية أو كل المؤشرات", 422)
     sendable_values = [(kind, value) for kind, value in chosen if kind != "cve" and skip_reason(kind, value, settings["internal_domains"]) is None]
-    from ..outbox import enqueue
-
-    queued = fresh = 0
+    fresh = 0
+    claimed: list[tuple[int, str, str, str]] = []
     now = iso_now()
+    # The lookups are claimed in SOCify's database first and committed; only then do they go to the outbox (a separate
+    # database that commits on its own). A failure between the two leaves a claim without a message, which is marked
+    # failed (here, or by sync_results once it is stale), never a message SOCify has no record of.
     with transaction():
+        case = get_db().execute("SELECT status, archived_at FROM incident_cases WHERE id = ?", (case_id,)).fetchone()
+        if case is None or case["status"] in CLOSED_STATUSES or case["archived_at"] is not None:
+            return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         for kind, value in sendable_values[:MAX_VALUES_PER_REQUEST]:
             for provider in settings["providers"]:
                 if kind not in PROVIDERS[provider]["types"]:
@@ -413,20 +473,28 @@ def request_enrichment(case_id: int):
                 if _fresh(existing):
                     fresh += 1
                     continue
-                message = enqueue(workspace, "enrichment", provider, {"provider": provider, "indicator_type": kind, "indicator_value": value})
                 get_db().execute(
                     "INSERT INTO enrichment_results(workspace_id, provider, indicator_type, indicator_value, state, outbox_id, requested_by, requested_at) "
-                    "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(workspace_id, provider, indicator_type, indicator_value) DO UPDATE SET "
-                    "state = 'pending', summary = NULL, error_code = NULL, outbox_id = excluded.outbox_id, requested_by = excluded.requested_by, "
+                    "VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?) ON CONFLICT(workspace_id, provider, indicator_type, indicator_value) DO UPDATE SET "
+                    "state = 'pending', summary = NULL, error_code = NULL, outbox_id = NULL, requested_by = excluded.requested_by, "
                     "requested_at = excluded.requested_at, completed_at = NULL, expires_at = NULL",
-                    (workspace, provider, kind, value, message, actor_id(), now),
+                    (workspace, provider, kind, value, actor_id(), now),
                 )
-                queued += 1
-        if queued:
+                row = (
+                    get_db()
+                    .execute(
+                        "SELECT id FROM enrichment_results WHERE workspace_id = ? AND provider = ? AND indicator_type = ? AND indicator_value = ?",
+                        (workspace, provider, kind, value),
+                    )
+                    .fetchone()
+                )
+                claimed.append((int(row["id"]), provider, kind, value))
+        if claimed:
             from ..autopsy_domain import custody
 
-            details = {"values": len(sendable_values[:MAX_VALUES_PER_REQUEST]), "lookups": queued, "providers": settings["providers"]}
+            details = {"values": len(sendable_values[:MAX_VALUES_PER_REQUEST]), "lookups": len(claimed), "providers": settings["providers"]}
             custody(case_id, "indicators_enrichment_requested", details)
+    queued = _queue_lookups(workspace, claimed, now)
     return jsonify(
         {
             "queued": queued,
@@ -435,6 +503,34 @@ def request_enrichment(case_id: int):
             "truncated": max(len(sendable_values) - MAX_VALUES_PER_REQUEST, 0),
         }
     ), 202
+
+
+def _queue_lookups(workspace: int, claimed: list[tuple[int, str, str, str]], claimed_at: str) -> int:
+    """After the claims are committed: one outbox message per claim, then the claim is linked to it. A claim whose message
+    could not be written is marked failed at once, so it can be asked again."""
+    from ..outbox import enqueue
+
+    queued = 0
+    for result_id, provider, kind, value in claimed:
+        try:
+            message = enqueue(workspace, "enrichment", provider, {"provider": provider, "indicator_type": kind, "indicator_value": value})
+        except (sqlite3.Error, OSError, ValueError):
+            logger.exception("enrichment: lookup %s could not be queued", result_id)
+            message = None
+        with transaction():
+            if message is None:
+                get_db().execute(
+                    "UPDATE enrichment_results SET state = 'failed', error_code = 'ENRICHMENT_QUEUE_FAILED', completed_at = ? "
+                    "WHERE id = ? AND state = 'pending' AND outbox_id IS NULL AND requested_at = ?",
+                    (iso_now(), result_id, claimed_at),
+                )
+                continue
+            linked = get_db().execute(
+                "UPDATE enrichment_results SET outbox_id = ? WHERE id = ? AND state = 'pending' AND outbox_id IS NULL AND requested_at = ?",
+                (message, result_id, claimed_at),
+            )
+            queued += linked.rowcount
+    return queued
 
 
 # Team settings and the KEV catalogue -----------------------------------------------------------------------------------
@@ -503,20 +599,61 @@ def kev_sync():
     if not current_app.config.get("EGRESS_ENABLED"):
         return error_response("EGRESS_DISABLED", "الإرسال الخارجي معطّل؛ ارفع ملف الكتالوج بدل المزامنة", 409)
     workspace = workspace_id()
-    current = kev_status(workspace)
-    if current and current["state"] == "pending":
-        return error_response("KEV_SYNC_RUNNING", "تجري مزامنة الكتالوج الآن", 409)
+    claimed_at = iso_now()
+    # Check and claim in one write transaction, so two managers pressing at once start one sync. A pending sync that is
+    # stale or whose message failed or vanished is closed as failed first, so it can never block the next one.
+    with transaction():
+        current = get_db().execute("SELECT state, outbox_id, updated_at FROM kev_catalogs WHERE workspace_id = ?", (workspace,)).fetchone()
+        if current is not None and current["state"] == "pending":
+            if _kev_pending_alive(workspace, current):
+                return error_response("KEV_SYNC_RUNNING", "تجري مزامنة الكتالوج الآن", 409)
+            _kev_failed(workspace, "KEV_SYNC_EXPIRED")
+        get_db().execute(
+            "INSERT INTO kev_catalogs(workspace_id, state, outbox_id, updated_by, updated_at) VALUES (?, 'pending', NULL, ?, ?) "
+            "ON CONFLICT(workspace_id) DO UPDATE SET state = 'pending', outbox_id = NULL, error_code = NULL, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+            (workspace, actor_id(), claimed_at),
+        )
+    # The claim is committed before the message is written to the outbox (its own database).
     from ..outbox import enqueue
 
-    with transaction():
+    try:
         message = enqueue(workspace, "enrichment", "cisa_kev", {"operation": "kev_sync"})
-        get_db().execute(
-            "INSERT INTO kev_catalogs(workspace_id, state, outbox_id, updated_by, updated_at) VALUES (?, 'pending', ?, ?, ?) "
-            "ON CONFLICT(workspace_id) DO UPDATE SET state = 'pending', outbox_id = excluded.outbox_id, error_code = NULL, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
-            (workspace, message, actor_id(), iso_now()),
-        )
-        record_audit(get_db(), "kev_sync_requested", "kev_catalog", workspace, details={"outbox_id": message})
-    return jsonify({"kev": kev_status(workspace)}), 202
+    except (sqlite3.Error, OSError, ValueError):
+        logger.exception("enrichment: the KEV sync could not be queued")
+        message = None
+    with transaction():
+        if message is None:
+            get_db().execute(
+                "UPDATE kev_catalogs SET state = 'failed', error_code = 'KEV_QUEUE_FAILED', updated_at = ? WHERE workspace_id = ? AND state = 'pending' AND outbox_id IS NULL AND updated_at = ?",
+                (iso_now(), workspace, claimed_at),
+            )
+            record_audit(get_db(), "kev_sync_requested", "kev_catalog", workspace, "failure", {"error_code": "KEV_QUEUE_FAILED"})
+        else:
+            get_db().execute(
+                "UPDATE kev_catalogs SET outbox_id = ? WHERE workspace_id = ? AND state = 'pending' AND outbox_id IS NULL AND updated_at = ?",
+                (message, workspace, claimed_at),
+            )
+            record_audit(get_db(), "kev_sync_requested", "kev_catalog", workspace, details={"outbox_id": message})
+    status = kev_status(workspace)
+    if message is None:
+        return error_response("KEV_QUEUE_FAILED", "تعذر إرسال طلب المزامنة إلى صندوق الإرسال؛ أعد المحاولة", 503, {"kev": status})
+    return jsonify({"kev": status}), 202
+
+
+def _kev_pending_alive(workspace: int, row: sqlite3.Row) -> bool:
+    """A pending KEV sync still in progress: recent, and its outbox message (once linked) neither failed nor missing."""
+    if parse_timestamp(row["updated_at"]) <= utc_now() - KEV_PENDING_TIMEOUT:
+        return False
+    if row["outbox_id"] is None:
+        return True
+    from ..outbox import connect_outbox
+
+    connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))
+    try:
+        message = connection.execute("SELECT status FROM outbox_messages WHERE id = ? AND workspace_id = ?", (row["outbox_id"], workspace)).fetchone()
+    finally:
+        connection.close()
+    return message is not None and message["status"] != "failed"
 
 
 @enrichment_api.post("/api/enrichment/kev")

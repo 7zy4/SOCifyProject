@@ -26,6 +26,8 @@ from .report_docx import (
     run_xml,
     set_direction,
 )
+from .report_language import GENERATED
+from .report_language import english as report_english
 from .roles import BY_SLUG, ROLES
 from .task_titles import TITLES, task_title
 
@@ -325,26 +327,52 @@ ENUM_LABELS = {
 }
 
 
-def display(value) -> str:
-    text = str(value) if value is not None else "غير مسجل"
+# The English report: the same labels and worded values, in English (socify.report_language); roles read as their
+# SCyWF English titles.
+LABELS_EN = {key: report_english(value) for key, value in LABELS.items()}
+ENUM_LABELS_EN = {
+    **{key: report_english(value) for key, value in ENUM_LABELS.items()},
+    **{role.slug: role.title_en for role in ROLES},
+    "l1": BY_SLUG["l1_analyst"].title_en,
+    "l2": BY_SLUG["l2_responder"].title_en,
+    "investigation": BY_SLUG["investigator"].title_en,
+    "management": BY_SLUG["soc_manager"].title_en,
+    "manager": BY_SLUG["soc_manager"].title_en,
+}
+
+
+def vocabulary(language: str = "ar") -> tuple[dict[str, str], dict[str, str]]:
+    """The field labels and worded values for a report language."""
+    return (LABELS_EN, ENUM_LABELS_EN) if language == "en" else (LABELS, ENUM_LABELS)
+
+
+def say(text: str, language: str = "ar") -> str:
+    """Text the report writes itself, in the report's language (Arabic is the source)."""
+    return report_english(text) if language == "en" else text
+
+
+def display(value, language: str = "ar") -> str:
+    text = str(value) if value is not None else say("غير مسجل", language)
     return re.sub("[\u202a-\u202e\u2066-\u2069]", lambda match: f"\\u{ord(match[0]):04x}", text)
 
 
 INTERNAL_FIELDS = {"schema", "revision", "version", "source_version", "parser_version", "system_key", "display_title"}
 
 
-def lines(value, depth=0):
+def lines(value, depth=0, language="ar"):
+    labels, enums = vocabulary(language)
+    joiner = say("، ", language)
     if isinstance(value, dict):
         for key, item in value.items():
             if key in INTERNAL_FIELDS:
                 continue
             if isinstance(item, list) and all(not isinstance(cell, (dict, list)) for cell in item):
-                yield depth, f"{LABELS.get(key, key)}: " + ("، ".join(display(cell) for cell in item) if item else "—")
+                yield depth, f"{labels.get(key, key)}: " + (joiner.join(display(cell, language) for cell in item) if item else "—")
             elif isinstance(item, (dict, list)):
-                yield depth, "عناصر الخط الزمني" if key == "entries" and isinstance(item, list) else LABELS.get(key, key)
-                yield from lines(item, depth + 1)
+                yield depth, say("عناصر الخط الزمني", language) if key == "entries" and isinstance(item, list) else labels.get(key, key)
+                yield from lines(item, depth + 1, language)
             else:
-                value = "غير قابل للحساب" if item is None and key.endswith("_seconds") else display(item)
+                value = say("غير قابل للحساب", language) if item is None and key.endswith("_seconds") else display(item, language)
                 if key in {
                     "status",
                     "status_at_preparation",
@@ -364,23 +392,23 @@ def lines(value, depth=0):
                     "logon_type",
                     "outcome",
                 } and isinstance(item, str):
-                    value = ENUM_LABELS.get(item, item)
-                yield depth, f"{LABELS.get(key, key)}: {value}"
+                    value = enums.get(item, item)
+                yield depth, f"{labels.get(key, key)}: {value}"
     elif isinstance(value, list):
         if not value:
-            yield depth, "لا توجد عناصر مسجلة"
+            yield depth, say("لا توجد عناصر مسجلة", language)
         if all(not isinstance(item, (dict, list)) for item in value):
             if value:
-                yield depth, "، ".join(display(item) for item in value)
+                yield depth, joiner.join(display(item, language) for item in value)
         else:
             for item in value:
                 if isinstance(item, dict):
-                    yield depth, record_heading(item)
+                    yield depth, record_heading(item, language)
                     heading_key = record_heading_key(item)
                     item = {key: cell for key, cell in item.items() if key != heading_key}
-                yield from lines(item, depth + 1)
+                yield from lines(item, depth + 1, language)
     else:
-        yield depth, display(value)
+        yield depth, display(value, language)
 
 
 def network_report_content(value):
@@ -399,13 +427,13 @@ def record_heading_key(item):
     return None
 
 
-def record_heading(item):
+def record_heading(item, language="ar"):
     key = record_heading_key(item)
     if key:
-        return f"{LABELS.get(key, key)}: {display(item[key])}"
+        return f"{vocabulary(language)[0].get(key, key)}: {display(item[key], language)}"
     if item.get("source_ip") and item.get("destination_ip"):
         return f"{item['source_ip']} → {item['destination_ip']}"
-    return "تفاصيل العنصر"
+    return say("تفاصيل العنصر", language)
 
 
 def report_table(value, *, localize=False):
@@ -464,8 +492,11 @@ def report_table(value, *, localize=False):
     return f'<table class="qa-table report-facts"><thead><tr><th{copy}>الحقل</th><th{copy}>القيمة</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>"
 
 
-def section_content(section, value):
-    """Translate generated decisions and diagnostics, never retained evidence text."""
+def section_content(section, value, language="ar"):
+    """Translate generated decisions and diagnostics, never retained evidence text. In an English report the sentences
+    the snapshot itself carries (the metrics basis, the limitations, a legacy or redacted case) are given in English."""
+    if language == "en":
+        value = _english_content(section, value)
     if section == "context":
         reasons = {
             "alert_review": "مراجعة تنبيه",
@@ -475,10 +506,11 @@ def section_content(section, value):
             "forensic_review": "فحص أدلة رقمية",
             "other": "أخرى",
         }
-        return {key: reasons.get(cell, cell) if key == "reason" and isinstance(cell, str) else cell for key, cell in value.items()}
+        return {key: say(reasons.get(cell, cell), language) if key == "reason" and isinstance(cell, str) else cell for key, cell in value.items()}
     if section == "metrics" and isinstance(value.get("issues"), list):
-        phases = {key: LABELS[key] for key in ("first_evidenced_activity", "detection", "acknowledgement", "containment", "recovery", "first_response")}
-        phases["closure"] = LABELS["closed_at"]
+        labels = vocabulary(language)[0]
+        phases = {key: labels[key] for key in ("first_evidenced_activity", "detection", "acknowledgement", "containment", "recovery", "first_response")}
+        phases["closure"] = labels["closed_at"]
         explanations = {
             "future timestamp": "طابع زمني مستقبلي؛ استُبعد من القياس",
             "missing or invalid timestamp": "الوقت مفقود أو غير صالح؛ لم تُحسب المدة",
@@ -487,8 +519,26 @@ def section_content(section, value):
         issues = []
         for issue in value["issues"]:
             phase, separator, explanation = issue.partition(": ") if isinstance(issue, str) else (None, None, None)
-            issues.append(f"{phases[phase]}: {explanations[explanation]}" if separator and phase in phases and explanation in explanations else issue)
+            issues.append(
+                f"{phases[phase]}: {say(explanations[explanation], language)}" if separator and phase in phases and explanation in explanations else issue
+            )
         return {**value, "issues": issues}
+    return value
+
+
+# A redacted copy replaces the case title with this sentence; any other title is the case's own and stays as written.
+REDACTED_TITLE = "قضية منقحة للعرض الإحصائي"
+
+
+def _english_content(section, value):
+    """The sentences SOCify wrote into the snapshot (socify.report_language.GENERATED), wherever they sit in a section,
+    in English; every other value is the team's own text or evidence and stays exactly as recorded."""
+    if isinstance(value, str):
+        return report_english(value) if value in GENERATED else value
+    if isinstance(value, list):
+        return [_english_content(section, item) for item in value]
+    if isinstance(value, dict):
+        return {key: _english_content(section, item) for key, item in value.items()}
     return value
 
 
@@ -509,18 +559,26 @@ def sections(payload):
             },
         )
         return
+    language = "en" if payload.get("language") == "en" else "ar"
+    labels = vocabulary(language)[0]
     assessment = payload.get("investigation_assessment")
     if assessment:
-        yield "قرارات التحقيق", {"status": assessment["status"], "updated_at": assessment["updated_at"], "prepared_by": assessment["prepared_by"]}
+        yield (
+            say("قرارات التحقيق", language),
+            {"status": assessment["status"], "updated_at": assessment["updated_at"], "prepared_by": assessment["prepared_by"]},
+        )
         for question in assessment["resolved_questions"]:
-            yield question["question"], question["answer_label"]
+            yield say(question["question"], language), say(question["answer_label"], language)
         if assessment.get("executive_note"):
-            yield "خلاصة المحقق", assessment["executive_note"]
+            yield say("خلاصة المحقق", language), assessment["executive_note"]
         if assessment.get("manager_decision"):
-            yield "مراجعة المدير", {key: assessment[key] for key in ("manager_decision", "manager_comment", "acknowledged_by", "acknowledged_at")}
+            yield (
+                say("مراجعة المدير", language),
+                {key: assessment[key] for key in ("manager_decision", "manager_comment", "acknowledged_by", "acknowledged_at")},
+            )
     for key in ("summary", "case", "context", "metrics", "scope", "members", "alerts"):
         if payload.get(key):
-            yield LABELS[key], section_content(key, payload[key])
+            yield labels[key], section_content(key, payload[key], language)
     for kind in (
         "asset",
         "indicator",
@@ -539,11 +597,18 @@ def sections(payload):
         records = payload.get("records", {}).get(kind, [])
         if records:
             yield (
-                LABELS[kind],
-                [
-                    {**record.get("payload", {}), **{key: value for key, value in record.items() if key not in {"payload", "kind", "created_by", "updated_by"}}}
-                    for record in records
-                ],
+                labels[kind],
+                section_content(
+                    kind,
+                    [
+                        {
+                            **record.get("payload", {}),
+                            **{key: value for key, value in record.items() if key not in {"payload", "kind", "created_by", "updated_by"}},
+                        }
+                        for record in records
+                    ],
+                    language,
+                ),
             )
     for title, key in (
         ("فحص المحتوى والترميزات", "content_inspection"),
@@ -561,13 +626,13 @@ def sections(payload):
         ("نتائج الإغلاق الموروثة محفوظة بتاريخها", "legacy_closure"),
     ):
         if payload.get(key):
-            yield title, network_report_content(payload[key]) if key == "network_analysis" else payload[key]
+            yield say(title, language), section_content(key, network_report_content(payload[key]) if key == "network_analysis" else payload[key], language)
     for key in ("tasks", "evidence", "imports", "custody", "history", "limitations"):
         if payload.get(key):
-            content = payload[key]
+            content = section_content(key, payload[key], language)
             if key == "tasks":
-                content = [{**task, "title": task_title(task["title"], task.get("system_key"), "ar")} for task in content]
-            yield LABELS[key], content
+                content = [{**task, "title": task_title(task["title"], task.get("system_key"), language)} for task in content]
+            yield labels[key], content
 
 
 SEPARATOR_PREFIX = re.compile(r"[-\u2013\u2014|:;,]+ +")
@@ -610,32 +675,47 @@ def directional_html(text):
     return "".join(f'<bdi dir="ltr">{html.escape(fragment)}</bdi>' if latin else html.escape(fragment) for fragment, latin in directional_fragments(text))
 
 
-def report_blocks(value):
+def report_blocks(value, language="ar"):
     """Keep only bounded, short records together; long evidence stays splittable."""
     records = value if isinstance(value, list) and value and all(isinstance(item, dict) for item in value) else None
     for record in records or [None]:
-        content_lines = list(lines([record] if record is not None else value))
+        content_lines = list(lines([record] if record is not None else value, language=language))
         compact = record is not None and len(content_lines) <= 6 and sum(len(text) for _, text in content_lines) <= 900
         yield record, content_lines, compact
 
 
-def integrity_reference(record, text):
+def integrity_reference(record, text, language="ar"):
     label, separator, value = text.partition(": ")
-    if record is not None and separator and label == LABELS["sha256"] and len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value):
-        return record_heading(record)
+    if (
+        record is not None
+        and separator
+        and label == vocabulary(language)[0]["sha256"]
+        and len(value) == 64
+        and all(c in "0123456789abcdefABCDEF" for c in value)
+    ):
+        return record_heading(record, language)
     return None
 
 
 # Bidi classes of a value that is right to left with no left-to-right character in it (Arabic letters and digits,
 # marks, spaces and punctuation): in a right-to-left line such a value reads the same with or without an isolate.
 RIGHT_TO_LEFT_ONLY = frozenset({"R", "AL", "AN", "NSM", "WS", "ON", "CS", "ET", "ES", "BN", "S"})
+# The same for a left-to-right document: Latin letters, European digits, marks, spaces and punctuation, nothing that is
+# right to left (no Arabic letter or Arabic-Indic digit).
+LEFT_TO_RIGHT_ONLY = frozenset({"L", "EN", "NSM", "WS", "ON", "CS", "ET", "ES", "BN", "S"})
+
+
+def same_direction(text, rtl):
+    """True when ``text`` reads the same with or without an isolate in a document of this direction."""
+    allowed = RIGHT_TO_LEFT_ONLY if rtl else LEFT_TO_RIGHT_ONLY
+    return bool(text) and all(unicodedata.bidirectional(character) in allowed for character in text)
 
 
 def value_html(text, rtl=False):
     """A line's value in one isolate. A value that is a single Latin run (an identifier, time, hash or URL) is one LTR
     isolate: wrapping it in an auto isolate as well rendered the same but doubled the inline boxes the PDF lays out. In
     a right-to-left document a purely right-to-left value needs no isolate at all."""
-    if rtl and text and all(unicodedata.bidirectional(character) in RIGHT_TO_LEFT_ONLY for character in text):
+    if rtl and same_direction(text, True):
         return html.escape(text)
     fragments = list(directional_fragments(text))
     if len(fragments) == 1 and fragments[0][1]:
@@ -644,6 +724,12 @@ def value_html(text, rtl=False):
 
 
 def line_html(text, rtl=False):
+    # A whole line with nothing right to left in it, in a left-to-right report (an English label and a Latin value),
+    # cannot change direction anywhere: no isolate, which spares the PDF the layout work. Once an Arabic label precedes
+    # the value, the value keeps its isolate: European digits after Arabic letters would otherwise be re-typed as
+    # Arabic numbers and move the colon.
+    if not rtl and same_direction(text, False):
+        return html.escape(text)
     label, separator, value = text.partition(": ")
     if separator:
         return f"{directional_html(label)}: {value_html(value, rtl)}"
@@ -741,7 +827,7 @@ def verification_text(language):
     return ("التحقق", "بصمة SHA-256 لنسخة JSON المعيارية التي أُعد منها هذا التقرير. طابقها مع سجل التقرير في المنصة؛ البصمة تخص البيانات لا بايتات PDF.")
 
 
-LABEL_TEXTS = frozenset(LABELS.values())
+LABEL_TEXTS = frozenset(LABELS.values()) | frozenset(LABELS_EN.values())
 
 
 def prepare(payload) -> dict:
@@ -757,7 +843,7 @@ def prepare(payload) -> dict:
         "language": payload.get("language") or "ar",
     }
     if template == "investigation":
-        model["sections"] = [(title, list(report_blocks(value))) for title, value in sections(payload)]
+        model["sections"] = [(title, list(report_blocks(value, model["language"]))) for title, value in sections(payload)]
     else:
         model["document"] = list(regulatory_document(payload))
     return model
@@ -823,7 +909,7 @@ def _render_html(payload, model, print_fonts) -> str:
             for line_index, (depth, text) in enumerate(content_lines):
                 heading = " report-group-heading" if line_index + 1 < len(content_lines) and content_lines[line_index + 1][0] > depth else ""
                 row = f'<p class="report-line depth-{min(depth, 3)}{heading}">{line_html(text, rtl)}</p>'
-                reference = integrity_reference(record, text) if not compact else None
+                reference = integrity_reference(record, text, model["language"]) if not compact else None
                 if reference:
                     row = f'<div class="report-integrity"><p class="report-integrity-reference">{line_html(reference, rtl)}</p>{row}</div>'
                 block.append(row)
@@ -831,11 +917,26 @@ def _render_html(payload, model, print_fonts) -> str:
             rows.append(f'<div class="{record_class}">{"".join(block)}</div>')
         content.append(f'<section id="report-section-{index}" class="report-section"><h2>{directional_html(title)}</h2>{"".join(rows)}</section>')
     digest = model["digest"]
-    title_class = ' class="report-title-long"' if len(case["title"]) > 100 else ""
     language = model["language"]
-    # The case keeps the English name its creator gave, under the Arabic one.
-    english_title = f'<p class="report-title-en" lang="en" dir="ltr">{html.escape(case["title_en"])}</p>' if case.get("title_en") else ""
-    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>تقرير فرز وتحقيق سريع في حادثة أمنية</p><h1{title_class}><bdi dir="auto">{directional_html(display(case["title"]))}</bdi></h1>{english_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | الإصدار {payload["revision"]}</p></header><p class="report-note">نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF.</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
+    english = language == "en"
+    # The case title in the report's language, the creator's other name under it (user text, isolated in its own
+    # direction). A redacted copy's title is SOCify's sentence, worded in the report's language.
+    primary, secondary = (
+        (case.get("title_en") or case["title"], case["title"] if case.get("title_en") else None) if english else (case["title"], case.get("title_en"))
+    )
+    if primary == REDACTED_TITLE:
+        primary, secondary = say(REDACTED_TITLE, language), None
+    title_class = ' class="report-title-long"' if len(primary) > 100 else ""
+    other = ("ar", "rtl") if english else ("en", "ltr")
+    second_title = f'<p class="report-title-en" lang="{other[0]}" dir="{other[1]}">{html.escape(secondary)}</p>' if secondary else ""
+    subtitle = "Security incident triage and rapid investigation report" if english else "تقرير فرز وتحقيق سريع في حادثة أمنية"
+    revision = f"Revision {payload['revision']}" if english else f"الإصدار {payload['revision']}"
+    note = (
+        "A fixed copy of the case at preparation time. Approval of this copy is recorded separately in SOCify. The digest below covers the canonical JSON, not the PDF bytes."
+        if english
+        else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF."
+    )
+    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | {revision}</p></header><p class="report-note">{html.escape(note)}</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
     contents = ("Report sections", "Contents") if language == "en" else ("أقسام التقرير", "محتويات التقرير")
     navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{contents[1]}</h2><ul>' + "".join(outline) + "</ul></nav>"
     cover, footer = brand_cover(payload, cover)
@@ -998,7 +1099,7 @@ def investigation_docx_rows(blocks, rtl) -> list[str]:
             is_heading = line_index + 1 < len(content_lines) and content_lines[line_index + 1][0] > depth
             keep_next = is_heading or (compact and line_index + 1 < len(content_lines))
             label, separator, value = text.partition(": ")
-            digest_identity = integrity_reference(record, text)
+            digest_identity = integrity_reference(record, text, "ar" if rtl else "en")
             if is_heading or not separator or label not in LABEL_TEXTS:
                 paragraph = paragraph_xml(docx_text_xml(text, is_heading), rtl, keep_next, before=8)
                 rows.append(row_xml(cell_xml(507, paragraph, span=2), cant_split=bool(digest_identity)))
@@ -1020,6 +1121,7 @@ def render_docx(payload) -> bytes:
 def _render_docx(payload, model) -> bytes:
     from docx import Document
     from docx.enum.table import WD_TABLE_DIRECTION
+    from docx.oxml.ns import qn
     from docx.shared import Pt
 
     def add_text(paragraph, text, bold=False):
@@ -1039,30 +1141,46 @@ def _render_docx(payload, model) -> bytes:
         configure_style(document.styles[name], family, family, size, ink, name != "Normal")
     embed_report_fonts(document)
     brand = payload.get("brand") if isinstance(payload.get("brand"), dict) else {}
+    template, language = model["template"], model["language"]
+    rtl = language != "en"
+
+    def line(text, style=None, bold=False, paragraph=None):
+        """A cover or brand line: the report's direction, and runs that carry the complex-script font and flag, so an
+        Arabic team name, header or footer is laid out right to left and drawn in the Arabic face in Word."""
+        paragraph = paragraph if paragraph is not None else document.add_paragraph(style=style)
+        set_direction(paragraph, rtl)
+        add_text(paragraph, text, bold)
+        return paragraph
+
     logo = brand.get("logo")
     if isinstance(logo, str) and LOGO_URL.fullmatch(logo):
         document.add_picture(io.BytesIO(png_logo(base64.b64decode(logo.split(",", 1)[1]))), width=Pt(120))
-    wordmark = document.add_paragraph().add_run(display(brand.get("display_name") or "SOCify"))
-    wordmark.font.name = tokens["typography"]["heading"]["family"]
-    wordmark.font.size = Pt(26)
-    template, language = model["template"], model["language"]
-    rtl = language != "en"
-    if template == "investigation":
-        document.add_heading("تقرير التحقيق | Investigation report", 0)
-    else:
-        heading_title = document.add_heading(template_title(template, language), 0)
-        set_direction(heading_title, rtl)
-    title = document.add_paragraph(style="Heading 1")
-    set_direction(title, rtl)
+    wordmark = line(display(brand.get("display_name") or "SOCify"), bold=True)
+    for run in wordmark.runs:
+        run.font.name = heading
+        run._r.get_or_add_rPr().get_or_add_rFonts().set(qn("w:cs"), heading)
+        run.font.size = run.font.cs_size = Pt(26)
+    cover_title = (
+        ("تقرير التحقيق | Investigation report" if rtl else "Investigation report") if template == "investigation" else template_title(template, language)
+    )
+    line(cover_title, style="Title")
     case_name = (payload["case"].get("title_en") or payload["case"]["title"]) if not rtl else payload["case"]["title"]
-    add_text(title, display(case_name), True)
-    if payload["case"].get("title_en") and template == "investigation":
-        document.add_paragraph(display(payload["case"]["title_en"]))
-    document.add_paragraph(display(payload["case"]["reference"]))
+    if case_name == REDACTED_TITLE:
+        case_name = say(REDACTED_TITLE, language)
+    line(display(case_name), style="Heading 1", bold=True)
+    # The creator's other name for the case, under the one in the report's language.
+    other_name = payload["case"]["title"] if not rtl else payload["case"].get("title_en")
+    if template == "investigation" and payload["case"].get("title_en") and other_name and other_name != case_name:
+        line(display(other_name))
+    line(display(payload["case"]["reference"]))
+    if template == "investigation":
+        line(f"Revision {payload['revision']}" if not rtl else f"الإصدار {payload['revision']}")
     if brand.get("header"):
-        document.add_paragraph(display(brand["header"]))
+        line(display(brand["header"]))
     if brand.get("footer"):
-        section.footer.paragraphs[0].text = display(brand["footer"])
+        footer = section.footer.paragraphs[0]
+        footer.clear()
+        line(display(brand["footer"]), paragraph=footer)
     notice = document.add_paragraph()
     set_direction(notice, rtl)
     add_text(
@@ -1103,13 +1221,19 @@ def _render_markdown(payload, model) -> str:
     template, language = model["template"], model["language"]
     english = language == "en"
     case = payload["case"]
-    name = (case.get("title_en") or case["title"]) if english and template != "investigation" else case["title"]
+    name = (case.get("title_en") or case["title"]) if english else case["title"]
+    # An investigation report also keeps the creator's other name for the case, under the one in its language.
+    other = (case["title"] if english else case.get("title_en")) if template == "investigation" and case.get("title_en") else None
+    if name == REDACTED_TITLE:
+        name, other = say(REDACTED_TITLE, language), None
+    kind = template_title(template, language) if template != "investigation" else ("Investigation report" if english else "تقرير التحقيق")
     markdown = [
         "# SOCify",
         "",
-        *([html.escape(template_title(template, language)), ""] if template != "investigation" else []),
+        html.escape(kind),
+        "",
         html.escape(display(name)).replace("`", "\\u0060"),
-        *([html.escape(display(case["title_en"])).replace("`", "\\u0060"), ""] if case.get("title_en") and template == "investigation" else []),
+        *([html.escape(display(other)).replace("`", "\\u0060"), ""] if other else []),
         "",
         "A fixed copy; see the approval record in SOCify." if english else "نسخة ثابتة؛ راجع سجل الاعتماد في المنصة.",
         "",

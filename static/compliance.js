@@ -68,7 +68,14 @@ window.SOCifyCompliance = (() => {
       const running = data.deadlines.filter((item) => ["running", "due_soon", "overdue"].includes(item.status)).sort((a, b) => a.due_at.localeCompare(b.due_at));
       const urgent = running.filter((item) => item.status !== "running");
       holder.replaceChildren(...(urgent.length ? urgent : running).slice(0, 2).map((item) => badge(item)));
-    }).catch(() => holder.remove());
+    }).catch((error) => {
+      // No compliance record for the case is a normal state (no badge). Anything else is reported, as deadlineItems()
+      // does, and the header shows that the deadlines could not be read instead of silently showing none.
+      if (error?.name === "AbortError") return;
+      if (error?.status === 404) { holder.remove(); return; }
+      console.error("COMPLIANCE_BADGES_UNAVAILABLE", error?.status || "", error?.code || "");
+      holder.replaceChildren(node("span", { class: "badge compliance-badge", role: "status", title: t("تعذر قراءة المهل التنظيمية"), text: t("المهل غير متاحة") }));
+    });
     return holder;
   }
 
@@ -176,16 +183,33 @@ window.SOCifyCompliance = (() => {
           currency: node("input", { name: "currency", maxlength: 3, dir: "ltr", value: figures.currency || "SAR" }),
           impact: node("textarea", { name: "impact", maxlength: 2000, rows: 3 }, figures.impact || ""),
         };
-        const number = (input, integer) => { const text = westernDigits(input.value).trim(); return text === "" ? null : integer ? Number.parseInt(text, 10) : Number.parseFloat(text); };
-        const form = node("form", { class: "form-grid" }, [
+        const figureErrors = node("p", { class: "notice error span-2", role: "alert", hidden: true });
+        // novalidate: the strict check below marks every bad field at once with a message in the interface's language,
+        // instead of the browser's own tooltip (in the browser's language) for the first one only.
+        const form = node("form", { class: "form-grid", novalidate: true }, [
           field(t("عدد العملاء المتأثرين"), inputs.customers_impacted), field(t("العملة"), inputs.currency),
           field(t("إجمالي التكلفة التقديرية للحادثة"), inputs.estimated_cost), field(t("التكلفة التقديرية للإجراءات التصحيحية"), inputs.corrective_cost),
           field(t("وصف الأثر"), inputs.impact, true),
+          figureErrors,
           data.can_update ? node("div", { class: "action-row span-2" }, node("button", { type: "submit", class: "button", text: t("حفظ الأرقام") })) : null,
         ].filter(Boolean));
         form.addEventListener("submit", (event) => {
           event.preventDefault();
-          save({ figures: { customers_impacted: number(inputs.customers_impacted, true), estimated_cost: number(inputs.estimated_cost), corrective_cost: number(inputs.corrective_cost), currency: inputs.currency.value.trim(), impact: inputs.impact.value.trim() } });
+          // Strict: a value that does not read as a number stops the save with the field marked, so a typo never
+          // replaces a saved figure with nothing.
+          const parsed = {
+            customers_impacted: parseNumberField(inputs.customers_impacted.value, { integer: true, max: 1e9 }),
+            estimated_cost: parseNumberField(inputs.estimated_cost.value, { max: 1e13 }),
+            corrective_cost: parseNumberField(inputs.corrective_cost.value, { max: 1e13 }),
+          };
+          const invalid = markInvalidNumbers(Object.entries(parsed).map(([key, result]) => [inputs[key], result]));
+          figureErrors.hidden = !invalid;
+          if (invalid) {
+            figureErrors.textContent = t("أدخل أرقامًا فقط في الحقول المعلّمة، دون حروف أو فواصل آلاف (عدد العملاء رقم صحيح).");
+            invalid.focus();
+            return;
+          }
+          save({ figures: { customers_impacted: parsed.customers_impacted.value, estimated_cost: parsed.estimated_cost.value, corrective_cost: parsed.corrective_cost.value, currency: inputs.currency.value.trim(), impact: inputs.impact.value.trim() } });
         });
         parts.push(node("h3", { text: t("أرقام الأثر لتقرير البنك المركزي") }), form);
       }
@@ -318,12 +342,22 @@ window.SOCifyCompliance = (() => {
         event.preventDefault();
         errors.hidden = true;
         const deadlines = {};
+        const checked = [];
         for (const regulator of Object.keys(regulators)) {
           deadlines[regulator] = {};
           for (const step of Object.keys(steps)) {
-            const text = westernDigits(hours[`${regulator}.${step}`].value).trim();
-            deadlines[regulator][step] = text === "" ? null : Math.round(Number.parseFloat(text) * 60);
+            // Hours, up to a year; a value that does not read as a number is never sent as an empty deadline.
+            const result = parseNumberField(hours[`${regulator}.${step}`].value, { max: 8784 });
+            checked.push([hours[`${regulator}.${step}`], result]);
+            deadlines[regulator][step] = result.value === null || result.invalid ? null : Math.round(result.value * 60);
           }
+        }
+        const invalid = markInvalidNumbers(checked);
+        if (invalid) {
+          errors.textContent = t("المهلة عدد ساعات بأرقام فقط (مثل 4 أو 1.5)، حتى سنة؛ صحّح الحقول المعلّمة.");
+          errors.hidden = false;
+          invalid.focus();
+          return;
         }
         try { render(await api("/api/compliance/settings", { method: "PUT", body: { regulators: boxes.filter((box) => box.checked).map((box) => box.value), cloud_role: role.value, deadlines } })); showMessage(t("حُفظت إعدادات الامتثال"), "success"); }
         catch (error) { errors.textContent = error.message; errors.hidden = false; }

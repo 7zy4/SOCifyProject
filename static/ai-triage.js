@@ -193,10 +193,13 @@ window.SOCifyAI = (() => {
     const data = await api("/api/ai/settings");
     const provider = data.provider;
     const body = node("div", { class: "panel-body" });
+    // The model name and host are operator values in Latin script: each is isolated left to right inside the sentence,
+    // so an Arabic line never reorders "llama3.1:8b" or "ollama:11434" around it.
+    const latin = (value) => node("bdi", { dir: "ltr", "data-user-content": "true", text: value || "" });
     const providerText = provider.provider === "local"
-      ? SOCifyLocale.template`نموذج محلي: ${provider.model} على ${provider.endpoint_host}`
-      : provider.provider === "offline" ? t("مساعد بالقواعد دون نموذج لغوي") : t("غير مفعّل من إعدادات الخادم");
-    body.append(node("p", { class: "panel-caption", "data-user-content": "true", text: providerText }));
+      ? sentenceNodes(t("نموذج محلي: {0} على {1}"), [latin(provider.model), latin(provider.endpoint_host)])
+      : [provider.provider === "offline" ? t("مساعد بالقواعد دون نموذج لغوي") : t("غير مفعّل من إعدادات الخادم")];
+    body.append(node("p", { class: "panel-caption" }, providerText));
     if (!data.can_manage) return panel(t("الفرز الذكي"), body, true);
     const enabled = node("input", { type: "checkbox", name: "enabled", checked: data.settings.enabled });
     const threshold = node("select", { name: "auto_intake_min_severity" }, [["", t("يدويًا فقط")], ...["critical", "high", "medium", "low"].map((value) => [value, SOCifyLocale.template`تلقائيًا من خطورة ${autopsyLabel(value)} فأعلى`])].map(([value, label]) => node("option", { value, selected: value === (data.settings.auto_intake_min_severity || ""), text: label })));

@@ -517,10 +517,15 @@ def deactivate_member(user_id: int):
             # Same effect as the provider revoking: the grant ends, recorded in both teams, so neither view keeps a
             # grant for an account that can no longer act.
             grants_ended = revoke_delegate(user_id, actor_id(), reason)
+        else:
+            from .mssp import revoke_member_grants
+
+            # A provider member leaving their home team leaves every client too: no linked account outlives its owner.
+            grants_ended = revoke_member_grants(user_id, actor_id(), reason)
         get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
         get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
         details = {"handoff_to": target, "reason": reason, "cases": len(cases)}
-        if member["delegate_of"] is not None:
+        if member["delegate_of"] is not None or grants_ended:
             details["grants_revoked"] = grants_ended
         record_audit(get_db(), "deactivate", "user", user_id, details=details)
     return jsonify({"deactivated": True, "handoff_to": target, "cases_transferred": len(cases), "grants_revoked": grants_ended})

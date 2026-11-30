@@ -90,7 +90,9 @@ def transaction(connection: sqlite3.Connection | None = None, *, immediate: bool
     try:
         yield target
         target.commit()
-    except Exception:
+    except BaseException:
+        # BaseException too: a worker stopped by KeyboardInterrupt/SystemExit mid-block must not leave the transaction
+        # open on a connection that is reused.
         target.rollback()
         raise
 

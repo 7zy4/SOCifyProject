@@ -126,14 +126,18 @@ def _rules(value: object, workspace: int) -> dict[str, Any]:
         raise ValidationError("قواعد الإنشاء التلقائي تقبل الحد الأدنى للخطورة والمسؤول فقط")
     rules: dict[str, Any] = {}
     if value.get("min_severity") is not None:
-        if value["min_severity"] not in SEVERITIES:
+        if not isinstance(value["min_severity"], str) or value["min_severity"] not in SEVERITIES:
             raise ValidationError("درجة الخطورة غير معروفة")
         rules["min_severity"] = value["min_severity"]
     if value.get("assignee") is not None:
-        member = get_db().execute("SELECT 1 FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (value["assignee"], workspace)).fetchone()
-        if type(value["assignee"]) is not int or not member:
+        # The type is checked before the value reaches SQL: a list or object here is a 422, never a binding error.
+        assignee = value["assignee"]
+        if type(assignee) is not int or not 1 <= assignee <= 9223372036854775807:
             raise ValidationError("المسؤول ليس عضوًا نشطًا في هذا الفريق")
-        rules["assignee"] = value["assignee"]
+        member = get_db().execute("SELECT 1 FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (assignee, workspace)).fetchone()
+        if not member:
+            raise ValidationError("المسؤول ليس عضوًا نشطًا في هذا الفريق")
+        rules["assignee"] = assignee
     return rules
 
 
@@ -168,7 +172,14 @@ def create_integration():
     if not isinstance(data, dict) or set(data) - {"kind", "name", "auth_mode", "auto_case"}:
         return error_response("INVALID_INTEGRATION", "أرسل النوع والاسم وطريقة المصادقة وقواعد الإنشاء التلقائي فقط", 422)
     name = text(data.get("name"), 120)
-    if data.get("kind") not in ADAPTERS or data.get("auth_mode") not in {"token", "hmac"} or not name or len(name) < 3:
+    if (
+        not isinstance(data.get("kind"), str)
+        or data["kind"] not in ADAPTERS
+        or not isinstance(data.get("auth_mode"), str)
+        or data["auth_mode"] not in {"token", "hmac"}
+        or not name
+        or len(name) < 3
+    ):
         return error_response("INVALID_INTEGRATION", "اختر نوع التكامل وطريقة المصادقة واسمًا من 3 محارف على الأقل", 422)
     try:
         rules = _rules(data.get("auto_case"), int(user["workspace_id"]))
@@ -210,7 +221,7 @@ def update_integration(integration_id: int):
     if row is None:
         return error_response("INTEGRATION_NOT_FOUND", "التكامل غير موجود", 404)
     if not isinstance(data, dict) or not data or set(data) - {"enabled", "auto_case"} or ("enabled" in data and not isinstance(data["enabled"], bool)):
-        return error_response("INVALID_INTEGRATION", "أرسل enabled أو auto_case", 422)
+        return error_response("INVALID_INTEGRATION", "أرسل حالة التفعيل أو قواعد الإنشاء التلقائي", 422)
     try:
         rules = _rules(data["auto_case"], int(user["workspace_id"])) if "auto_case" in data else json.loads(row["auto_case_rules"])
     except ValueError as error:
@@ -776,16 +787,31 @@ def claim_alert(alert_id: int):
     if row["claimed_by"] not in {None, user["id"]} and user.get("role") not in MANAGER_ROLES:
         return error_response("INTAKE_ALERT_CLAIMED", "يتولى زميل فرز هذا التنبيه", 409)
     now = iso_now()
-    try:
-        with transaction():
-            _close_alert(
-                alert_id,
-                "UPDATE intake_alerts SET status = 'triaging', claimed_by = ?, claimed_at = ?, updated_at = ? WHERE id = ?",
-                (user["id"], now, now, alert_id),
+    manager = user.get("role") in MANAGER_ROLES
+    with transaction():
+        # Read and written in one write transaction, and written only if the claim is still what was read: two analysts
+        # pressing at once cannot both take the alert, and the second never silently replaces the first. A manager's
+        # deliberate takeover still records whom it was taken from.
+        current = (
+            get_db().execute("SELECT status, claimed_by FROM intake_alerts WHERE id = ? AND workspace_id = ?", (alert_id, int(user["workspace_id"]))).fetchone()
+        )
+        if current is None or current["status"] not in {"new", "triaging"}:
+            return _closed()
+        previous = current["claimed_by"]
+        if previous not in {None, user["id"]} and not manager:
+            return error_response("INTAKE_ALERT_CLAIMED", "يتولى زميل فرز هذا التنبيه", 409)
+        changed = (
+            get_db()
+            .execute(
+                "UPDATE intake_alerts SET status = 'triaging', claimed_by = ?, claimed_at = ?, updated_at = ? "
+                "WHERE id = ? AND workspace_id = ? AND status IN ('new', 'triaging') AND claimed_by IS ?",
+                (user["id"], now, now, alert_id, int(user["workspace_id"]), previous),
             )
-            record_audit(get_db(), "claim", "intake_alert", alert_id, details={"previous": row["claimed_by"]})
-    except AlertClosed:
-        return _closed()
+            .rowcount
+        )
+        if changed != 1:
+            return error_response("INTAKE_ALERT_CLAIMED", "يتولى زميل فرز هذا التنبيه", 409)
+        record_audit(get_db(), "claim", "intake_alert", alert_id, details={"previous": previous})
     return jsonify(_alert_view(_alert(alert_id) or row))
 
 

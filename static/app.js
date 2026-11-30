@@ -34,6 +34,29 @@ function westernDigits(value) {
   return String(value).replace(arabicDigits, (digit) => String(digit.charCodeAt(0) & 0xf)).replace(/٫/g, ".").replace(/٬/g, "");
 }
 
+// A number typed in a text field, read strictly: Western or Arabic-Indic digits and (unless integer) one decimal point,
+// nothing else. A blank field is { value: null }; "abc", "1,500", "12px" or a value outside [min, max] is
+// { invalid: true }. Parsing loosely would send NaN (JSON null, which clears a saved value) or 1 for "1,500".
+function parseNumberField(raw, { integer = false, min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const text = westernDigits(raw).trim();
+  if (text === "") return { value: null };
+  if (!(integer ? /^\d+$/ : /^\d+(?:\.\d+)?$/).test(text)) return { invalid: true };
+  const value = Number(text);
+  return Number.isFinite(value) && value >= min && value <= max ? { value } : { invalid: true };
+}
+
+// Mark the fields whose value did not parse; returns the first one so the form can focus it, or null when all parsed.
+function markInvalidNumbers(entries) {
+  let first = null;
+  for (const [input, result] of entries) {
+    if (result.invalid) {
+      input.setAttribute("aria-invalid", "true");
+      first ||= input;
+    } else input.removeAttribute("aria-invalid");
+  }
+  return first;
+}
+
 function node(tag, attributes = {}, children = []) {
   if (tag === "input" && attributes.type === "number") {
     const decimal = String(attributes.step ?? "").includes(".");
@@ -406,6 +429,7 @@ const auditLabels = {
   "rejected": "المرفوض",
   "related_case_id": "القضية المرتبطة",
   "report_id": "التقرير",
+  "error_code": "رمز الخطأ",
   "request_sha256": "بصمة الطلب",
   "response_sha256": "بصمة الرد",
   "responsibility": "المسؤولية",
@@ -784,7 +808,11 @@ async function initialize() {
   const missed = Number(me.security_notice?.failed_sign_ins);
   if (Number.isSafeInteger(missed) && missed > 0) showMessage(SOCifyLocale.template`سُجلت ${missed} محاولة دخول خاطئة لحسابك منذ آخر دخول. إن لم تكن أنت، غيّر كلمة المرور وفعّل المصادقة متعددة العوامل.`, "error", { persist: true });
   // MSSP staff: the Clients link and, while acting in a client team, the banner with the way back.
-  window.SOCifyMssp?.decorateShell().catch(() => {});
+  // The shell works without the MSSP decoration (its API failure is already logged inside), but any other failure in
+  // drawing it is reported, never swallowed, and the page still starts.
+  window.SOCifyMssp?.decorateShell().catch((error) => {
+    if (error?.name !== "AbortError") console.error("MSSP_SHELL_UNAVAILABLE", error?.name || "", error?.message || "");
+  });
   await window.SOCifyAutopsy.start();
 }
 

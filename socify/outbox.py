@@ -282,8 +282,18 @@ def outbox_retry(message_id: int):
         return error_response("EGRESS_DISABLED", "الإرسال الخارجي غير مفعّل", 409)
     connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))
     try:
+        message = connection.execute("SELECT kind FROM outbox_messages WHERE id = ? AND workspace_id = ?", (message_id, int(user["workspace_id"]))).fetchone()
+        # A containment order is executed only through its governed request (approval, step-up, connector and case
+        # checks); re-sending a failed one here would skip all of them, so it is refused and a new request is needed.
+        if message is not None and message["kind"] == "containment":
+            return error_response(
+                "CONTAINMENT_RETRY_FORBIDDEN",
+                "لا يُعاد إرسال أمر احتواء من الرسائل الصادرة؛ قدّم طلب احتواء جديدًا من صفحة الاستجابة في القضية ليمر بالموافقة",
+                409,
+            )
         changed = connection.execute(
-            "UPDATE outbox_messages SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'failed'",
+            "UPDATE outbox_messages SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL, updated_at = ? "
+            "WHERE id = ? AND workspace_id = ? AND status = 'failed' AND kind != 'containment'",
             (iso_now(), iso_now(), message_id, int(user["workspace_id"])),
         )
     finally:

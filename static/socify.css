@@ -176,6 +176,11 @@ input, select, textarea { display: block; width: 100%; min-width: 0; max-width: 
 textarea { min-height: 96px; padding: 8px 12px; line-height: 1.6; resize: vertical; }
 select { appearance: none; padding-inline-end: 32px; background-image: linear-gradient(45deg, transparent 50%, var(--faint) 50%), linear-gradient(135deg, var(--faint) 50%, transparent 50%); background-size: 5px 5px; background-repeat: no-repeat; background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%; }
 [dir="rtl"] select { background-position: 11px 52%, 16px 52%; }
+/* The open list is drawn by the platform: give its options the panel colours, so a dark theme never shows dark text on a
+   light list (or the reverse) on systems that honour option styles. */
+select option, select optgroup { background: var(--panel); color: var(--text); }
+/* A field whose value did not read (a strict numeric field, for example) is marked by the form, not only described. */
+:is(input, textarea, select)[aria-invalid="true"] { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
 input:hover, select:hover, textarea:hover { border-color: var(--faint); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 18%, transparent); }
 input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
@@ -370,6 +375,8 @@ a.badge-person:hover { border-color: var(--primary-fill); color: var(--text); }
 .notice, .scope-note { padding: 10px 14px; border-radius: var(--radius-control); background: var(--panel-2); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .notice.error, .report-create-error { background: var(--red-bg); color: var(--red); }
 .notice.success { color: var(--text); }
+.notice.warning { display: grid; gap: 6px; background: var(--amber-bg); color: var(--text); border-inline-start: 3px solid var(--amber); }
+.notice.warning > strong { font-weight: 600; }
 .empty, .empty-state { display: grid; justify-items: center; align-content: center; gap: 12px; min-height: 200px; padding: 32px 16px; text-align: center; }
 .empty strong, .empty-state strong { color: var(--text); font-size: 15px; font-weight: 500; }
 .empty p { max-width: 56ch; color: var(--faint); font-size: 13px; }
@@ -569,6 +576,8 @@ td .button { min-height: 28px; padding: 0 10px; font-size: 12px; }
 .sigma-preview { padding: 12px 16px; background: var(--bg); border: 1px solid var(--line-soft); border-radius: var(--radius-control); font-size: 12px; white-space: pre-wrap; }
 .insight-counters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
 .response-metrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+/* The durations table region: a keyboard stop after the summary (it scrolls on narrow screens), so it shows focus. */
+.response-metric-durations:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .insight-counter { padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-card); background: var(--panel); }
 .insight-counter strong { display: block; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .insight-counter span { color: var(--muted); font-size: 12px; }

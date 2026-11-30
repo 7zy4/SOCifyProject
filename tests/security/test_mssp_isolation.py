@@ -108,8 +108,14 @@ def test_acting_in_a_client_shows_only_that_client_and_revoking_ends_it_at_once(
     assert audits == 2
 
 
-def test_return_home_and_command_view_cover_only_granted_clients(app, client, mssp_setup, autopsy_case):
+def test_return_home_and_command_view_cover_only_granted_clients(app, client, mssp_setup, autopsy_case, database):
     _grant(client, app, mssp_setup)
+    # The command view counts what the linked account may read in the client team: an l2 responder sees the cases it is
+    # a member of (tests/security/test_mssp_overview_scope.py covers the scoping itself).
+    database.execute(
+        "INSERT INTO autopsy_case_members(case_id, user_id, responsibility, assigned_by, assigned_at) VALUES (?, ?, 'analyst', ?, '2026-11-30T00:00:00Z')",
+        (autopsy_case, _delegate_id(app, mssp_setup), mssp_setup["manager"]),
+    )
     _sign_in(client, app, mssp_setup["analyst"], mssp_setup["provider"], "l2_responder")
     overview = client.get("/api/mssp/overview").json["items"]
     assert [item["workspace_id"] for item in overview] == [1] and overview[0]["open_cases"] >= 1

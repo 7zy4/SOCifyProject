@@ -29,6 +29,9 @@ KEV_HOST = "www.cisa.gov"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DOMAIN = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
+# Suffixes that never name a public host, whatever the team lists (special-use and common internal names). Checked in
+# sendable(), the one test the application, the outbox and the egress service all apply before a domain leaves.
+RESERVED_SUFFIXES = ("local", "localhost", "localdomain", "lan", "internal", "intranet", "corp", "home", "home.arpa", "test", "example", "invalid", "arpa")
 # Control characters and the bidirectional marks that could reorder how a provider's text reads on screen.
 CONTROL = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
@@ -42,6 +45,12 @@ class EnrichmentFailure(Exception):
         self.retry = retry
 
 
+def reserved_domain(value: str) -> bool:
+    """True for a name under a reserved or internal suffix (``.local``, ``.internal``, ``.home.arpa``…)."""
+    name = value.rstrip(".").lower()
+    return any(name == suffix or name.endswith("." + suffix) for suffix in RESERVED_SUFFIXES)
+
+
 def sendable(indicator_type: str, value: str) -> bool:
     """The last check before anything leaves: a global IP address, a domain name or a lowercase SHA-256."""
     if indicator_type == "ip":
@@ -51,7 +60,7 @@ def sendable(indicator_type: str, value: str) -> bool:
             return False
         return address.is_global and not address.is_multicast
     if indicator_type == "domain":
-        return bool(DOMAIN.fullmatch(value))
+        return bool(DOMAIN.fullmatch(value)) and not reserved_domain(value)
     if indicator_type == "sha256":
         return bool(SHA256.fullmatch(value))
     return False

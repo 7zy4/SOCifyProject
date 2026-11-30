@@ -132,6 +132,11 @@ def test_line_isolates_are_single_and_only_where_direction_can_change():
     assert render.line_html("الحالة: قيد‎ التحقيق", rtl=True).startswith('الحالة: <bdi dir="auto">')
     # Markup in retained text stays escaped on every path.
     assert render.line_html("الدليل: <script>", rtl=True) == 'الدليل: <bdi dir="ltr">&lt;script&gt;</bdi>'
+    # An English line in an English report has nothing whose direction can change: no isolate at all, markup escaped.
+    assert render.line_html("Case reference: CASE-2026-000001") == "Case reference: CASE-2026-000001"
+    assert render.line_html("Evidence: <script>") == "Evidence: &lt;script&gt;"
+    # A line with Arabic user text in it keeps the isolates, as in an Arabic report.
+    assert render.line_html("Title: رسالة - INV-042") == '<bdi dir="ltr">Title</bdi>: <bdi dir="auto">رسالة - <bdi dir="ltr">INV-042</bdi></bdi>'
 
 
 def test_the_pdf_resolves_auto_isolates_as_a_browser_does():

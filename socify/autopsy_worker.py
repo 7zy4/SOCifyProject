@@ -245,10 +245,16 @@ def job_authorized(job):
 
     if not case_approved(job["case_id"]):
         return False
-    user = get_db().execute("SELECT id, workspace_id, role FROM users WHERE id = ? AND is_active = 1", (job["created_by"],)).fetchone()
+    user = get_db().execute("SELECT id, workspace_id, role, delegate_of FROM users WHERE id = ? AND is_active = 1", (job["created_by"],)).fetchone()
     if not user or not case_visible(job["case_id"], dict(user)):
         return False
-    principal = dict(user)
+    if user["delegate_of"] is not None:
+        from .mssp import grant_active
+
+        # A job queued through a linked MSSP account runs only while its owner is active and the grant still stands.
+        if not grant_active(int(user["id"]), int(user["delegate_of"])):
+            return False
+    principal = {key: user[key] for key in ("id", "workspace_id", "role")}
     policy = (
         get_db().execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (user["workspace_id"], user["role"])).fetchone()
     )
@@ -260,7 +266,7 @@ def job_authorized(job):
         return False
     if job["kind"] == "sample":
         status = get_db().execute("SELECT status FROM incident_cases WHERE id=?", (job["case_id"],)).fetchone()
-        return bool(status) and status["status"] != "closed" and has_permission(principal, "cases.update")
+        return bool(status) and status["status"] not in {"closed", "cancelled"} and has_permission(principal, "cases.update")
     if job["kind"] == "detection":
         return has_permission(principal, "cases.update")
     report = (

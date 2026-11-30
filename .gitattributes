@@ -1,0 +1,3 @@
+# Shell scripts run in Linux containers and CI: keep them LF in every checkout, Windows included, so a CRLF line
+# ending never breaks a script with "bad interpreter" or "$'\r': command not found".
+*.sh text eol=lf

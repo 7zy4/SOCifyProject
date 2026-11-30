@@ -392,9 +392,11 @@ def _create_case(data: dict[str, Any], retry: tuple[str, str] | None = None, *, 
         return error_response("INVALID_CASE_METADATA", public_error_message(exc, "Check the case fields"), 422)
     event_ids = data.get("event_ids", [])
     alert_ids = data.get("alert_ids", [])
-    if not isinstance(event_ids, list) or any(not isinstance(item, int) for item in event_ids) or len(event_ids) > 100:
+    # type() is int, not isinstance: true and false are ints to Python and must not link record 1 or 0; the range keeps
+    # every value bindable as an SQLite integer.
+    if not isinstance(event_ids, list) or any(type(item) is not int or not 1 <= item <= 9223372036854775807 for item in event_ids) or len(event_ids) > 100:
         return error_response("INVALID_EVENT_LINKS", "قائمة السجلات غير صالحة", 422)
-    if not isinstance(alert_ids, list) or any(not isinstance(item, int) for item in alert_ids) or len(alert_ids) > 100:
+    if not isinstance(alert_ids, list) or any(type(item) is not int or not 1 <= item <= 9223372036854775807 for item in alert_ids) or len(alert_ids) > 100:
         return error_response("INVALID_ALERT_LINKS", "قائمة التنبيهات غير صالحة", 422)
     now = iso_now()
     sla_hours = {"urgent": 1, "high": 4, "medium": 24, "low": 72}[priority]

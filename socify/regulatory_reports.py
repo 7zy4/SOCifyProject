@@ -81,6 +81,7 @@ CASE_STATUS = {
     "new": ("جديدة", "New"), "open": ("مفتوحة", "Open"), "triaged": ("مفروزة", "Triaged"), "investigating": ("قيد التحقيق", "Investigating"),
     "escalated": ("مصعّدة", "Escalated"), "contained": ("محتواة", "Contained"), "remediated": ("معالجة", "Remediated"), "recovered": ("متعافية", "Recovered"),
     "closed": ("مغلقة", "Closed"), "reopened": ("أعيد فتحها", "Reopened"), "false_positive": ("إنذار كاذب", "False positive"), "cancelled": ("ملغاة", "Cancelled"),
+    "awaiting_review": ("بانتظار المراجعة", "Awaiting review"), "resolved": ("تم الحل", "Resolved"),
 }  # fmt: skip
 CLASSIFICATION = {"internal": ("داخلي", "Internal"), "confidential": ("سري", "Confidential"), "restricted": ("مقيد", "Restricted")}
 OUTCOME = {"successful": ("ناجح", "Successful"), "blocked": ("محجوب", "Blocked"), "partial": ("جزئي", "Partial"), "unknown": ("غير معروف", "Unknown")}

@@ -77,6 +77,22 @@ def case_metrics(records):
 
 
 def build_snapshot(case, revision: int, profile: str, template: str = "investigation", language: str = "ar"):
+    """The report's immutable snapshot. People are named in the report's language (their English or Arabic display
+    name), so an English report never carries Arabic names the team also gave in English."""
+    from flask import g
+
+    previous = g.get("name_language")
+    g.name_language = language
+    try:
+        return _build_snapshot(case, revision, profile, template, language)
+    finally:
+        if previous is None:
+            g.pop("name_language", None)
+        else:
+            g.name_language = previous
+
+
+def _build_snapshot(case, revision: int, profile: str, template: str, language: str):
     case_id = case["id"]
     case_fields = ("reference", "title", "title_en", "status", "severity", "priority", "created_at", "closed_at", "version")
     payload = {

@@ -551,7 +551,7 @@ def update_case_compliance(case_id: int):
         known = {key: _index(value) for key, value in catalogs(int(case["workspace_id"])).items()}
         try:
             regulators = data.get("regulators", json.loads(state["regulators"]))
-            if not isinstance(regulators, list) or not set(regulators) <= set(REGULATORS):
+            if not isinstance(regulators, list) or not all(isinstance(item, str) for item in regulators) or not set(regulators) <= set(REGULATORS):
                 raise ValidationError("الجهات التنظيمية NCA و SAMA فقط")
             controls = json.loads(state["controls"])
             dismissed = json.loads(state["dismissed"])
@@ -582,13 +582,18 @@ def update_case_compliance(case_id: int):
                     for item in data["dismissed"]
                     if isinstance(item, dict) and item.get("id") in known.get(str(item.get("catalog")), {})
                 ]
+            # The reason is written to the custody chain and the audit log whatever else changes, so it is checked
+            # whenever it is sent: text of at most 1000 characters (and at least 5 when the clock start moves).
+            reason = data.get("reason")
+            if reason is not None and (not isinstance(reason, str) or len(reason) > 1000):
+                raise ValidationError("السبب نص حتى 1000 محرف")
+            reason = reason.strip() if isinstance(reason, str) else None
             clock = state["clock_started_at"]
             if "clock_started_at" in data:
                 moment = parse_timestamp(data["clock_started_at"]) if isinstance(data["clock_started_at"], str) else None
                 if moment is None or moment > utc_now() + timedelta(minutes=5):
                     raise ValidationError("وقت بدء العد لا يكون في المستقبل")
-                reason = data.get("reason")
-                if not isinstance(reason, str) or len(reason.strip()) < 5:
+                if not reason or len(reason) < 5:
                     raise ValidationError("اكتب سبب تغيير وقت بدء العد")
                 clock = moment.isoformat().replace("+00:00", "Z")
             figures = _figures(data["figures"]) if "figures" in data else json.loads(state["figures"])
@@ -599,7 +604,7 @@ def update_case_compliance(case_id: int):
             "UPDATE case_compliance SET regulators = ?, controls = ?, dismissed = ?, clock_started_at = ?, figures = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE case_id = ?",
             (json.dumps(regulators), json.dumps(controls), json.dumps(dismissed), clock, json.dumps(figures), actor_id(), iso_now(), case_id),
         )
-        _trail(case_id, "compliance_updated", {"regulators": regulators, "controls": len(controls), "clock_started_at": clock, "reason": data.get("reason")})
+        _trail(case_id, "compliance_updated", {"regulators": regulators, "controls": len(controls), "clock_started_at": clock, "reason": reason or None})
         state = _state(case_id)
     return jsonify(_response(case, state))
 
@@ -612,18 +617,25 @@ def record_gate(case_id: int):
     if case is None:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or set(data) - {"gate", "value", "occurred_at", "note"} or data.get("gate") not in GATES:
+    if not isinstance(data, dict) or set(data) - {"gate", "value", "occurred_at", "note"} or not isinstance(data.get("gate"), str) or data["gate"] not in GATES:
         return error_response("INVALID_REGULATORY_GATE", "حدد خطوة تنظيمية معروفة", 422)
     spec = GATES[data["gate"]]
     try:
         value = data.get("value")
         if spec["kind"] == "reference" and not (isinstance(value, str) and REFERENCE.fullmatch(value.strip())):
             raise ValidationError("الرقم المرجعي أحرف وأرقام حتى 64 محرفًا")
-        if spec["kind"] == "choice" and value not in spec["choices"]:
+        if spec["kind"] == "choice" and not (isinstance(value, str) and value in spec["choices"]):
             raise ValidationError("اختر حالة معروفة")
         if spec["kind"] == "done" and value is not None:
             raise ValidationError("هذه الخطوة تسجل وقتها فقط")
-        moment = parse_timestamp(data["occurred_at"]) if isinstance(data.get("occurred_at"), str) else utc_now()
+        # Absent (or null) means now; anything else must be a timestamp, never silently replaced by now.
+        occurred_at = data.get("occurred_at")
+        if occurred_at is not None and not isinstance(occurred_at, str):
+            raise ValidationError("وقت الخطوة نص بصيغة ISO 8601")
+        try:
+            moment = parse_timestamp(occurred_at) if occurred_at is not None else utc_now()
+        except ValueError as error:
+            raise ValidationError("وقت الخطوة غير صالح؛ اكتبه بصيغة ISO 8601 مع المنطقة الزمنية") from error
         if moment > utc_now() + timedelta(minutes=5):
             raise ValidationError("وقت الخطوة لا يكون في المستقبل")
         note = data.get("note")
@@ -697,9 +709,13 @@ def settings_update():
     try:
         if not isinstance(data, dict) or set(data) != {"regulators", "cloud_role", "deadlines"}:
             raise ValidationError("أرسل الجهات والدور السحابي والمهل")
-        if not isinstance(data["regulators"], list) or not set(data["regulators"]) <= set(REGULATORS):
+        if (
+            not isinstance(data["regulators"], list)
+            or not all(isinstance(item, str) for item in data["regulators"])
+            or not set(data["regulators"]) <= set(REGULATORS)
+        ):
             raise ValidationError("الجهات التنظيمية NCA و SAMA فقط")
-        if data["cloud_role"] not in {"none", "provider", "tenant", "both"}:
+        if not isinstance(data["cloud_role"], str) or data["cloud_role"] not in {"none", "provider", "tenant", "both"}:
             raise ValidationError("الدور السحابي غير معروف")
         deadlines_in = data["deadlines"]
         if not isinstance(deadlines_in, dict) or set(deadlines_in) - set(REGULATORS):

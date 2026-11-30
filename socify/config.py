@@ -123,10 +123,21 @@ def enrichment_keys() -> dict[str, str]:
 
 
 def containment_catalog() -> dict[str, dict[str, Any]]:
-    """Connectors the operator declared (names, kinds and the actions each can run); never their credentials."""
+    """Connectors the operator declared (names, kinds and the actions each can run); never their credentials.
+
+    A Wazuh connector's actions follow from its commands, which only the egress service reads. Where this process does
+    not see them (the app container), the declaration must list the actions (``name:wazuh:action+action``); a Wazuh
+    connector offering nothing would otherwise appear switched on and do nothing, so startup stops with the fix instead."""
     from .containment.connectors import catalog, supported
 
-    return {name: {"kind": kind, "actions": supported(kind, name=name)} for name, kind in catalog().items()}
+    result = {name: {"kind": kind, "actions": supported(kind, name=name)} for name, kind in catalog().items()}
+    for name, entry in result.items():
+        if entry["kind"] == "wazuh" and not entry["actions"]:
+            raise RuntimeError(
+                f"SOCIFY_CONTAINMENT_CONNECTORS: list the actions of the wazuh connector {name} ({name}:wazuh:block_indicator+isolate_host); "
+                "the app does not read its commands, which egress holds in connectors.env"
+            )
+    return result
 
 
 def connector_configs() -> dict[str, Any]:

@@ -73,7 +73,10 @@ def test_production_requires_an_explicit_credential_key(monkeypatch):
 def test_totp_code_opens_only_one_session(app, client, login_as):
     login_as("analyst")
     secret = client.post("/api/auth/mfa/enroll", json={"current_password": DEMO_LOGIN_VALUE}).json["secret"]
-    assert client.post("/api/auth/mfa/verify", json={"code": totp_code(secret)}).status_code == 200
+    # The enrollment consumes its code: verified with the previous window's code, so the current one is still fresh.
+    enrollment_code = totp_code(secret, int(time.time()) - 30)
+    assert client.post("/api/auth/mfa/verify", json={"code": enrollment_code}).status_code == 200
+    assert app.test_client().post("/api/auth/login", json={**CREDENTIALS, "mfa_code": enrollment_code}).json["error"]["code"] == "INVALID_MFA_CODE"
     code = totp_code(secret)
     assert app.test_client().post("/api/auth/login", json={**CREDENTIALS, "mfa_code": code}).status_code == 200
     replay = app.test_client().post("/api/auth/login", json={**CREDENTIALS, "mfa_code": code})

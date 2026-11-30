@@ -40,7 +40,7 @@ RUN python -m compileall -q -j 0 /app/socify /app/scripts
 FROM app AS runtime
 USER socify
 EXPOSE 5000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health/ready', timeout=3).read()"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "/app/scripts/healthcheck.py", "http", "http://127.0.0.1:5000/health/ready"]
 CMD ["gunicorn", "--config", "gunicorn.conf.py", "app:app"]
 
 FROM runtime-base AS analysis-base
@@ -62,7 +62,12 @@ FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb
 RUN --mount=type=secret,id=build_ca,mode=0444 --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked build_ca_path=/etc/ssl/certs/ca-certificates.crt; if [ -f /run/secrets/build_ca ]; then build_ca_path=/run/secrets/build_ca; fi; rm -f /etc/apt/apt.conf.d/docker-clean && sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && apt-get -o Acquire::https::CaInfo="$build_ca_path" update && apt-get -o Acquire::https::CaInfo="$build_ca_path" install --yes --no-install-recommends nginx
 RUN groupadd --gid 10001 socify && useradd --uid 10001 --gid socify --no-create-home --shell /usr/sbin/nologin socify
 COPY --chown=socify:socify deploy/nginx.conf /app/deploy/nginx.conf
+# The health check is the same standard-library script the web service runs; it asks the application's readiness URL
+# through NGINX, so the ingress is healthy only while it can reach a ready application.
+COPY --chown=socify:socify scripts/healthcheck.py /app/scripts/healthcheck.py
 USER socify
+EXPOSE 5000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "/app/scripts/healthcheck.py", "http", "http://127.0.0.1:5000/health/ready"]
 CMD ["nginx", "-c", "/app/deploy/nginx.conf", "-g", "daemon off;"]
 
 # Test images: opt-in, built only by scripts/run_tests_docker.* and docker-compose.test.yml, never by the service stack.

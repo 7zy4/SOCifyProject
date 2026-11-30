@@ -34,10 +34,11 @@ docker compose exec socify python -m scripts.bootstrap_team --email owner@exampl
 | autopsy-worker | التحليل والتقارير | بلا شبكة؛ قاعدة ومقبس التحليل |
 | analysis | الفحص الساكن وإخراج المستندات | بلا شبكة أو قاعدة أو مفاتيح التطبيق |
 | backup | نسخ احتياطي مجدول للقاعدة | بلا شبكة ولا مفتاح اعتماد؛ حجم البيانات وحجم `socify-backups` |
+| ai-worker | الفرز الذكي: يرسل حزم الأدلة إلى النموذج ويحفظ النتائج المستشهد بها | معطّل افتراضيًا (ملف Compose `ai`)؛ قاعدة البيانات، ويصل إلى شبكة `ai` وحدها حيث خادم النموذج؛ بلا مقبس التحليل ولا إنترنت |
 | egress | الإرسال الخارجي (Webhooks والبريد) ووسيط الطلبات المتزامنة | معطّل افتراضيًا (ملف Compose `egress`)؛ الخدمة الوحيدة المتصلة بالإنترنت، بلا قاعدة القضايا ولا مفتاح الاعتماد ولا مقبس التحليل؛ حجم `socify-outbox` فقط |
 
 - تخزن البيانات في حجم `socify-data`؛ يتبادل التطبيق والتحليل الطلبات عبر `analysis-ipc`.
-- لكل خدمة فحص صحة يظهر في `docker compose ps`: التطبيق والمدخل يفحصان `/health/ready`، والعاملان وخدمة النسخ يقرؤون نبضهم من القاعدة (`python -m scripts.healthcheck worker --name <الاسم> --max-age 120`)، وخدمة التحليل تُسأل بطلب `ping` لا ينفذ عملًا (`python -m scripts.healthcheck analysis`). كل 30 ثانية، بمهلة 5 ثوانٍ وثلاث محاولات. لا يبدأ التطبيق قبل أن تصبح خدمة التحليل سليمة.
+- لكل خدمة فحص صحة يظهر في `docker compose ps`: التطبيق والمدخل يفحصان `/health/ready` (`python /app/scripts/healthcheck.py http http://127.0.0.1:5000/health/ready`؛ المدخل يسأله عبر NGINX فلا يكون سليمًا إلا إذا وصل إلى تطبيق جاهز)، والعمال وخدمة النسخ يقرؤون نبضهم من القاعدة (`python -m scripts.healthcheck worker --name <الاسم> --max-age 120`)، وخدمة التحليل تُسأل بطلب `ping` لا ينفذ عملًا (`python -m scripts.healthcheck analysis`). كل 30 ثانية، بمهلة 5 ثوانٍ وثلاث محاولات. لا يبدأ التطبيق قبل أن تصبح خدمة التحليل سليمة.
 - اضبط وكيل الشركة لإنهاء TLS، ومرّر `SOCIFY_HTTPS=1` و`SOCIFY_TRUSTED_HOSTS` الصحيحين إلى خدمة التطبيق.
 - Compose المرفق يستخدم HTTP على loopback. لا تعرضه مباشرة كإعداد TLS مكتمل.
 - التطبيق على شبكة داخلية لا تملك خروجًا افتراضيًا؛ سحب مصادر HTTPS يحتاج مسار خروج مصرحًا. دفع السجلات إلى موصل القضية لا يتطلب خروج التطبيق.
@@ -85,7 +86,7 @@ docker compose exec socify python -m scripts.bootstrap_team --email owner@exampl
 
 ## استقبال التنبيهات من SIEM وEDR
 
-- يضيف مدير الأمن السيبراني التكامل من صفحة الفريق: النوع والاسم والمصادقة (توقيع HMAC أو رمز API) وقاعدة الإنشاء التلقائي. يظهر عنوان الاستقبال، وسر التوقيع مرة واحدة.
+- يضيف مدير الأمن السيبراني التكامل من صفحة التكاملات: النوع والاسم والمصادقة (توقيع HMAC أو رمز API) وقاعدة الإنشاء التلقائي. يظهر عنوان الاستقبال، وسر التوقيع مرة واحدة.
 - الحدود: 1 MiB للطلب، و100 تنبيه للدفعة، والرد `202` بأرقام التنبيهات وحالة كل منها (`created` أو `grouped`). التوقيع الخاطئ يُعدّ بحد `SOCIFY_SOURCE_KEY_ATTEMPTS`.
 - التوقيع: `X-SOCify-Timestamp` بثواني Unix (خلال 5 دقائق)، و`X-SOCify-Signature: sha256=<hex>` لـHMAC-SHA256 بالسر على `<timestamp>.<body>`. الطلب الموقّع نفسه يُرفض إن تكرر (`409`).
 - المنصة تستقبل ولا تتصل: يجب أن يصل نظام المراقبة إلى عنوان SOCify عبر الوكيل.
@@ -176,7 +177,7 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 
 ### تعريف الموصلات
 
-- `SOCIFY_CONTAINMENT_CONNECTORS` في `.env`: قائمة `name:kind[:action+action]` مفصولة بفواصل، والنوع `wazuh` أو `microsoft` أو `webhook`، مثل `edge-fw:webhook,defender:microsoft,wazuh-lab:wazuh:block_indicator+isolate_host`. القائمة بلا أسرار؛ يقرؤها التطبيق ليعرض الموصلات على الفرق، وتحدد الإجراءات المسموحة لكل موصل إن ذُكرت.
+- `SOCIFY_CONTAINMENT_CONNECTORS` في `.env`: قائمة `name:kind[:action+action]` مفصولة بفواصل، والنوع `wazuh` أو `microsoft` أو `webhook`، مثل `edge-fw:webhook,defender:microsoft,wazuh-lab:wazuh:block_indicator+isolate_host`. القائمة بلا أسرار؛ يقرؤها التطبيق ليعرض الموصلات على الفرق، وتحدد الإجراءات المسموحة لكل موصل إن ذُكرت. موصل `wazuh` يلزمه ذكر إجراءاته (`wazuh-lab:wazuh:block_indicator+isolate_host`) لأن أوامره في `connectors.env` لا يراها إلا `egress`؛ بدونها يتوقف التطبيق عند التشغيل برسالة تذكر الإصلاح، ويرفض `egress` إجراءً مذكورًا بلا أمره. Microsoft Defender يحجر الملفات ببصمة SHA-1 فقط، فلا يقبل الطلب ولا المحاكاة بصمة SHA-256 للحجر عبره.
 - بيانات الاعتماد في ملف `connectors.env` بجوار `docker-compose.yml`. تقرؤه خدمة `egress` وحدها، والملف في `.gitignore`. كل متغير يبدأ بـ`SOCIFY_CONNECTOR_<NAME>_`، والاسم بأحرف كبيرة والشرطة فيه `_`:
 
 | النوع | المتغيرات |

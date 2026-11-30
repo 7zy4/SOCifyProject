@@ -1,0 +1,110 @@
+"""Every long-running service in the stack reports its health, and the ingress check needs no application code."""
+
+import http.server
+import json
+import re
+import subprocess  # nosec B404  # the health check script, with fixed arguments
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts import healthcheck
+from socify.worker_health import WORKER_NAMES
+
+ROOT = Path(__file__).parents[2]
+SCRIPT = ROOT / "scripts" / "healthcheck.py"
+READY = "http://127.0.0.1:5000/health/ready"
+
+
+def _stages() -> dict[str, str]:
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    parts = re.split(r"^FROM\s+\S+\s+AS\s+(\S+)\s*$", text, flags=re.M)
+    return {name: body for name, body in zip(parts[1::2], parts[2::2], strict=True)}
+
+
+def _healthcheck(stage: str) -> list[str] | None:
+    match = re.search(r"^HEALTHCHECK\s+(.*)$", _stages()[stage], flags=re.M)
+    if match is None or match.group(1).strip() == "NONE":
+        return None
+    return json.loads(match.group(1).split(" CMD ", 1)[1])
+
+
+@pytest.mark.parametrize("stage", ["runtime", "ingress"])
+def test_http_services_expose_their_port_and_check_readiness(stage):
+    assert re.search(r"^EXPOSE 5000$", _stages()[stage], flags=re.M), f"{stage} does not expose 5000"
+    assert _healthcheck(stage) == ["python", "/app/scripts/healthcheck.py", "http", READY]
+
+
+def test_ingress_carries_the_health_check_script_and_nothing_else_from_the_application():
+    copies = re.findall(r"^COPY\s+(?:--\S+\s+)*(\S+)\s+(\S+)$", _stages()["ingress"], flags=re.M)
+    assert ("scripts/healthcheck.py", "/app/scripts/healthcheck.py") in copies
+    assert {source for source, _ in copies} == {"deploy/nginx.conf", "scripts/healthcheck.py"}
+
+
+def test_every_compose_service_reports_health():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    unchecked = []
+    for name, service in compose["services"].items():
+        if "healthcheck" in service:
+            continue
+        build = service.get("build") or {}
+        target = build.get("target") if isinstance(build, dict) else None
+        if target is None or _healthcheck(target) is None:
+            unchecked.append(name)
+    assert unchecked == []
+
+
+def test_worker_choices_match_the_heartbeat_catalogue():
+    assert healthcheck.WORKER_CHOICES == WORKER_NAMES
+
+
+class _Ready(http.server.BaseHTTPRequestHandler):
+    status = 200
+
+    def do_GET(self):  # noqa: N802 - the http.server hook name
+        self.send_response(type(self).status)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def ready_server():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ready)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _run_isolated(url: str) -> int:
+    # -I: neither the repository nor the script's folder is importable, as in the ingress image, which has no SOCify code.
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), "http", url, "--timeout", "2"], timeout=20, check=False).returncode  # noqa: S603 # nosec B603
+
+
+def test_http_check_runs_without_the_application_and_follows_the_answer(ready_server):
+    url = f"http://127.0.0.1:{ready_server.server_address[1]}/health/ready"
+    _Ready.status = 200
+    assert _run_isolated(url) == 0
+    _Ready.status = 503
+    try:
+        assert _run_isolated(url) == 1
+    finally:
+        _Ready.status = 200
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1:5000/health/ready", "http://example.com/health/ready", "http://user@127.0.0.1:5000/", "file:///etc/passwd"])
+def test_http_check_refuses_anything_but_a_loopback_http_url(url):
+    assert healthcheck.check_http(url, 1) is False
+
+
+def test_http_check_reports_an_unreachable_service_as_unhealthy():
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ready) as closed:
+        port = closed.server_address[1]
+    assert healthcheck.check_http(f"http://127.0.0.1:{port}/health/ready", 1) is False

@@ -76,13 +76,16 @@ def test_threatfox_searches_exactly_and_keeps_only_this_address_for_ip_indicator
     transport = Recorder(
         (
             200,
-            {"query_status": "ok", "data": [{"ioc": "evil.example", "malware_printable": "Cobalt Strike", "threat_type": "botnet_cc", "confidence_level": 75}]},
+            {
+                "query_status": "ok",
+                "data": [{"ioc": "evil-example.com", "malware_printable": "Cobalt Strike", "threat_type": "botnet_cc", "confidence_level": 75}],
+            },
         )
     )
-    result = providers.lookup("threatfox", KEY, transport, "domain", "evil.example")
+    result = providers.lookup("threatfox", KEY, transport, "domain", "evil-example.com")
     call = transport.calls[0]
     assert call["method"] == "POST" and call["url"] == "https://threatfox-api.abuse.ch/api/v1/" and call["headers"]["Auth-Key"] == KEY
-    assert json.loads(call["body"]) == {"query": "search_ioc", "search_term": "evil.example", "exact_match": True}
+    assert json.loads(call["body"]) == {"query": "search_ioc", "search_term": "evil-example.com", "exact_match": True}
     assert result["summary"]["malware"] == ["Cobalt Strike"] and result["summary"]["confidence"] == 75
     loose = Recorder((200, {"query_status": "ok", "data": [{"ioc": "8.8.8.80:443"}, {"ioc": "8.8.8.8:443", "malware_printable": "AsyncRAT"}]}))
     assert providers.lookup("threatfox", KEY, loose, "ip", "8.8.8.8")["summary"]["malware"] == ["AsyncRAT"]
@@ -97,8 +100,8 @@ def test_urlhaus_and_malwarebazaar_send_form_queries():
     hosts = Recorder(
         (200, {"query_status": "ok", "url_count": 3, "urls": [{"url_status": "online", "threat": "malware_download", "tags": ["exe", "\u202eexe"]}]})
     )
-    result = providers.lookup("urlhaus", KEY, hosts, "domain", "evil.example")
-    assert hosts.calls[0]["url"] == "https://urlhaus-api.abuse.ch/v1/host/" and parse_qs(hosts.calls[0]["body"].decode()) == {"host": ["evil.example"]}
+    result = providers.lookup("urlhaus", KEY, hosts, "domain", "evil-example.com")
+    assert hosts.calls[0]["url"] == "https://urlhaus-api.abuse.ch/v1/host/" and parse_qs(hosts.calls[0]["body"].decode()) == {"host": ["evil-example.com"]}
     assert (
         result["summary"]["url_count"] == 3
         and result["summary"]["online"] == 1

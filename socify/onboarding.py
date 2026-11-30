@@ -127,7 +127,7 @@ def mark_onboarding_item(item: str):
         return error_response("ONBOARDING_ITEM_NOT_FOUND", "خطوة البدء غير معروفة", 404)
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or set(body) != {"done"} or not isinstance(body["done"], bool):
-        return error_response("INVALID_ONBOARDING_ITEM", "أرسل done بقيمة منطقية فقط", 422)
+        return error_response("INVALID_ONBOARDING_ITEM", "حدد إن كانت الخطوة منجزة (نعم أو لا)", 422)
     workspace, user_id = int(user["workspace_id"]), int(user["id"])
     with transaction():
         if body["done"]:

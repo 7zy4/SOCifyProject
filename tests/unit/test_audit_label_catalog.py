@@ -40,6 +40,7 @@ DYNAMIC = {
     ("__init__.py", "f'containment_{done}'"): {"containment_succeeded", "containment_rolled_back"},
     ("__init__.py", "f'containment_{operation}_queued'"): {"containment_execute_queued", "containment_rollback_queued"},
     ("__init__.py", "f'containment_{state}'"): {"containment_succeeded", "containment_failed", "containment_rolled_back", "containment_rollback_failed"},
+    ("__init__.py", "f'containment_{failed_state}'"): {"containment_failed", "containment_rollback_failed"},
     ("cases.py", "case_id"): set(),  # the case id argument of _history, not an event name
     ("teams.py", "case['id']"): set(),
     ("teams.py", "row['case_id']"): set(),
