@@ -79,7 +79,8 @@ def test_e2e_05_mfa_enrollment_login_backup_code_and_revoke(
     login_as("analyst")
     enrollment = client.post("/api/auth/mfa/enroll", json={"current_password": DEMO_LOGIN_VALUE})
     assert enrollment.status_code == 200
-    code = totp_code(enrollment.json["secret"], int(time.time()))
+    # The enrollment consumes its code (the previous window's), so the current window's code is fresh for the login below.
+    code = totp_code(enrollment.json["secret"], int(time.time()) - 30)
     verified = client.post("/api/auth/mfa/verify", json={"code": code})
     assert verified.status_code == 200
     assert len(verified.json["backup_codes"]) == 10

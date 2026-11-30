@@ -34,10 +34,18 @@ KINDS = ("wazuh", "microsoft", "webhook")
 # Rollbacks a connector kind cannot carry out itself: a person does them on the vendor's console. SOCify neither queues
 # nor simulates them (socify.containment.rollback), and the stored rollback plan says so.
 MANUAL_ROLLBACK = frozenset({("microsoft", "quarantine_artifact")})
+# Target types a connector kind accepts where it is narrower than the action: Microsoft Defender's StopAndQuarantineFile
+# takes a SHA-1 only. The request, the simulation and the live run all check this one table.
+KIND_TARGETS: dict[tuple[str, str], tuple[str, ...]] = {("microsoft", "quarantine_artifact"): ("sha1",)}
 
 
 def rollback_manual(kind: str, action: str) -> bool:
     return (kind, action) in MANUAL_ROLLBACK
+
+
+def targets_for(kind: str, action: str) -> tuple[str, ...]:
+    """The target types this connector kind can act on for ``action``."""
+    return KIND_TARGETS.get((kind, action), ACTIONS[action]["targets"])
 
 
 # Identifiers the remote system returns are placed in later URLs, so they are checked as strictly as user input.
@@ -186,6 +194,11 @@ def configs(environment: dict[str, str] | None = None) -> dict[str, ConnectorCon
             for action in ACTIONS
             if environment.get(prefix + f"{action.upper()}_AGENTS", "").strip()
         }
+        declared = _entries(environment)[name][1]
+        missing = [action for action in declared or () if action not in commands]
+        if missing:
+            # The app offers what the declaration lists; egress must be able to run every one of them.
+            raise RuntimeError(f"{prefix}{missing[0].upper()}_COMMAND is required: the wazuh connector {name} declares {missing[0]}")
         result[name] = ConnectorConfig(
             name, kind, user=value("USER"), password=value("PASSWORD"), commands=commands, rollback_commands=rollbacks, agents=agents, **common
         )
@@ -202,7 +215,7 @@ def run(config: ConnectorConfig, transport: Transport, request: dict[str, Any]) 
     ConnectorFailure with a stored code otherwise.
     """
     action, target_type, value = request["action"], request["target_type"], request["target_value"]
-    if action not in ACTIONS or target_type not in ACTIONS[action]["targets"] or not valid_target(target_type, value):
+    if action not in ACTIONS or target_type not in targets_for(config.kind, action) or not valid_target(target_type, value):
         raise ConnectorFailure("CONTAINMENT_TARGET_INVALID")
     host = request.get("host")
     if host is not None and not valid_target("host", host):

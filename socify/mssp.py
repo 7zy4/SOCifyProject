@@ -13,6 +13,7 @@ open and critical cases, missed response deadlines, regulatory deadlines and the
 """
 
 import hashlib
+import json
 import secrets
 import sqlite3
 from typing import Any
@@ -95,6 +96,22 @@ def link(connection: sqlite3.Connection, provider: int, tenant: int) -> None:
 # Sessions ----------------------------------------------------------------------------------------------------------
 
 
+def grant_active(delegate_user_id: int, owner: int) -> bool:
+    """Whether a linked account is backed now: its owner's home account is active, the client is still linked to the
+    provider, and a grant from that owner to this account has not been revoked."""
+    return (
+        get_db()
+        .execute(
+            "SELECT 1 FROM tenant_grants g JOIN users home ON home.id = g.user_id AND home.is_active = 1 AND home.delegate_of IS NULL "
+            "JOIN mssp_tenants t ON t.provider_workspace_id = g.provider_workspace_id AND t.tenant_workspace_id = g.tenant_workspace_id "
+            "WHERE g.delegate_user_id = ? AND g.user_id = ? AND g.revoked_at IS NULL",
+            (delegate_user_id, owner),
+        )
+        .fetchone()
+        is not None
+    )
+
+
 def delegate_allowed(user_row: Any) -> bool:
     """Whether a linked account may act now: its owner started this session and the grant is still active."""
     owner = user_row["delegate_of"]
@@ -102,17 +119,7 @@ def delegate_allowed(user_row: Any) -> bool:
         return True
     if session.get("mssp_home") != owner:
         return False
-    return (
-        get_db()
-        .execute(
-            "SELECT 1 FROM tenant_grants g JOIN users home ON home.id = g.user_id AND home.is_active = 1 "
-            "JOIN mssp_tenants t ON t.provider_workspace_id = g.provider_workspace_id AND t.tenant_workspace_id = g.tenant_workspace_id "
-            "WHERE g.delegate_user_id = ? AND g.user_id = ? AND g.revoked_at IS NULL",
-            (user_row["id"], owner),
-        )
-        .fetchone()
-        is not None
-    )
+    return grant_active(int(user_row["id"]), int(owner))
 
 
 def affiliations(user_ids: list[int]) -> dict[int, str]:
@@ -248,16 +255,38 @@ def return_home():
 # Command view ------------------------------------------------------------------------------------------------------
 
 
-def tenant_overview(workspace: int) -> dict[str, Any]:
-    """Counts that need attention in one client team; computed for a person holding a grant there."""
-    from .compliance import AUTO_SEVERITIES, _state, _virtual, deadlines, gate_history, settings
+def delegate_principal(grant: sqlite3.Row) -> dict[str, Any]:
+    """The grant's linked account as the client team sees it: its id, the client team, the granted role and that team's
+    policy for the role. Every count shown for the client is computed as this account would see it after switching."""
+    principal: dict[str, Any] = {"id": int(grant["delegate_user_id"]), "workspace_id": int(grant["tenant_workspace_id"]), "role": grant["role"]}
+    policy = (
+        get_db()
+        .execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (principal["workspace_id"], principal["role"]))
+        .fetchone()
+    )
+    if policy:
+        principal["role_permissions"] = json.loads(policy["permissions"])
+    return principal
 
+
+def tenant_overview(viewer: dict[str, Any]) -> dict[str, Any]:
+    """Counts that need attention in one client team, limited to what ``viewer`` (the linked account) may read there:
+    nothing without ``cases.read``, and only the cases it is a member of unless its role sees the whole team."""
+    from .compliance import AUTO_SEVERITIES, _state, _virtual, deadlines, gate_history, settings
+    from .operational import case_scope
+    from .security import has_permission
+
+    if not has_permission(viewer, "cases.read"):
+        return {"case_access": "none"}
+    workspace = int(viewer["workspace_id"])
+    scope, scope_args = case_scope(viewer)
     now = iso_now()
     open_cases = (
         get_db()
         .execute(
-            "SELECT * FROM incident_cases WHERE workspace_id = ? AND archived_at IS NULL AND status NOT IN ('closed', 'cancelled', 'false_positive') ORDER BY id DESC LIMIT 500",
-            (workspace,),
+            "SELECT c.* FROM incident_cases c WHERE c.workspace_id = ? AND c.archived_at IS NULL "
+            f"AND c.status NOT IN ('closed', 'cancelled', 'false_positive'){scope} ORDER BY c.id DESC LIMIT 500",  # nosec B608  # scope is fixed SQL with bound values
+            (workspace, *scope_args),
         )
         .fetchall()
     )
@@ -276,8 +305,9 @@ def tenant_overview(workspace: int) -> dict[str, Any]:
     load: dict[str, int] = {}
     for row in get_db().execute(
         "SELECT socify_user_name(u.name,u.name_ar,u.name_en) AS name, COUNT(*) AS total FROM incident_cases c JOIN users u ON u.id = c.assignee "
-        "WHERE c.workspace_id = ? AND c.archived_at IS NULL AND c.status NOT IN ('closed', 'cancelled', 'false_positive') GROUP BY u.id ORDER BY total DESC LIMIT 5",
-        (workspace,),
+        f"WHERE c.workspace_id = ? AND c.archived_at IS NULL AND c.status NOT IN ('closed', 'cancelled', 'false_positive'){scope} "  # nosec B608  # fixed SQL
+        "GROUP BY u.id ORDER BY total DESC LIMIT 5",
+        (workspace, *scope_args),
     ):
         load[row["name"]] = row["total"]
     critical = [
@@ -286,6 +316,8 @@ def tenant_overview(workspace: int) -> dict[str, Any]:
         if case["severity"] in {"critical", "high"}
     ][:5]
     return {
+        # "team": every open case in the client team; "member": only the cases this account is a member of.
+        "case_access": "member" if scope else "team",
         "open_cases": len(open_cases),
         "critical_cases": sum(1 for case in open_cases if case["severity"] == "critical"),
         "high_cases": sum(1 for case in open_cases if case["severity"] == "high"),
@@ -308,7 +340,7 @@ def overview():
                     "workspace_id": row["tenant_workspace_id"],
                     "name": row["tenant_name"],
                     "role": row["role"],
-                    **tenant_overview(int(row["tenant_workspace_id"])),
+                    **tenant_overview(delegate_principal(row)),
                 }
                 for row in grants
             ],
@@ -374,6 +406,7 @@ def grant_create():
         or set(data) != {"tenant_workspace_id", "user_id", "role"}
         or type(data["tenant_workspace_id"]) is not int
         or type(data["user_id"]) is not int
+        or not isinstance(data["role"], str)
         or data["role"] not in GRANT_ROLES
     ):
         return error_response("INVALID_TENANT_GRANT", "حدد العميل والعضو والدور", 422)
@@ -469,7 +502,8 @@ def grant_revoke(grant_id: int):
 def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", reason: str | None = None) -> dict[str, int]:
     """End a grant now: the linked account is deactivated and every session it has is ended, recorded in both teams.
 
-    ``origin`` says who ended it: the provider's manager, or the client team's own manager withdrawing the access. The
+    ``origin`` says who ended it: the provider's manager ("provider"), the provider deactivating the member themselves
+    ("member_deactivated"), or the client team's own manager withdrawing the access ("client"). The
     client's manager hands the account's work over before withdrawing it (socify.teams); the provider cannot, since the
     work lives in the client team. So a provider revoke counts what the account still holds there, records it, and tells
     the client team's own managers, so no case, task or escalation is left with nobody. Returns that count."""
@@ -488,7 +522,7 @@ def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", r
         details["open_work"] = open_work
     record_audit(get_db(), "revoke", "mssp_tenant", tenant, details=details, actor=actor, workspace=grant["provider_workspace_id"])
     record_audit(get_db(), "revoke", "mssp_tenant", tenant, details=details, actor=actor, workspace=tenant)
-    if origin == "provider" and any(open_work.values()):
+    if origin != "client" and any(open_work.values()):
         from .notifications import notify
 
         name = get_db().execute("SELECT socify_user_name(name, name_ar, name_en) FROM users WHERE id = ?", (delegate,)).fetchone()[0]
@@ -500,6 +534,22 @@ def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", r
             detail={"member": str(name or ""), **{key: str(value) for key, value in open_work.items()}},
         )
     return open_work
+
+
+def revoke_member_grants(user_id: int, actor: int | None, reason: str | None) -> int:
+    """A provider member deactivated in their home team: every grant they hold ends as a provider revoke would (both
+    teams' audits, the client's managers told about work left open), and any linked account of theirs still active is
+    stopped with its sessions. Runs inside the deactivation's transaction, so it all happens or none of it does."""
+    grants = get_db().execute("SELECT * FROM tenant_grants WHERE user_id = ? AND revoked_at IS NULL ORDER BY id", (user_id,)).fetchall()
+    for grant in grants:
+        revoke(grant, actor, origin="member_deactivated", reason=reason)
+    now = iso_now()
+    get_db().execute(
+        "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'owner_deactivated' WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE delegate_of = ?)",
+        (now, user_id),
+    )
+    get_db().execute("UPDATE users SET is_active = 0 WHERE delegate_of = ? AND is_active = 1", (user_id,))
+    return len(grants)
 
 
 def revoke_delegate(delegate_user_id: int, actor: int | None, reason: str | None) -> int:

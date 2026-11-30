@@ -26,7 +26,7 @@ from flask import Blueprint, current_app, jsonify, request
 from ..audit import record_audit
 from ..db import get_db, inserted_id, transaction
 from ..security import actor_id, current_user, error_response, has_permission, login_required, require_permission, workspace_id
-from ..timeutils import iso_now
+from ..timeutils import iso_now, parse_timestamp, utc_now
 from ..validation import ValidationError
 from . import connectors
 
@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 MANAGER_ROLES = {"soc_manager", "admin"}
 CRITICAL = {"high", "critical"}
+CLOSED_STATUSES = frozenset({"closed", "cancelled"})
+# An approved order (or a rollback) that has no outbox message this long after the decision lost it on the way.
+DISPATCH_GRACE_SECONDS = 300
 STATES = ("pending_approval", "rejected", "cancelled", "approved", "executing", "succeeded", "failed", "rolling_back", "rolled_back", "rollback_failed")
 
 SCHEMA = """
@@ -137,6 +140,8 @@ def team_connectors(workspace: int) -> list[dict[str, Any]]:
                 "name": name,
                 "kind": declared["kind"],
                 "actions": list(declared["actions"]),
+                # Per action, the target types this connector kind takes (Defender quarantines by SHA-1 only).
+                "targets": {action: list(connectors.targets_for(declared["kind"], action)) for action in declared["actions"] if action in connectors.ACTIONS},
                 "enabled": bool(row["enabled"]) if row else False,
                 "dry_run": bool(row["dry_run"]) if row else True,
             }
@@ -263,6 +268,12 @@ def _view(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _case_locked(case_id: int) -> bool:
+    """Read inside a write transaction: a closed, cancelled or archived case takes no new containment step."""
+    row = get_db().execute("SELECT status, archived_at FROM incident_cases WHERE id = ?", (case_id,)).fetchone()
+    return row is None or row["status"] in CLOSED_STATUSES or row["archived_at"] is not None
+
+
 def _case(case_id: int):
     from ..cases import _case_row
     from ..notifications import _sees_case
@@ -295,7 +306,7 @@ def request_action(case_id: int):
     case = _case(case_id)
     if case is None:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] in {"closed", "cancelled"}:
+    if case["status"] in CLOSED_STATUSES:
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
     data = request.get_json(silent=True)
     allowed = {"action", "connector", "target_type", "target_value", "host", "record_id", "reason"}
@@ -303,6 +314,9 @@ def request_action(case_id: int):
         if not isinstance(data, dict) or set(data) - allowed:
             raise ValidationError("حقول غير معروفة في طلب الاحتواء")
         action, connector_name, target_type = data.get("action"), data.get("connector"), data.get("target_type")
+        # Types first: a list or object here must be a 422, never an unhashable lookup.
+        if not all(isinstance(value, str) for value in (action, connector_name, target_type)):
+            raise ValidationError("الإجراء أو نوع الهدف غير مدعوم")
         if action not in connectors.ACTIONS or target_type not in connectors.ACTIONS[action]["targets"]:
             raise ValidationError("الإجراء أو نوع الهدف غير مدعوم")
         target_value = _text(data.get("target_value"), 2000, 1, "اكتب قيمة الهدف (حتى 2000 محرف)")
@@ -316,16 +330,19 @@ def request_action(case_id: int):
         elif host is not None:
             raise ValidationError("اسم الجهاز لا يُطلب إلا للحجر")
         reason = _text(data.get("reason"), 1000, 10, "اكتب سبب الطلب (10 محارف على الأقل)")
+        record_id = data.get("record_id")
+        if record_id is not None and (type(record_id) is not int or not 1 <= record_id <= 9223372036854775807):
+            raise ValidationError("السجل المختار غير صالح")
     except ValidationError as exc:
         return error_response("INVALID_CONTAINMENT_REQUEST", exc.public_message, 422)
-    if data.get("record_id") is not None:
+    if record_id is not None:
         # A chosen record must be the target itself, so a low-importance record cannot stand in for a critical asset.
         chosen = (
             get_db()
-            .execute("SELECT id, payload FROM autopsy_records WHERE id = ? AND case_id = ? AND kind IN ('asset', 'indicator')", (data["record_id"], case_id))
+            .execute("SELECT id, payload FROM autopsy_records WHERE id = ? AND case_id = ? AND kind IN ('asset', 'indicator')", (record_id, case_id))
             .fetchone()
         )
-        if chosen is None or type(data["record_id"]) is not int:
+        if chosen is None:
             return error_response("RECORD_NOT_FOUND", "الأصل أو المؤشر غير موجود في القضية", 404)
         payload = json.loads(chosen["payload"])
         if str(payload.get("name") or payload.get("value") or "").lower() != target_value.lower():
@@ -334,9 +351,15 @@ def request_action(case_id: int):
     # The connector, the open-request check and the insert share one write transaction: two requests sent at once for the
     # same target cannot both pass, and a connector switched off meanwhile is seen.
     with transaction():
+        # The case may have been closed between the first read and this write.
+        if _case_locked(case_id):
+            return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         connector = next((entry for entry in team_connectors(workspace_id()) if entry["name"] == connector_name), None)
         if connector is None or not connector["enabled"] or action not in connector["actions"]:
             return error_response("CONNECTOR_UNAVAILABLE", "الموصل غير مفعّل للفريق أو لا يدعم هذا الإجراء", 409)
+        if target_type not in connectors.targets_for(connector["kind"], action):
+            # Checked before anything is queued or simulated: a simulation must never record what the live run refuses.
+            return error_response("CONTAINMENT_TARGET_UNSUPPORTED", "هذا الموصل لا ينفذ الإجراء على هذا النوع من الأهداف؛ اختر نوع هدف يدعمه", 422)
         duplicate = (
             get_db()
             .execute(
@@ -431,7 +454,14 @@ def cancel_action(action_id: int):
 @login_required
 def decide(action_id: int):
     """Approve (and start) or reject a request. Never by its requester; a password re-check for high or critical assets."""
-    from ..auth import _password_matches, _reauthentication_blocked, _reauthentication_failed, _reauthentication_limited, _record_reauthentication
+    from ..auth import (
+        _password_matches,
+        _reauthentication_blocked,
+        _reauthentication_failed,
+        _reauthentication_limited,
+        _record_reauthentication,
+        step_up_account,
+    )
 
     user = current_user() or {}
     row = _owned(action_id)
@@ -442,7 +472,12 @@ def decide(action_id: int):
     if row["requested_by"] == user["id"]:
         return error_response("CONTAINMENT_SELF_APPROVAL", "لا يعتمد صاحب الطلب طلبه؛ يلزم مدير آخر", 403)
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or set(data) - {"decision", "reason", "current_password"} or data.get("decision") not in {"approve", "reject"}:
+    if (
+        not isinstance(data, dict)
+        or set(data) - {"decision", "reason", "current_password"}
+        or not isinstance(data.get("decision"), str)
+        or data["decision"] not in {"approve", "reject"}
+    ):
         return error_response("INVALID_CONTAINMENT_DECISION", "اختر الاعتماد أو الرفض", 422)
     try:
         reason = _text(data.get("reason"), 1000, 3 if data["decision"] == "reject" else 0)
@@ -452,15 +487,18 @@ def decide(action_id: int):
     importance = _importance(row)
     verified = False
     if approve and importance in CRITICAL:
-        if _reauthentication_blocked(user["id"]):
-            return _reauthentication_limited(user["id"])
-        stored = get_db().execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
-        if not _password_matches(data.get("current_password"), stored["password_hash"] if stored else None):
-            return _reauthentication_failed(user["id"], "REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
-        _record_reauthentication(user["id"], True)
+        # A linked MSSP manager confirms with the password of their own (home) account, while its grant stands.
+        account, stored = step_up_account(user)
+        if _reauthentication_blocked(account):
+            return _reauthentication_limited(account)
+        if not _password_matches(data.get("current_password"), stored):
+            return _reauthentication_failed(account, "REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
+        _record_reauthentication(account, True)
         verified = True
     now = iso_now()
     with transaction():
+        if _case_locked(int(row["case_id"])):
+            return error_response("CASE_CLOSED", "القضية مغلقة؛ لا يُعتمد أو يُرفض طلب فيها. يمكن إلغاء الطلب", 409)
         # Read again inside the write transaction: the asset's importance and the team's connector as they stand at
         # the decision, not as they stood before the password check.
         importance = _importance(row)
@@ -489,8 +527,11 @@ def decide(action_id: int):
         from ..notifications import notify
 
         notify([row["requested_by"]], "containment_decided", workspace=workspace_id(), case_id=int(row["case_id"]), actor=user["id"])
-        if target == "approved":
-            _start(_row(action_id), "execute")
+        if target == "approved" and dry_run:
+            _simulate(_row(action_id), "execute")
+    if target == "approved" and not dry_run:
+        # Only after the approval is committed does the order go to the outbox (its own database).
+        _dispatch(action_id, "execute")
     return jsonify({"action": _view(_row(action_id))})
 
 
@@ -516,6 +557,8 @@ def rollback(action_id: int):
     if connectors.rollback_manual(declared["kind"], row["action"]):
         return error_response("CONTAINMENT_ROLLBACK_MANUAL", "لا يتراجع هذا الموصل عن هذا الإجراء؛ نفّذ التراجع يدويًا من منصة المورد", 409)
     with transaction():
+        if _case_locked(int(row["case_id"])):
+            return error_response("CASE_CLOSED", "القضية مغلقة؛ أعد فتحها قبل التراجع عن الإجراء", 409)
         # The rollback runs through the connector as the team has it now.
         connector = next((item for item in team_connectors(int(row["workspace_id"])) if item["name"] == row["connector"]), None)
         if connector is None or not connector["enabled"]:
@@ -538,7 +581,10 @@ def rollback(action_id: int):
         if changed != 1:
             return error_response("CONTAINMENT_STATE_CONFLICT", "التراجع متاح لإجراء نُفذ بنجاح فقط", 409)
         _trail(int(row["case_id"]), action_id, "containment_rollback_requested", {"reason": reason})
-        _start(_row(action_id), "rollback")
+        if row["dry_run"]:
+            _simulate(_row(action_id), "rollback")
+    if not row["dry_run"]:
+        _dispatch(action_id, "rollback")
     return jsonify({"action": _view(_row(action_id))})
 
 
@@ -560,34 +606,119 @@ def _request_body(row: sqlite3.Row, operation: str) -> dict[str, Any]:
     }
 
 
-def _start(row: sqlite3.Row, operation: str) -> None:
-    """Inside the decision's transaction: simulate a dry run at once, or hand a real one to the egress service."""
+def _simulate(row: sqlite3.Row, operation: str) -> None:
+    """Inside the decision's transaction: a dry run is recorded at once with exactly what would have been sent."""
     body = _request_body(row, operation)
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     now = iso_now()
-    if row["dry_run"]:
-        done = "rolled_back" if operation == "rollback" else "succeeded"
-        reference = json.dumps({"simulated": True, "would_send": {key: body[key] for key in ("operation", "action", "target_type", "target_value", "host")}})
-        if operation == "rollback":
-            get_db().execute("UPDATE containment_actions SET state = ?, rolled_back_at = ?, updated_at = ? WHERE id = ?", (done, now, now, row["id"]))
-        else:
-            get_db().execute(
-                "UPDATE containment_actions SET state = ?, request_sha256 = ?, reference = ?, executed_at = ?, updated_at = ? WHERE id = ?",
-                (done, digest, reference, now, now, row["id"]),
-            )
-        _trail(int(row["case_id"]), int(row["id"]), f"containment_{done}", {"dry_run": True, "request_sha256": digest})
-        return
+    done = "rolled_back" if operation == "rollback" else "succeeded"
+    reference = json.dumps({"simulated": True, "would_send": {key: body[key] for key in ("operation", "action", "target_type", "target_value", "host")}})
+    if operation == "rollback":
+        get_db().execute("UPDATE containment_actions SET state = ?, rolled_back_at = ?, updated_at = ? WHERE id = ?", (done, now, now, row["id"]))
+    else:
+        get_db().execute(
+            "UPDATE containment_actions SET state = ?, request_sha256 = ?, reference = ?, executed_at = ?, updated_at = ? WHERE id = ?",
+            (done, digest, reference, now, now, row["id"]),
+        )
+    _trail(int(row["case_id"]), int(row["id"]), f"containment_{done}", {"dry_run": True, "request_sha256": digest})
+
+
+DISPATCH = {
+    # operation: (state while waiting for the outbox message, outbox column, state once queued, state when it cannot be queued)
+    "execute": ("approved", "outbox_id", "executing", "failed"),
+    "rollback": ("rolling_back", "rollback_outbox_id", "rolling_back", "rollback_failed"),
+}
+
+
+def _dispatch(action_id: int, operation: str) -> None:
+    """After the decision is committed: write the order to the outbox, then link it to the action. The outbox is a
+    separate database that commits on its own, so it is never written inside SOCify's transaction: a decision rolled
+    back can then never leave an order behind it. An order that cannot be queued fails the action at once (recorded
+    and notified); one lost between the two writes is found again, or failed, by sync_results."""
     from ..outbox import enqueue
 
-    message = enqueue(int(row["workspace_id"]), "containment", row["connector"], body)
-    if message is None:
-        raise ValidationError("الإرسال الخارجي معطّل")
-    column, state = ("rollback_outbox_id", "rolling_back") if operation == "rollback" else ("outbox_id", "executing")
-    get_db().execute(
-        f"UPDATE containment_actions SET state = ?, {column} = ?, request_sha256 = COALESCE(?, request_sha256), updated_at = ? WHERE id = ?",  # nosec B608  # fixed column names
-        (state, message, digest if operation == "execute" else None, now, row["id"]),
+    waiting, column, queued_state, failed_state = DISPATCH[operation]
+    row = _row(action_id)
+    if row["state"] != waiting or row[column] is not None or row["dry_run"]:
+        return
+    body = _request_body(row, operation)
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    try:
+        message = enqueue(int(row["workspace_id"]), "containment", row["connector"], body)
+    except (sqlite3.Error, OSError, ValueError):
+        logger.exception("containment: action %s could not be queued", action_id)
+        message = None
+    with transaction():
+        if message is None:
+            _fail_dispatch(row, operation, "CONTAINMENT_QUEUE_FAILED")
+            return
+        _link_dispatch(row, operation, message, digest)
+
+
+def _link_dispatch(row: sqlite3.Row, operation: str, message: int, digest: str | None) -> bool:
+    waiting, column, queued_state, _ = DISPATCH[operation]
+    now = iso_now()
+    linked = (
+        get_db()
+        .execute(
+            f"UPDATE containment_actions SET state = ?, {column} = ?, request_sha256 = COALESCE(?, request_sha256), updated_at = ? "  # nosec B608  # fixed column names
+            f"WHERE id = ? AND state = ? AND {column} IS NULL",
+            (queued_state, message, digest if operation == "execute" else None, now, row["id"], waiting),
+        )
+        .rowcount
     )
-    _trail(int(row["case_id"]), int(row["id"]), f"containment_{operation}_queued", {"outbox_id": message, "request_sha256": digest})
+    if linked == 1:
+        _trail(int(row["case_id"]), int(row["id"]), f"containment_{operation}_queued", {"outbox_id": message, "request_sha256": digest})
+    return linked == 1
+
+
+def _fail_dispatch(row: sqlite3.Row, operation: str, code: str) -> None:
+    waiting, column, _, failed_state = DISPATCH[operation]
+    now = iso_now()
+    failed = (
+        get_db()
+        .execute(
+            f"UPDATE containment_actions SET state = ?, error_code = ?, updated_at = ? WHERE id = ? AND state = ? AND {column} IS NULL",  # nosec B608  # fixed column names
+            (failed_state, code, now, row["id"], waiting),
+        )
+        .rowcount
+    )
+    if failed == 1:
+        _trail(int(row["case_id"]), int(row["id"]), f"containment_{failed_state}", {"error_code": code}, "failure")
+        from ..notifications import notify
+
+        notify([row["requested_by"], row["decided_by"]], "containment_completed", workspace=int(row["workspace_id"]), case_id=int(row["case_id"]))
+
+
+def _reconcile_dispatch(connection: sqlite3.Connection, workspace: int) -> int:
+    """Live actions approved (or rolling back) with no outbox message linked: link the message if the outbox has it,
+    or fail the action once the grace period has passed, so nothing waits for ever on an order that was never sent."""
+    rows = (
+        get_db()
+        .execute(
+            "SELECT * FROM containment_actions WHERE workspace_id = ? AND dry_run = 0 AND ((state = 'approved' AND outbox_id IS NULL) "
+            "OR (state = 'rolling_back' AND rollback_outbox_id IS NULL))",
+            (workspace,),
+        )
+        .fetchall()
+    )
+    changed = 0
+    for row in rows:
+        operation = "execute" if row["state"] == "approved" else "rollback"
+        found = connection.execute(
+            "SELECT id FROM outbox_messages WHERE workspace_id = ? AND kind = 'containment' AND json_extract(payload, '$.action_id') = ? "
+            "AND json_extract(payload, '$.operation') = ? ORDER BY id DESC LIMIT 1",
+            (workspace, row["id"], operation),
+        ).fetchone()
+        with transaction():
+            if found is not None:
+                # The same request hash the normal path records: the body is rebuilt from the same row.
+                digest = hashlib.sha256(json.dumps(_request_body(row, operation), sort_keys=True).encode()).hexdigest()
+                changed += int(_link_dispatch(row, operation, int(found["id"]), digest))
+            elif (utc_now() - parse_timestamp(row["updated_at"])).total_seconds() > DISPATCH_GRACE_SECONDS:
+                _fail_dispatch(row, operation, "CONTAINMENT_QUEUE_LOST")
+                changed += 1
+    return changed
 
 
 def sync_results() -> int:
@@ -596,14 +727,25 @@ def sync_results() -> int:
         return 0
     from ..outbox import connect_outbox
 
-    pending = (
-        get_db().execute("SELECT * FROM containment_actions WHERE workspace_id = ? AND state IN ('executing', 'rolling_back')", (workspace_id(),)).fetchall()
+    rows = (
+        get_db()
+        .execute(
+            "SELECT * FROM containment_actions WHERE workspace_id = ? AND (state IN ('executing', 'rolling_back') OR (state = 'approved' AND dry_run = 0))",
+            (workspace_id(),),
+        )
+        .fetchall()
     )
-    if not pending:
+    if not rows:
         return 0
     connection = connect_outbox(str(current_app.config["OUTBOX_DATABASE"]))
     changed = 0
     try:
+        unlinked = any(
+            (row["state"] == "approved" and row["outbox_id"] is None) or (row["state"] == "rolling_back" and row["rollback_outbox_id"] is None) for row in rows
+        )
+        if unlinked:
+            changed += _reconcile_dispatch(connection, workspace_id())
+        pending = [row for row in rows if (row["state"] == "executing" and row["outbox_id"]) or (row["state"] == "rolling_back" and row["rollback_outbox_id"])]
         for row in pending:
             message_id = row["rollback_outbox_id"] if row["state"] == "rolling_back" else row["outbox_id"]
             message = connection.execute("SELECT status, last_error FROM outbox_messages WHERE id = ?", (message_id,)).fetchone()

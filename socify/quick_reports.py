@@ -578,7 +578,7 @@ def acknowledge_escalated_report(case_id: int):
         return error_response("INVALID_JSON", "يلزم إرسال كائن JSON صالح", 400)
     decision = str(body.get("decision") or "").strip().lower()
     if decision not in MANAGER_DECISIONS:
-        return error_response("INVALID_DECISION", "القرار يجب أن يكون approved أو needs_followup أو closed", 422)
+        return error_response("INVALID_DECISION", "اختر قرار المدير: اعتماد أو طلب متابعة أو إغلاق", 422)
     comment = str(body.get("comment") or "").strip()
     if len(comment) > 500:
         return error_response("INVALID_COMMENT", "تعليق المدير يجب ألا يتجاوز 500 محرف", 422)

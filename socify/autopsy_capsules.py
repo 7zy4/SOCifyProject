@@ -681,7 +681,7 @@ def import_case_capsule():
     request.max_content_length = MAX_ARCHIVE + 65536
     upload = request.files.get("file")
     if not upload or set(request.files) != {"file"} or request.form:
-        return error_response("INVALID_CAPSULE", "أرفق ملف ZIP واحدًا في حقل file", 422)
+        return error_response("INVALID_CAPSULE", "أرفق ملف ZIP واحدًا لحزمة القضية", 422)
     content = upload.stream.read(MAX_ARCHIVE + 1)
     try:
         manifest, data, files = inspect_capsule(content)

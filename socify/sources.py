@@ -400,7 +400,7 @@ def _source_payload(require_all: bool = True) -> tuple[dict[str, Any] | None, ob
         result["credential"] = credential
     if "is_active" in data:
         if not isinstance(data["is_active"], bool):
-            return None, error_response("INVALID_SOURCE_STATE", "is_active يجب أن تكون قيمة منطقية", 422)
+            return None, error_response("INVALID_SOURCE_STATE", "حدد حالة المصدر: مفعّل أو موقوف", 422)
         result["is_active"] = data["is_active"]
     if "default_case_id" in data:
         cid = data["default_case_id"]
@@ -409,7 +409,7 @@ def _source_payload(require_all: bool = True) -> tuple[dict[str, Any] | None, ob
         result["default_case_id"] = cid
     if "generate_ingest_key" in data:
         if not isinstance(data["generate_ingest_key"], bool):
-            return None, error_response("INVALID_SOURCE_STATE", "generate_ingest_key يجب أن تكون قيمة منطقية", 422)
+            return None, error_response("INVALID_SOURCE_STATE", "حدد إن كان يلزم إنشاء مفتاح استقبال جديد (نعم أو لا)", 422)
         result["generate_ingest_key"] = data["generate_ingest_key"]
     return result, None
 

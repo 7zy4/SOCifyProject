@@ -207,7 +207,13 @@ def create_token():
     name, scopes, days = data.get("name"), data.get("scopes"), data.get("expires_in_days", 90)
     if not isinstance(name, str) or not 3 <= len(name.strip()) <= 100 or any(ord(char) < 32 for char in name):
         return error_response("INVALID_TOKEN_REQUEST", "اسم الرمز من 3 إلى 100 محرف", 422)
-    if not isinstance(scopes, list) or not scopes or len(set(scopes)) != len(scopes) or not set(scopes) <= set(SCOPES):
+    if (
+        not isinstance(scopes, list)
+        or not scopes
+        or not all(isinstance(scope, str) for scope in scopes)
+        or len(set(scopes)) != len(scopes)
+        or not set(scopes) <= set(SCOPES)
+    ):
         return error_response("INVALID_TOKEN_REQUEST", "اختر نطاقًا واحدًا على الأقل من النطاقات المعروفة", 422)
     if type(days) is not int or not 1 <= days <= 365:
         return error_response("INVALID_TOKEN_REQUEST", "مدة صلاحية الرمز من يوم إلى 365 يومًا", 422)

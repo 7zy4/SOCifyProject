@@ -27,7 +27,6 @@ from .security import (
     matching_totp_counter,
     password_error,
     require_permission,
-    verify_totp,
 )
 from .timeutils import iso_now, parse_timestamp, utc_now
 
@@ -210,6 +209,27 @@ def _record_attempt(email: str, ip_address: str, succeeded: bool) -> None:
         "INSERT INTO login_attempts (identifier_hash, ip_address, succeeded, occurred_at) VALUES (?, ?, ?, ?)",
         (_identifier_hash(email), ip_address, 1 if succeeded else 0, iso_now()),
     )
+
+
+def step_up_account(user: dict[str, Any]) -> tuple[int, str | None]:
+    """Whose password a step-up re-check verifies, and its hash: the person's own account. A linked MSSP account has no
+    usable password of its own; its owner proves themselves with their home account's password, accepted only while
+    that account is active and the grant behind the linked account still stands. Failures count against the home
+    account, the one whose password is being tried."""
+    if not user.get("delegate_of"):
+        row = get_db().execute("SELECT password_hash FROM users WHERE id = ? AND is_active = 1", (user["id"],)).fetchone()
+        return int(user["id"]), row["password_hash"] if row else None
+    home = int(user["delegate_of"])
+    row = (
+        get_db()
+        .execute(
+            "SELECT home.password_hash FROM users home JOIN tenant_grants g ON g.user_id = home.id "
+            "WHERE home.id = ? AND home.is_active = 1 AND home.delegate_of IS NULL AND g.delegate_user_id = ? AND g.revoked_at IS NULL",
+            (home, user["id"]),
+        )
+        .fetchone()
+    )
+    return home, row["password_hash"] if row else None
 
 
 def _reauthentication_identity(user_id: int) -> str:
@@ -728,32 +748,48 @@ def mfa_status():
 @auth_api.post("/api/auth/mfa/verify")
 @login_required
 def mfa_verify():
+    """Finish an enrollment started with the password (``mfa/enroll``): the first valid code turns MFA on and issues the
+    recovery codes, once. With MFA already on this is refused, so a session alone (no password, no fresh code) can never
+    replace the recovery codes; the code used here is consumed, so it cannot open a session afterwards either."""
     if _active_user().get("delegate_of"):
         return _delegate_account_refused()
+    if _reauthentication_blocked(actor_id()):
+        return _reauthentication_limited(actor_id())
     identity, address = f"mfa-verification:{actor_id()}", request.remote_addr or "unknown"
     if _rate_limited(identity, address):
         return error_response("RATE_LIMITED", "محاولات تحقق كثيرة؛ انتظر ثم أعد المحاولة", 429)
     code = _payload().get("code")
-    enrollment = get_db().execute("SELECT secret_ciphertext FROM mfa_enrollments WHERE user_id = ?", (actor_id(),)).fetchone()
+    enrollment = get_db().execute("SELECT secret_ciphertext, enabled FROM mfa_enrollments WHERE user_id = ?", (actor_id(),)).fetchone()
     if not enrollment or not isinstance(code, str):
         return error_response("MFA_ENROLLMENT_NOT_FOUND", "ابدأ إعداد المصادقة أولًا", 404)
+    if enrollment["enabled"]:
+        return error_response("MFA_ALREADY_ENABLED", "المصادقة متعددة العوامل مفعّلة؛ لا تُصدر رموز استرداد جديدة من هنا", 409)
     try:
         secret = decrypt_secret(enrollment["secret_ciphertext"])
     except ValueError:
         return error_response("MFA_KEY_MISMATCH", "تعذر فك إعداد المصادقة. أعد التسجيل", 409)
-    if not verify_totp(secret, code):
+    counter = matching_totp_counter(secret, code.strip())
+    if counter is None:
         _record_attempt(identity, address, False)
         record_audit(get_db(), "verify", "mfa", actor_id(), "denied")
-        return error_response("INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 422)
+        return _reauthentication_failed(actor_id(), "INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 422)
     codes = [secrets.token_hex(16).upper() for _ in range(10)]
-    _record_attempt(identity, address, True)
     with transaction():
-        get_db().execute("UPDATE mfa_enrollments SET enabled = 1, verified_at = ?, updated_at = ? WHERE user_id = ?", (iso_now(), iso_now(), actor_id()))
+        # Enabled only from the pending state and only with a code newer than any already used: two verifications sent
+        # at once, or a replayed code, cannot issue a second set of recovery codes.
+        enabled = get_db().execute(
+            "UPDATE mfa_enrollments SET enabled = 1, verified_at = ?, updated_at = ?, last_totp_counter = ? "
+            "WHERE user_id = ? AND enabled = 0 AND (last_totp_counter IS NULL OR last_totp_counter < ?)",
+            (iso_now(), iso_now(), counter, actor_id(), counter),
+        )
+        if enabled.rowcount != 1:
+            return error_response("MFA_ALREADY_ENABLED", "المصادقة متعددة العوامل مفعّلة؛ لا تُصدر رموز استرداد جديدة من هنا", 409)
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (actor_id(),))
         get_db().executemany(
             "INSERT INTO mfa_backup_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)",
             [(actor_id(), hash_recovery_code(item), iso_now()) for item in codes],
         )
+        _record_attempt(identity, address, True)
         record_audit(get_db(), "enabled", "mfa", actor_id())
     return jsonify({"message": "تم تفعيل المصادقة متعددة العوامل", "backup_codes": codes})
 
@@ -813,19 +849,8 @@ def users_list():
 @auth_api.patch("/api/admin/users/<int:user_id>")
 @require_permission("users.manage")
 def update_user(user_id: int):
-    row = (
-        get_db()
-        .execute("SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, int(_active_user()["workspace_id"])))
-        .fetchone()
-    )
-    if not row:
-        return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
+    workspace = int(_active_user()["workspace_id"])
     data = _payload()
-    if row["delegate_of"] is not None and ("role" in data or data.get("is_active") is True):
-        # A linked MSSP account's role and activation follow the provider's grant only; withdrawing it is allowed below.
-        from .teams import DELEGATE_ROLE_MESSAGE
-
-        return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
     updates: dict[str, Any] = {}
     if "role" in data:
         # The roles the team page offers plus the administrator role; a retired role (instructor) is never given again.
@@ -840,15 +865,25 @@ def update_user(user_id: int):
         if user_id == actor_id() and not data["is_active"]:
             return error_response("SELF_DISABLE_DENIED", "لا يمكن تعطيل حساب الجلسة الحالية", 409)
         updates["is_active"] = 1 if data["is_active"] else 0
-    if not updates:
-        return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
     assignments = ", ".join(f"{field} = ?" for field in updates)
     with transaction():
+        # Read inside the write transaction: the checks below (last manager, linked account, open work) are made on the
+        # account as it is when the change is written, not as another request left it a moment earlier.
+        row = get_db().execute("SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, workspace)).fetchone()
+        if not row:
+            return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
+        if row["delegate_of"] is not None and ("role" in data or data.get("is_active") is True):
+            # A linked MSSP account's role and activation follow the provider's grant only; withdrawing it is allowed below.
+            from .teams import DELEGATE_ROLE_MESSAGE
+
+            return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
+        if not updates:
+            return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
         from .teams import native_managers
 
         demoted = updates.get("role", row["role"]) not in {"soc_manager", "admin"} or updates.get("is_active") == 0
         last_manager = row["delegate_of"] is None and row["is_active"] and row["role"] in {"soc_manager", "admin"} and demoted
-        if last_manager and native_managers(int(_active_user()["workspace_id"]), excluding=user_id) < 1:
+        if last_manager and native_managers(workspace, excluding=user_id) < 1:
             return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
         if updates.get("is_active") == 0 and row["is_active"]:
             # Deactivating here follows the team page's rules exactly (shared helpers): a linked account is withdrawn by
@@ -857,28 +892,34 @@ def update_user(user_id: int):
 
             if delegate_withdrawal_refused(row, _active_user()):
                 return error_response("DELEGATE_GRANT_MANAGED", DELEGATE_GRANT_MESSAGE, 403)
-            _, open_work = member_open_work(int(_active_user()["workspace_id"]), user_id)
+            _, open_work = member_open_work(workspace, user_id)
             if any(open_work.values()):
                 return error_response("HANDOFF_REQUIRED", "سلّم قضايا العضو ومهامه من صفحة الفريق قبل إيقافه", 409, open_work)
-        if row["delegate_of"] is not None and updates.get("is_active") == 0:
-            from .mssp import revoke_delegate
+        grants_ended = 0
+        if updates.get("is_active") == 0 and row["is_active"]:
+            if row["delegate_of"] is not None:
+                from .mssp import revoke_delegate
 
-            revoke_delegate(user_id, actor_id(), None)
+                grants_ended = revoke_delegate(user_id, actor_id(), None)
+            else:
+                from .mssp import revoke_member_grants
+
+                # A provider member deactivated here leaves every client team too, as on the team page.
+                grants_ended = revoke_member_grants(user_id, actor_id(), None)
         get_db().execute(f"UPDATE users SET {assignments} WHERE id = ?", (*updates.values(), user_id))
         role_changed = "role" in updates and updates["role"] != row["role"]
         if "role" in updates:
-            get_db().execute(
-                "UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?",
-                (updates["role"], int(_active_user()["workspace_id"]), user_id),
-            )
+            get_db().execute("UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (updates["role"], workspace, user_id))
         if updates.get("is_active") == 0 or role_changed:
             # As on the team page: a session opened under the old role does not keep its permissions.
             get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
         details: dict[str, Any] = {"fields": list(updates)}
         if role_changed:
             details.update({"from": row["role"], "to": updates["role"]})
+        if grants_ended:
+            details["grants_revoked"] = grants_ended
         record_audit(get_db(), "update", "user", user_id, details=details)
-    return jsonify(admin_user_items(int(_active_user()["workspace_id"]), user_id)[0])
+    return jsonify(admin_user_items(workspace, user_id)[0])
 
 
 @auth_api.delete("/api/admin/users/<int:user_id>/mfa")

@@ -376,7 +376,7 @@ def update_watchlist_entry(entry_id: int):
     is_active = int(row["is_active"])
     if "is_active" in body:
         if not isinstance(body["is_active"], bool):
-            return error_response("INVALID_STATE", "is_active يجب أن تكون قيمة منطقية", 422)
+            return error_response("INVALID_STATE", "حدد حالة المؤشر: مفعّل أو موقوف", 422)
         is_active = 1 if body["is_active"] else 0
     severity = str(body.get("severity", row["severity"])).strip().lower()
     if severity not in SEVERITIES:

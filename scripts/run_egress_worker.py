@@ -20,6 +20,7 @@ import threading
 import time
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 from socify.config import EgressSettings, egress_settings
 from socify.outbound import ResolutionError, send_https
@@ -31,6 +32,7 @@ from socify.worker_health import Heartbeat
 log = logging.getLogger("socify.egress")
 RELAY_TYPES = {"get_json", "post_form"}
 RELAY_BODY_LIMIT = 64 * 1024
+RELAY_READ_TIMEOUT = 10.0
 
 
 class PermanentFailure(Exception):
@@ -145,15 +147,20 @@ def connector_transport(settings: EgressSettings, config):
             raise
         except ValidationError as error:
             raise PermanentFailure(error.public_message) from error
-        parsed = None
-        if response.body and "json" in response.content_type:
-            try:
-                parsed = json.loads(response.body)
-            except ValueError:
-                parsed = None
-        return response.status, parsed
+        return response.status, json_body(response.body, response.content_type)
 
     return transport
+
+
+def json_body(body: bytes, content_type: str | None) -> Any:
+    """The parsed answer when the server says it is JSON (media types are case-insensitive: application/JSON counts),
+    otherwise None; a body that does not parse is None too."""
+    if not body or "json" not in (content_type or "").lower():
+        return None
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
 
 
 def send_containment(settings: EgressSettings, message, payload: dict) -> tuple[int, dict]:
@@ -189,13 +196,7 @@ def enrichment_transport(settings: EgressSettings, limit: int = 256 * 1024, time
             raise
         except ValidationError as error:
             raise PermanentFailure(error.public_message) from error
-        parsed = None
-        if response.body and "json" in response.content_type:
-            try:
-                parsed = json.loads(response.body)
-            except ValueError:
-                parsed = None
-        return response.status, parsed
+        return response.status, json_body(response.body, response.content_type)
 
     return transport
 
@@ -270,6 +271,9 @@ def relay(settings: EgressSettings, request: dict) -> dict:
 def relay_handler(settings: EgressSettings):
     class Handler(BaseHTTPRequestHandler):
         server_version = "SOCify-egress"
+        # A bounded socket timeout for the whole request (headers and body): a client that opens a connection and then
+        # sends nothing, or less than its Content-Length, cannot hold a relay thread open for ever.
+        timeout = RELAY_READ_TIMEOUT
 
         def log_message(self, *_args):
             return
@@ -293,7 +297,16 @@ def relay_handler(settings: EgressSettings):
                 self._answer(413, {"error": "request too large"})
                 return
             try:
-                self._answer(200, relay(settings, json.loads(self.rfile.read(length))))
+                raw = self.rfile.read(length)
+            except TimeoutError:
+                # The body did not arrive in time; nothing is relayed and the connection is dropped.
+                self.close_connection = True
+                return
+            if len(raw) != length:
+                self._answer(400, {"error": "incomplete request body"})
+                return
+            try:
+                self._answer(200, relay(settings, json.loads(raw)))
             except (ValueError, ValidationError) as error:
                 self._answer(422, {"error": getattr(error, "public_message", "invalid relay request")})
             except (OSError, TimeoutError):

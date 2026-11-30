@@ -153,7 +153,13 @@ def notify(
 
 
 def managers(workspace: int) -> list[int]:
-    return [int(row[0]) for row in get_db().execute("SELECT id FROM users WHERE workspace_id = ? AND is_active = 1 AND role = 'soc_manager'", (workspace,))]
+    """The team's active managers and administrators: both decide what managers are asked to (approvals, escalations)."""
+    return [
+        int(row[0])
+        for row in get_db().execute(
+            "SELECT id FROM users WHERE workspace_id = ? AND is_active = 1 AND role IN ('soc_manager', 'admin') ORDER BY id", (workspace,)
+        )
+    ]
 
 
 def case_people(case_id: int) -> list[int]:

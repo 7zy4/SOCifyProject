@@ -204,8 +204,9 @@ window.SOCifyEnrichment = (() => {
           // The format follows the file: a STIX bundle, or a MISP event export.
           const format = content?.type === "bundle" ? "stix21" : content?.Event ? "misp" : null;
           if (!format) throw new Error(t("الملف ليس حزمة STIX 2.1 ولا تصدير حدث MISP"));
-          const span = Number.parseInt(westernDigits(days.value), 10);
-          if (!Number.isSafeInteger(span) || span < 1 || span > 365) throw new Error(t("مدة الصلاحية من 1 إلى 365 يومًا"));
+          const parsedSpan = parseNumberField(days.value, { integer: true, min: 1, max: 365 });
+          if (parsedSpan.invalid || parsedSpan.value === null) throw new Error(t("مدة الصلاحية من 1 إلى 365 يومًا"));
+          const span = parsedSpan.value;
           const name = chosen.name.replace(/\.json$/i, "").slice(0, 160) || (format === "stix21" ? "STIX 2.1" : "MISP");
           const version = (format === "stix21" ? content.id : content.Event.uuid || content.Event.id) || new Date().toISOString();
           const body = {

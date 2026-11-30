@@ -38,6 +38,7 @@ jobs:
           bash -n scripts/start_analysis.sh
           bash -n scripts/try_codespace.sh
           bash -n scripts/try_demo.sh
+          bash -n scripts/run_tests_docker.sh
       - run: python -m mypy socify scripts tools app.py run.py
       - run: python -m tools.generate_interface_tokens --check
       - run: python -m tools.audit_brand --tokens-only

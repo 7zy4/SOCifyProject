@@ -305,7 +305,7 @@ def run_detection_job(job):
         if not current_job_claim(job):
             raise JobClaimLostError("Detection claim is no longer current")
         case = get_db().execute("SELECT * FROM incident_cases WHERE id=?", (job["case_id"],)).fetchone()
-        if not job_authorized(job) or case["status"] == "closed" or case["version"] != parameters["case_version"]:
+        if not job_authorized(job) or case["status"] in {"closed", "cancelled"} or case["version"] != parameters["case_version"]:
             raise PermissionError("Detection scope changed before execution")
         events = (
             get_db()

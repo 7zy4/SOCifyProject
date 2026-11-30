@@ -56,7 +56,8 @@ services:
       SOCIFY_AI_PROVIDER: ${SOCIFY_AI_PROVIDER:-off}
       SOCIFY_AI_ENDPOINT: ${SOCIFY_AI_ENDPOINT:-}
       SOCIFY_AI_MODEL: ${SOCIFY_AI_MODEL:-}
-      # Containment connectors offered to teams: name:kind[:action+action], no credentials (those reach egress only).
+      # Containment connectors offered to teams: name:kind[:action+action], no credentials (those reach egress only). A
+      # wazuh connector must list its actions: its commands live in connectors.env, which only egress reads.
       SOCIFY_CONTAINMENT_CONNECTORS: ${SOCIFY_CONTAINMENT_CONNECTORS:-}
       # Enrichment providers offered to teams (virustotal, abuseipdb, threatfox, urlhaus, malwarebazaar); keys reach egress only.
       SOCIFY_ENRICHMENT_PROVIDERS: ${SOCIFY_ENRICHMENT_PROVIDERS:-}

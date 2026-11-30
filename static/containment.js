@@ -6,6 +6,7 @@
 // manager what waits for approval.
 window.SOCifyContainment = (() => {
   const t = (value) => SOCifyLocale.text(value);
+  const CLOSED_STATUSES = new Set(["closed", "cancelled"]);
   const actionLabels = {
     isolate_host: () => t("عزل جهاز"),
     disable_user_and_revoke_sessions: () => t("تعطيل حساب وإلغاء جلساته"),
@@ -73,10 +74,21 @@ window.SOCifyContainment = (() => {
     const hostField = field(t("الجهاز الذي يحمل الملف"), host);
     const customField = field(t("القيمة"), custom);
     const simulation = node("p", { class: "field-hint span-2", role: "note" });
+    // The target types the chosen connector takes for the action (Microsoft Defender quarantines by SHA-1 only).
+    const connectorTargets = () => {
+      const selected = usable.find((entry) => entry.name === connector.value);
+      return selected?.targets?.[action.value] || data.actions[action.value].targets;
+    };
+    const syncTargetTypes = () => {
+      const current = targetType.value;
+      const allowed = connectorTargets();
+      targetType.replaceChildren(...allowed.map((value) => node("option", { value, text: targetLabels[value]() })));
+      if (allowed.includes(current)) targetType.value = current;
+    };
     const sync = () => {
       const options = usable.filter((entry) => entry.actions.includes(action.value));
       connector.replaceChildren(...options.map((entry) => node("option", { value: entry.name, text: `${entry.name} | ${kindLabel(entry.kind)}` })));
-      targetType.replaceChildren(...data.actions[action.value].targets.map((value) => node("option", { value, text: targetLabels[value]() })));
+      syncTargetTypes();
       hostField.hidden = action.value !== "quarantine_artifact";
       host.required = !hostField.hidden;
       syncTargets();
@@ -91,7 +103,7 @@ window.SOCifyContainment = (() => {
     };
     action.addEventListener("change", sync);
     targetType.addEventListener("change", syncTargets);
-    connector.addEventListener("change", syncTargets);
+    connector.addEventListener("change", () => { syncTargetTypes(); syncTargets(); });
     choice.addEventListener("change", () => { customField.hidden = choice.value !== ""; custom.required = !customField.hidden; });
     const errors = node("p", { class: "notice span-2", role: "alert", hidden: true });
     const submit = node("button", { type: "submit", class: "button primary", text: t("طلب الإجراء") });
@@ -100,10 +112,13 @@ window.SOCifyContainment = (() => {
       const type = Object.keys(known).find((key) => (known[key] || []).some((entry) => `${entry.record}` === `${recordId}`));
       if (!type) return false;
       const wanted = { host: "isolate_host", user: "disable_user_and_revoke_sessions" }[type] || "block_indicator";
-      const fitting = [wanted, ...actions].find((candidate) => actions.includes(candidate) && data.actions[candidate].targets.includes(type));
+      const fitting = [wanted, ...actions].find((candidate) => actions.includes(candidate) && usable.some((entry) => entry.actions.includes(candidate) && (entry.targets?.[candidate] || data.actions[candidate].targets).includes(type)));
       if (!fitting) return false;
       action.value = fitting;
       sync();
+      // A connector that takes this target type for the action, so the type can be chosen.
+      const able = usable.find((entry) => entry.actions.includes(fitting) && (entry.targets?.[fitting] || data.actions[fitting].targets).includes(type));
+      if (able) { connector.value = able.name; syncTargetTypes(); }
       targetType.value = type;
       syncTargets();
       choice.value = `${recordId}`;
@@ -144,10 +159,13 @@ window.SOCifyContainment = (() => {
     const mine = item.requested_by === state.user?.id;
     const buttons = [];
     const slot = node("div", { class: "intake-action-form" });
-    if (item.state === "pending_approval" && data.can_approve && !mine) {
+    // A closed or cancelled case is read-only: nothing is approved or rolled back from it (the server refuses it too).
+    if (item.state === "pending_approval" && data.can_approve && !mine && !data.case_locked) {
       const password = node("input", { type: "password", name: "current_password", autocomplete: "current-password", required: true });
       const approveSubmit = node("button", { type: "submit", class: "button primary", text: t("اعتماد وتنفيذ") });
-      const approveForm = node("form", { class: "inline-action" }, [item.criticality === "high" || item.criticality === "critical" ? field(t("كلمة مرورك لأصل عالي الأهمية"), password) : null, approveSubmit]);
+      // A linked MSSP account has no password of its own: its owner confirms with their provider account's password.
+      const passwordLabel = state.user?.is_delegate ? t("كلمة مرور حسابك في الفريق المزوّد لأصل عالي الأهمية") : t("كلمة مرورك لأصل عالي الأهمية");
+      const approveForm = node("form", { class: "inline-action" }, [item.criticality === "high" || item.criticality === "critical" ? field(passwordLabel, password) : null, approveSubmit]);
       approveForm.addEventListener("submit", (event) => call("decision", { decision: "approve", ...(approveForm.contains(password) ? { current_password: password.value } : {}) }, approveSubmit)(event));
       const reason = node("input", { name: "reason", required: true, minlength: 3, maxlength: 1000, autocomplete: "off" });
       const rejectSubmit = node("button", { type: "submit", class: "button", text: t("تأكيد الرفض") });
@@ -160,7 +178,7 @@ window.SOCifyContainment = (() => {
       cancel.addEventListener("click", call("cancel", {}, cancel));
       buttons.push(cancel);
     }
-    if (item.state === "succeeded" && data.can_approve) {
+    if (item.state === "succeeded" && data.can_approve && !data.case_locked) {
       const reason = node("input", { name: "reason", required: true, minlength: 5, maxlength: 1000, autocomplete: "off" });
       const rollbackSubmit = node("button", { type: "submit", class: "button", text: t("تنفيذ التراجع") });
       const rollbackForm = node("form", { class: "inline-action" }, [field(t("سبب التراجع"), reason), rollbackSubmit]);
@@ -212,11 +230,12 @@ window.SOCifyContainment = (() => {
     const body = node("div", { class: "panel-body containment" });
     const refresh = async () => {
       const [data, known] = await Promise.all([api(`/api/cases/${caseId}/containment`), suggestions(caseId)]);
+      data.case_locked = CLOSED_STATUSES.has(current.status);
       const parts = [];
       if (!data.connectors.length && !data.items.length) {
         parts.push(node("p", { class: "panel-caption", text: t("لا توجد موصلات احتواء معرّفة في إعدادات الخادم.") }));
       } else {
-        if (data.can_request && current.status !== "closed") {
+        if (data.can_request && !data.case_locked) {
           const form = requestForm(caseId, data, known, refresh);
           // ?contain=<record id> comes from "Request containment" on an asset or indicator card.
           const requested = Number(new URLSearchParams(location.search).get("contain"));

@@ -67,7 +67,9 @@ window.SOCifyMssp = (() => {
     return node("div", { class: `mssp-metric ${tone}`.trim() }, [node("strong", { class: "numeric", text: String(value) }), node("span", { text: label })]);
   }
 
-  function tenantCard(item, acting) {
+  // The counts are computed as the linked account sees the client team: a role without case access shows none, and a
+  // role limited to its own cases says so beside the numbers.
+  function tenantCounts(item) {
     const name = (row) => (SOCifyLocale.language === "en" ? row.title_en || row.title : row.title);
     // One row per case: its reference and title on the start side, the severity tag on the end side of the same line.
     const cases = item.top_cases.length ? node("ul", { class: "mssp-cases" }, item.top_cases.map((row) => node("li", {}, [
@@ -75,8 +77,8 @@ window.SOCifyMssp = (() => {
       autopsyBadge(row.severity),
     ]))) : node("p", { class: "panel-caption", text: t("لا توجد قضايا حرجة أو عالية مفتوحة") });
     const load = Object.entries(item.load);
-    return node("article", { class: "card mssp-tenant", "data-client-name": String(item.name || "").toLocaleLowerCase() }, [
-      node("div", { class: "mssp-tenant-head" }, [node("h3", { "data-user-content": "true", text: item.name }), roleBadge(item.role)]),
+    return [
+      item.case_access === "member" ? node("p", { class: "panel-caption", text: t("الأرقام للقضايا التي أنت عضو فيها لدى هذا العميل") }) : null,
       node("div", { class: "mssp-metrics" }, [
         metric(t("قضايا مفتوحة"), item.open_cases),
         metric(t("حرجة"), item.critical_cases, item.critical_cases ? "critical" : ""),
@@ -87,14 +89,45 @@ window.SOCifyMssp = (() => {
       ]),
       node("h4", { text: t("القضايا الحرجة والعالية") }), cases,
       load.length ? node("p", { class: "mssp-load" }, [node("span", { class: "mssp-load-title", text: t("الحمل") }), metaLine(load.map(([who, total]) => node("span", { class: "meta-pair" }, [node("bdi", { "data-user-content": "true", text: who }), node("strong", { text: String(total) })])))]) : null,
+    ];
+  }
+
+  function tenantCard(item, acting) {
+    const counts = item.case_access === "none" ? [node("p", { class: "panel-caption", text: t("لا يشمل دورك لدى هذا العميل قراءة القضايا") })] : tenantCounts(item);
+    return node("article", { class: "card mssp-tenant", "data-client-name": String(item.name || "").toLocaleLowerCase() }, [
+      node("div", { class: "mssp-tenant-head" }, [node("h3", { "data-user-content": "true", text: item.name }), roleBadge(item.role)]),
+      ...counts,
       acting?.workspace_id === item.workspace_id ? node("p", { class: "panel-caption", text: t("أنت تعمل لدى هذا العميل الآن") }) : node("div", { class: "action-row" }, button(t("العمل لدى هذا العميل"), () => switchTo(item.workspace_id), "primary")),
     ].filter(Boolean));
+  }
+
+  // After a revoke: the work the linked account still holds in the client team. The client's own managers were told
+  // to hand it over; the provider sees what was left so nothing is assumed finished.
+  function openWorkNotice(work, client) {
+    const labels = {
+      open_cases: t("قضايا مفتوحة"),
+      open_tasks: t("مهام مفتوحة"),
+      open_assignments: t("سجلات مسندة"),
+      open_corrective: t("إجراءات تصحيحية مفتوحة"),
+      open_escalations: t("تصعيدات مفتوحة"),
+    };
+    const rows = Object.keys(labels).filter((key) => Number(work?.[key]) > 0);
+    if (!rows.length) {
+      showMessage(t("أُلغيت الصلاحية"), "success");
+      return null;
+    }
+    return node("div", { class: "notice warning mssp-open-work", role: "alert" }, [
+      node("strong", {}, filled(t("أُلغيت الصلاحية وبقيت لدى الحساب المرتبط أعمال مفتوحة لدى {0}"), [teamName(client)])),
+      metaLine(rows.map((key) => node("span", { class: "meta-pair" }, [node("span", { text: labels[key] }), node("strong", { class: "numeric", text: String(work[key]) })]))),
+      node("span", { text: t("أُبلغ مديرو فريق العميل لتسليمها.") }),
+    ]);
   }
 
   async function grantsPanel() {
     const data = await api("/api/mssp/grants");
     const body = node("div", { class: "panel-body" });
-    const render = (current) => {
+    // notice: what the last revoke left open in the client team, kept above the form until the next change.
+    const render = (current, notice = null) => {
       const tenantName = (id) => current.tenants.find((item) => item.workspace_id === id)?.name || String(id);
       const tenant = node("select", { name: "tenant" }, current.tenants.map((item) => node("option", { value: item.workspace_id, text: item.name })));
       const member = node("select", { name: "member" }, current.members.map((item) => node("option", { value: item.id, text: item.name })));
@@ -111,6 +144,7 @@ window.SOCifyMssp = (() => {
         } catch (error) { errors.textContent = error.message; errors.hidden = false; }
       });
       body.replaceChildren(
+        ...(notice ? [notice] : []),
         node("p", { class: "panel-caption", text: t("الصلاحية تنشئ حسابًا مرتبطًا في فريق العميل يظهر في قائمة أعضائه، ولا يُستخدم إلا بالتبديل من حساب صاحبه. الإلغاء يوقفه وينهي جلساته فورًا.") }),
         current.tenants.length ? form : node("p", { class: "panel-caption", text: t("لم يربط مسؤول الخادم عملاء بفريقك بعد.") }),
         current.grants.length ? stackedTable([
@@ -120,7 +154,10 @@ window.SOCifyMssp = (() => {
           { label: t("منذ"), value: (item) => timeNode(item.granted_at) },
           { label: t("إجراء"), value: (item) => button(t("إلغاء الصلاحية"), async () => {
             if (!window.confirm(t("يتوقف الحساب المرتبط وتنتهي جلساته فورًا. هل تريد المتابعة؟"))) return;
-            try { await api(`/api/mssp/grants/${item.id}`, { method: "DELETE" }); render(await api("/api/mssp/grants")); } catch (error) { handleError(error); }
+            try {
+              const result = await api(`/api/mssp/grants/${item.id}`, { method: "DELETE" });
+              render(await api("/api/mssp/grants"), openWorkNotice(result?.open_work, tenantName(item.tenant_workspace_id)));
+            } catch (error) { handleError(error); }
           }) },
         ], current.grants) : node("p", { class: "panel-caption", text: t("لا توجد صلاحيات ممنوحة") }),
       );
@@ -137,7 +174,11 @@ window.SOCifyMssp = (() => {
       finish(node("div", {}, [root, emptyState(t("لا توجد لديك صلاحية لدى عملاء"), null)]));
       return;
     }
-    if (data.acting) root.append(node("p", { class: "notice", text: SOCifyLocale.template`تعمل الآن لدى ${data.acting.name}. عد إلى فريقك لترى لوحة العملاء كاملة.` }), node("div", { class: "action-row" }, button(SOCifyLocale.template`العودة إلى ${data.home.name}`, returnHome, "primary")));
+    // Team names are user content: isolated inside the sentence, as in the banner, so a Latin name never reorders it.
+    if (data.acting) root.append(
+      node("p", { class: "notice" }, filled(t("تعمل الآن لدى {0}. عد إلى فريقك لترى لوحة العملاء كاملة."), [teamName(data.acting.name)])),
+      node("div", { class: "action-row" }, button(node("span", {}, filled(t("العودة إلى {0}"), [teamName(data.home.name)])), returnHome, "primary")),
+    );
     else {
       const overview = await api("/api/mssp/overview");
       if (overview.items.length) {
