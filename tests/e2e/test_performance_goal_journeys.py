@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from socify.timeutils import parse_timestamp
-from tests.e2e.browser_helpers import account_menu, assert_accessible
+from tests.e2e.browser_helpers import account_menu, assert_accessible, keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import handoff_form
 from tests.e2e.test_batch_boundary_journeys import restrict_batch, upload_logs
 from tests.e2e.test_review_workflow import ARTIFACTS, review_session
@@ -188,6 +188,7 @@ def test_performance_supports_the_next_user_decision(app, monkeypatch, language,
             j.nav("الأداء")
             assert counter(j, "قضايا نشطة") == 1
         elif scenario == "performance-network-recovery":
+            keep_request_interception(j.page)
             j.page.route("**/api/soc/performance?*", lambda route: route.abort(), times=1)
             reload(j)
             expect(j.page.get_by_text(j.text("تعذر تحميل الأداء"), exact=True)).to_be_visible()

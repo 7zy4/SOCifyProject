@@ -6,7 +6,7 @@ import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
 
-from tests.e2e.browser_helpers import assert_accessible
+from tests.e2e.browser_helpers import assert_accessible, keep_request_interception
 from tests.e2e.test_followup_handoff_journeys import evidence_images
 from tests.e2e.test_review_workflow import ARTIFACTS, review_session
 from tests.waiting import playwright_pause, wait_until
@@ -147,6 +147,7 @@ def test_author_reaches_a_current_reviewed_rule(app, language, scenario):
             def hold(route):
                 held.append((route, route.fetch()))
 
+            keep_request_interception(j.page)
             j.page.route("**/api/autopsy/sigma/compile", hold, times=1)
             area(j).get_by_role("button", name=j.text("تحقق من الترجمة والاختبارات دون نشر"), exact=True).click()
             wait_held(j, held)
@@ -210,6 +211,7 @@ def test_author_reaches_a_current_reviewed_rule(app, language, scenario):
                     def hold_current(route):
                         held.append((route, route.fetch()))
 
+                    keep_request_interception(analyst.page)
                     analyst.page.route("**/api/autopsy/sigma/compile", hold_current, times=1)
                     area(analyst).get_by_role("button", name=analyst.text("تحميل القاعدة الحالية"), exact=True).click()
                     wait_held(analyst, held)
@@ -237,6 +239,7 @@ def test_author_reaches_a_current_reviewed_rule(app, language, scenario):
             check(j)
         elif scenario == "rule-publication-network-recovery":
             check(j)
+            keep_request_interception(j.page)
             j.page.route("**/api/autopsy/sigma/publish", lambda route: route.abort(), times=1)
             j.click("button", "حفظ", area(j))
             expect(area(j).get_by_role("alert").filter(visible=True)).to_be_visible()

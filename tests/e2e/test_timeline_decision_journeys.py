@@ -5,6 +5,7 @@ import json
 import pytest
 from playwright.sync_api import expect
 
+from tests.e2e.browser_helpers import keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import role_permission
 from tests.e2e.test_batch_boundary_journeys import restrict_batch
 from tests.e2e.test_case_continuity_journeys import panel
@@ -143,6 +144,7 @@ def test_investigator_can_reach_the_retained_event_and_publish_the_right_decisio
             expect(event_row(manager, "Retained gateway event 02")).to_be_visible()
             subject = manager
         elif scenario == "timeline-filter-network-retry":
+            keep_request_interception(j.page)
             j.page.route("**/api/cases/*/timeline?*", lambda route: route.abort(), times=1)
             search_events(j, "event 02")
             expect(j.page.locator("#global-message")).to_be_visible()

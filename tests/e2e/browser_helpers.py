@@ -82,6 +82,23 @@ def launch_browser(playwright: Playwright) -> LentBrowser:
     return LentBrowser(browser)
 
 
+# Matches no request the app makes; see keep_request_interception().
+KEEP_INTERCEPTION_URL = "**/__keep-request-interception__"
+
+
+def keep_request_interception(page) -> None:
+    """Keep the page's request interception on until the page closes; call it before a journey's first route.
+
+    Playwright turns Chromium's request interception on with a page's first route and off when its last route goes,
+    through ``unroute()`` or a route whose ``times`` ran out. A request the page starts while interception is being
+    turned off is never continued, and the interception update never returns either (Playwright 1.55): the journey
+    waits on a request that cannot finish. Answering a routed request is the worst moment, because the page reacts to the
+    answer with its next request just as the expired route is removed. This route never matches, so the routes a
+    journey adds and removes later never turn interception off.
+    """
+    page.route(KEEP_INTERCEPTION_URL, lambda route: route.fallback())
+
+
 def account_menu(page):
     """Open the sidebar account menu, which holds the theme and language controls, and return the page."""
     menu = page.locator("details.account-menu")

@@ -3,6 +3,7 @@
 import pytest
 from playwright.sync_api import expect
 
+from tests.e2e.browser_helpers import keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import choose, role_permission
 from tests.e2e.test_case_membership_journeys import member_row, remove, transferred
 from tests.e2e.test_followup_handoff_journeys import evidence_images, manager_case
@@ -187,6 +188,7 @@ def test_independent_case_work_survives_refresh_review_and_recovery(app, languag
                 else:
                     route.continue_()
 
+            keep_request_interception(manager.page)
             manager.page.route(f"**/api/cases/{j.case_id}/context", hold)
             section.get_by_role("button", name=manager.text("حفظ"), exact=True).click()
             expect(section.locator("[name=objective]")).to_be_disabled()

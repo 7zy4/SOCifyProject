@@ -4,6 +4,7 @@ import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
 
+from tests.e2e.browser_helpers import keep_request_interception
 from tests.e2e.test_followup_handoff_journeys import evidence_images
 from tests.e2e.test_review_workflow import ARTIFACTS, review_session
 from tests.e2e.test_rule_authoring_journeys import area, attach, change_author_role, publish, rules, target
@@ -66,6 +67,7 @@ def test_author_retries_a_committed_publication(app, language, scenario):
             else:
                 route.abort()
 
+        keep_request_interception(j.page)
         j.page.route("**/api/autopsy/sigma/publish", lose_receipt, times=2 if scenario == "rule-receipt-repeated-loss" else 1)
         j.click("button", "حفظ", area(j))
         expect(area(j).get_by_role("alert").filter(visible=True)).to_be_visible()

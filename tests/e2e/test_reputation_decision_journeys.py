@@ -16,7 +16,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e import test_review_workflow as review_module
-from tests.e2e.browser_helpers import assert_accessible
+from tests.e2e.browser_helpers import assert_accessible, keep_request_interception
 from tests.e2e.test_blue_team_decision_journeys import conclude
 from tests.e2e.test_followup_decision_journeys import preview_note
 from tests.e2e.test_investigation_link_journeys import records
@@ -220,6 +220,7 @@ def test_wrong_sample_report_can_be_corrected_without_replacing_evidence(app, mo
         result["fault_injection"] = "Exactly one GET /api/cases/:id returns 503 after the correct report POST; all writes and retained report bytes are real."
         requests = []
         j.page.on("request", lambda request: requests.append({"method": request.method, "path": urlsplit(request.url).path}))
+        keep_request_interception(j.page)
         j.page.route(
             f"**/api/cases/{j.case_id}",
             lambda route: route.fulfill(status=503, json={"error": {"code": "SERVICE_UNAVAILABLE", "message": "Controlled case-read failure"}}),

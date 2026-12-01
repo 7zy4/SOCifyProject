@@ -3,7 +3,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible
+from tests.e2e.browser_helpers import account_menu, assert_accessible, keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import handoff_form, role_permission
 from tests.e2e.test_batch_boundary_journeys import restrict_batch, upload_logs
 from tests.e2e.test_review_workflow import ARTIFACTS, review_session
@@ -265,6 +265,7 @@ def test_case_task_backlog_can_be_found_reviewed_and_recovered(app, language, sc
             j.page.reload()
             j.settle()
         elif scenario == "case-backlog-network-retry":
+            keep_request_interception(j.page)
             j.page.route("**/api/cases/*/tasks?*", lambda route: route.abort(), times=1)
             j.page.goto(target_url)
             j.settle()

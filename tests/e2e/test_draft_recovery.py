@@ -3,7 +3,7 @@
 import pytest
 from playwright.sync_api import Error, expect
 
-from tests.e2e.browser_helpers import account_menu
+from tests.e2e.browser_helpers import account_menu, keep_request_interception
 from tests.e2e.test_review_workflow import ANSWERS, review_session
 
 
@@ -194,6 +194,7 @@ def test_user_can_recover_drafts_without_silent_loss(app, language, scenario):
                 def disconnected(request):
                     request.abort("internetdisconnected")
 
+                keep_request_interception(page)
                 page.route(route, disconnected)
                 j.click("button", "حفظ إجابات التقرير")
                 expect(page.get_by_role("alert")).to_have_text(j.text("تعذر الاتصال. أعد المحاولة."))

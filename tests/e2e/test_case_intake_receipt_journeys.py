@@ -3,7 +3,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.e2e.browser_helpers import account_menu
+from tests.e2e.browser_helpers import account_menu, keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import role_permission
 from tests.e2e.test_batch_boundary_journeys import upload_logs
 from tests.e2e.test_case_task_backlog_journeys import task_row
@@ -81,6 +81,7 @@ def test_new_investigator_recovers_the_original_case(app, language, scenario):
             elif scenario != "case-intake-pending-edit":
                 route.abort()
 
+        keep_request_interception(j.page)
         j.page.route("**/api/cases", intercept, times=2 if scenario == "case-intake-repeated-loss" else 1)
         dialog.get_by_role("button", name=j.text("حفظ"), exact=True).click()
         wait_until(lambda: committed, 10, pause=playwright_pause(j.page), message="the case request was not intercepted")
