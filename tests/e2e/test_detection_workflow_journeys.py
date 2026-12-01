@@ -21,7 +21,11 @@ def upload(j, count=2, name="scan-events.json", address="192.0.2.21", prefix="Ga
         {"title": f"{prefix} {index + 1:04d}", "source_ip": address, "hostname": "retained-gw", "timestamp": "2026-11-02T09:00:00Z"} for index in range(count)
     ]
     j.page.locator("input[name=file]").set_input_files({"name": name, "mimeType": "application/json", "buffer": json.dumps(content).encode()})
-    j.click("button", "استيراد وفحص فوري")
+    # A thousand-event batch can outlast one settle() on a loaded runner, so the import's own response is awaited first.
+    j.steps.append({"action": "activate", "label": "استيراد وفحص فوري"})
+    with j.page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/imports"), timeout=120_000):
+        j.page.get_by_role("button", name=j.text("استيراد وفحص فوري"), exact=True).click()
+    j.settle()
 
 
 def detection(j):
