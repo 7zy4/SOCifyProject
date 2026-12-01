@@ -6,7 +6,10 @@ a linked account inside the client team: a real member of that team, visible in 
 Switching to a client moves the session onto that account, so every existing team-scoped query, case scope and
 permission applies unchanged and nothing from another team is reachable. The linked account works only inside a
 session started by its owner while the grant is active: it cannot sign in, cannot hold API tokens, and revoking the
-grant deactivates it and ends its sessions at once.
+grant deactivates it and ends its sessions at once. Nothing it does may outlive the grant: it issues no invitations and
+changes no native member's role or activation, nor the team's role policy (socify.teams.delegate_persistence_refused),
+and revoking withdraws any unused invitation it issued before that rule. A credential event on its owner (password
+change, MFA removal or reset, role change, deactivation) ends its sessions too (socify.auth.end_person_sessions).
 
 The command view shows the provider's member, for each client they hold a grant for, counts that need attention:
 open and critical cases, missed response deadlines, regulatory deadlines and the load per analyst.
@@ -22,6 +25,7 @@ import bcrypt
 from flask import Blueprint, jsonify, request, session
 
 from .audit import record_audit
+from .case_states import SQL_NO_NEW_WORK
 from .db import get_db, inserted_id, transaction
 from .security import actor_id, current_user, error_response, login_required, require_permission
 from .timeutils import iso_now
@@ -78,6 +82,17 @@ def migrate(connection: sqlite3.Connection) -> None:
         "WHERE delegate_of IS NOT NULL AND EXISTS (SELECT 1 FROM users o WHERE o.id = users.delegate_of AND "
         "(o.name IS NOT users.name OR o.name_ar IS NOT users.name_ar OR o.name_en IS NOT users.name_en))"
     )
+    # Linked accounts once could invite members; an unused invitation from one would create a permanent member of the
+    # client team after the grant ends. Linked accounts no longer invite, so every such invitation still open is withdrawn,
+    # recorded in the client team it was for.
+    for row in connection.execute(
+        "SELECT u.id, u.workspace_id FROM users u WHERE u.delegate_of IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM team_invitations i WHERE i.created_by = u.id AND i.consumed_at IS NULL)"
+    ).fetchall():
+        withdrawn = withdraw_delegate_invitations(int(row[0]), connection)
+        record_audit(
+            connection, "withdraw", "team_invitation", row[0], details={"invitations_withdrawn": withdrawn, "origin": "upgrade"}, workspace=int(row[1])
+        )
 
 
 def link(connection: sqlite3.Connection, provider: int, tenant: int) -> None:
@@ -285,7 +300,7 @@ def tenant_overview(viewer: dict[str, Any]) -> dict[str, Any]:
         get_db()
         .execute(
             "SELECT c.* FROM incident_cases c WHERE c.workspace_id = ? AND c.archived_at IS NULL "
-            f"AND c.status NOT IN ('closed', 'cancelled', 'false_positive'){scope} ORDER BY c.id DESC LIMIT 500",  # nosec B608  # scope is fixed SQL with bound values
+            f"AND c.status NOT IN {SQL_NO_NEW_WORK}{scope} ORDER BY c.id DESC LIMIT 500",  # nosec B608  # scope is fixed SQL with bound values
             (workspace, *scope_args),
         )
         .fetchall()
@@ -305,7 +320,7 @@ def tenant_overview(viewer: dict[str, Any]) -> dict[str, Any]:
     load: dict[str, int] = {}
     for row in get_db().execute(
         "SELECT socify_user_name(u.name,u.name_ar,u.name_en) AS name, COUNT(*) AS total FROM incident_cases c JOIN users u ON u.id = c.assignee "
-        f"WHERE c.workspace_id = ? AND c.archived_at IS NULL AND c.status NOT IN ('closed', 'cancelled', 'false_positive'){scope} "  # nosec B608  # fixed SQL
+        f"WHERE c.workspace_id = ? AND c.archived_at IS NULL AND c.status NOT IN {SQL_NO_NEW_WORK}{scope} "  # nosec B608  # fixed SQL
         "GROUP BY u.id ORDER BY total DESC LIMIT 5",
         (workspace, *scope_args),
     ):
@@ -499,6 +514,14 @@ def grant_revoke(grant_id: int):
     return jsonify({"revoked": True, "open_work": open_work})
 
 
+def withdraw_delegate_invitations(delegate_user_id: int, connection: sqlite3.Connection | None = None) -> int:
+    """Delete the unused team invitations a linked account issued: whatever it set up must end with its grant, and an
+    invitation would otherwise create a permanent member of the client team after the grant is gone. Linked accounts
+    can no longer issue invitations (socify.teams.delegate_persistence_refused); this clears any issued before."""
+    database = connection or get_db()
+    return int(database.execute("DELETE FROM team_invitations WHERE created_by = ? AND consumed_at IS NULL", (delegate_user_id,)).rowcount)
+
+
 def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", reason: str | None = None) -> dict[str, int]:
     """End a grant now: the linked account is deactivated and every session it has is ended, recorded in both teams.
 
@@ -516,6 +539,9 @@ def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", r
     get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (delegate,))
     get_db().execute("UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'grant_revoked' WHERE user_id = ? AND revoked_at IS NULL", (now, delegate))
     details: dict[str, Any] = {"grant_id": grant["id"], "user_id": grant["user_id"], "origin": origin}
+    withdrawn = withdraw_delegate_invitations(delegate)
+    if withdrawn:
+        details["invitations_withdrawn"] = withdrawn
     if reason:
         details["reason"] = reason
     if any(open_work.values()):
@@ -548,6 +574,19 @@ def revoke_member_grants(user_id: int, actor: int | None, reason: str | None) ->
         "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'owner_deactivated' WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE delegate_of = ?)",
         (now, user_id),
     )
+    for row in get_db().execute("SELECT id, workspace_id FROM users WHERE delegate_of = ?", (user_id,)).fetchall():
+        # A linked account with no grant left still has its invitations withdrawn, recorded in its client team.
+        withdrawn = withdraw_delegate_invitations(int(row["id"]))
+        if withdrawn:
+            record_audit(
+                get_db(),
+                "withdraw",
+                "team_invitation",
+                row["id"],
+                details={"invitations_withdrawn": withdrawn},
+                actor=actor,
+                workspace=int(row["workspace_id"]),
+            )
     get_db().execute("UPDATE users SET is_active = 0 WHERE delegate_of = ? AND is_active = 1", (user_id,))
     return len(grants)
 

@@ -20,7 +20,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 
 from .audit import record_audit
 from .db import get_db, inserted_id, transaction
-from .security import current_user, error_response, login_required
+from .security import current_user, error_response, load_principal, login_required
 from .timeutils import iso_now, utc_now
 
 api_tokens_api = Blueprint("api_tokens", __name__)
@@ -108,25 +108,10 @@ def authenticate_bearer(view: Callable[..., Any] | None):
         return _refuse("TOKEN_NOT_ACCEPTED", "هذا المسار لا يقبل رموز API", 403)
     if scope not in json.loads(row["scopes"]):
         return _refuse("TOKEN_SCOPE_DENIED", "رمز API لا يملك النطاق المطلوب لهذا المسار", 403)
-    user = (
-        get_db()
-        .execute(
-            "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, name AS account_name, name_ar, name_en, role, team, workspace_id, leaderboard_opt_in, is_active "
-            "FROM users WHERE id = ? AND is_active = 1 AND workspace_id = ? AND delegate_of IS NULL",
-            (row["user_id"], row["workspace_id"]),
-        )
-        .fetchone()
-    )
-    if user is None:
+    principal = load_principal(int(row["user_id"]))
+    # The token's own account, still in the token's team and never a linked MSSP account (it would outlive the grant).
+    if principal is None or int(principal["workspace_id"]) != int(row["workspace_id"]) or principal.get("delegate_of") is not None:
         return _refuse("TOKEN_INVALID", "رمز API غير صالح أو ملغى أو منتهٍ", 401)
-    principal = dict(user)
-    policy = (
-        get_db()
-        .execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (principal["workspace_id"], principal["role"]))
-        .fetchone()
-    )
-    if policy:
-        principal["role_permissions"] = json.loads(policy["permissions"])
     principal["api_token_id"] = int(row["id"])
     g.current_user = principal
     g.api_token_id = int(row["id"])

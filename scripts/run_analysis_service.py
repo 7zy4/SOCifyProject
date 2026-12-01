@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - Windows compatibility
 
 from socify.analysis_transport import MAX_REQUEST, MAX_RESPONSE, receive, send
 from socify.autopsy_report_render import FORMATS
-from socify.autopsy_worker import AnalysisChild, compute_artifacts, report_timeout
+from socify.autopsy_worker import ANALYSIS_LIMITS, AnalysisChild, analysis_limit, compute_artifacts, report_timeout
 from socify.version import VERSION
 
 
@@ -62,6 +62,9 @@ def singleton(path):
 
 
 def main():
+    # A budget that is not a whole number within its bounds stops the service here, naming the variable.
+    for name in ANALYSIS_LIMITS:
+        analysis_limit(name)
     scratch_roots = verify_container()
     if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:
         raise RuntimeError("Unable to protect analysis coordinator memory")

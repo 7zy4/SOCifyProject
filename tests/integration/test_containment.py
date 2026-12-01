@@ -71,12 +71,14 @@ def test_a_request_is_approved_by_another_person_and_a_dry_run_records_what_woul
     assert created.status_code == 201 and created.json["action"]["state"] == "pending_approval" and created.json["action"]["dry_run"] is True
     action_id = created.json["action"]["id"]
     assert _ask(client, autopsy_case).json["error"]["code"] == "CONTAINMENT_DUPLICATE"
-    assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).status_code == 403
+    assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).status_code == 403
     login_as("soc_manager")
     inbox = client.get("/api/containment/pending").json["items"]
     assert [item["id"] for item in inbox] == [action_id] and inbox[0]["case_reference"]
     assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "reject"}).status_code == 422
-    approved = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "reason": "Contain now"})
+    approved = client.post(
+        f"/api/containment/{action_id}/decision", json={"decision": "approve", "reason": "Contain now", "current_password": DEMO_LOGIN_VALUE}
+    )
     action = approved.json["action"]
     assert action["state"] == "succeeded" and action["reference"]["simulated"] is True and action["reference"]["would_send"]["target_value"] == "web-01"
     assert action["decided_by"] == user_ids["soc_manager"] and len(action["request_sha256"]) == 64
@@ -95,7 +97,10 @@ def test_the_requester_cannot_approve_and_critical_assets_need_the_password(cont
     record = _asset(client, autopsy_case, "dc-01", "critical")
     login_as("soc_manager")
     mine = _ask(client, autopsy_case, target_value="db-02").json["action"]["id"]
-    assert client.post(f"/api/containment/{mine}/decision", json={"decision": "approve"}).json["error"]["code"] == "CONTAINMENT_SELF_APPROVAL"
+    assert (
+        client.post(f"/api/containment/{mine}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["error"]["code"]
+        == "CONTAINMENT_SELF_APPROVAL"
+    )
     login_as("analyst")
     critical = _ask(client, autopsy_case, target_value="dc-01", record_id=record).json["action"]
     assert (
@@ -113,10 +118,10 @@ def test_real_execution_needs_egress_and_runs_through_the_egress_service(contain
     login_as("analyst")
     action_id = _ask(client, autopsy_case, action="block_indicator", target_type="ip", target_value="198.51.100.8").json["action"]["id"]
     login_as("soc_manager")
-    blocked = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"})
+    blocked = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE})
     assert blocked.json["error"]["code"] == "EGRESS_DISABLED"
     containment.config.update(EGRESS_ENABLED=True)
-    queued = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]
+    queued = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
     assert queued["state"] == "executing" and queued["outbox_id"]
     sent = []
 
@@ -159,7 +164,7 @@ def test_a_failed_execution_is_recorded_and_unknown_connectors_fail_alone(contai
     login_as("analyst")
     action_id = _ask(client, autopsy_case).json["action"]["id"]
     login_as("soc_manager")
-    client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"})
+    client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE})
     settings = EgressSettings(
         outbox=containment.config["OUTBOX_DATABASE"],
         allowlist=frozenset(),
@@ -189,7 +194,7 @@ def test_requests_can_be_cancelled_and_stay_inside_the_case_team(containment, cl
     assert client.post(f"/api/containment/{action_id}/cancel").json["action"]["state"] == "cancelled"
     assert client.post(f"/api/containment/{action_id}/cancel").status_code == 409
     login_as("soc_manager")
-    assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).status_code == 409
+    assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).status_code == 409
 
 
 def test_containment_messages_are_validated_and_old_outbox_databases_are_upgraded(app, tmp_path):
@@ -261,10 +266,10 @@ def test_an_approval_uses_the_connector_as_the_team_has_it_at_decision_time(cont
     assert live["dry_run"] is False
     # Back to simulation after the request: the old request must not run live.
     _enable(client, login_as, dry_run=True)
-    simulated = client.post(f"/api/containment/{live['id']}/decision", json={"decision": "approve"}).json["action"]
+    simulated = client.post(f"/api/containment/{live['id']}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
     assert simulated["state"] == "succeeded" and simulated["dry_run"] is True and simulated["reference"]["simulated"] is True and not simulated["outbox_id"]
     assert client.put("/api/containment/connectors/edge-fw", json={"enabled": False, "dry_run": True}).status_code == 200
-    refused = client.post(f"/api/containment/{other['id']}/decision", json={"decision": "approve"})
+    refused = client.post(f"/api/containment/{other['id']}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE})
     assert refused.status_code == 409 and refused.json["error"]["code"] == "CONTAINMENT_CONNECTOR_DISABLED"
     assert (
         client.post(f"/api/containment/{other['id']}/decision", json={"decision": "reject", "reason": "Connector is off"}).json["action"]["state"] == "rejected"
@@ -383,7 +388,10 @@ def test_the_connector_is_read_inside_the_write_transaction_of_every_decision(co
     monkeypatch.setattr(module, "team_connectors", spy)
     action_id = _ask(client, autopsy_case).json["action"]["id"]
     login_as("soc_manager")
-    assert client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]["state"] == "succeeded"
+    assert (
+        client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]["state"]
+        == "succeeded"
+    )
     assert client.post(f"/api/containment/{action_id}/rollback", json={"reason": "Host cleaned and verified"}).json["action"]["state"] == "rolled_back"
     assert seen == [True, True, True]
 
@@ -405,7 +413,10 @@ def test_rollback_follows_the_connector_as_the_team_has_it_now(containment, clie
     assert isolated["rollback_plan"] == "isolate_host"
     login_as("soc_manager")
     for action in (quarantined, isolated):
-        assert client.post(f"/api/containment/{action['id']}/decision", json={"decision": "approve"}).json["action"]["state"] == "succeeded"
+        assert (
+            client.post(f"/api/containment/{action['id']}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]["state"]
+            == "succeeded"
+        )
     # Defender cannot restore a quarantined file: refused up front, never queued or simulated as done.
     manual = client.post(f"/api/containment/{quarantined['id']}/rollback", json={"reason": "File proved benign"})
     assert manual.status_code == 409 and manual.json["error"]["code"] == "CONTAINMENT_ROLLBACK_MANUAL"
@@ -434,7 +445,9 @@ def test_a_finished_result_read_by_two_requests_is_recorded_once(containment, cl
     login_as("analyst")
     action_id = _ask(client, autopsy_case, action="block_indicator", target_type="ip", target_value="198.51.100.10").json["action"]["id"]
     login_as("soc_manager")
-    message = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]["outbox_id"]
+    message = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"][
+        "outbox_id"
+    ]
     finished = connect_outbox(containment.config["OUTBOX_DATABASE"])
     finished.execute("UPDATE outbox_messages SET status = 'sent' WHERE id = ?", (message,))
     finished.commit()

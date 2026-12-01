@@ -170,10 +170,11 @@ window.SOCifyAutopsy.team = async () => {
   const manage = (row) => {
     let dialog = null;
     const reload = async () => { dialog?.close(); await window.SOCifyAutopsy.team(); };
-    const handoff = autopsyForm({ handoff_to: { user: true }, reason: { required: true, max: 1000 } }, async (body) => { await api(`/api/team/members/${row.id}/deactivate`, { method: "POST", body }); await reload(); }, {}, row.is_delegate ? { submitLabel: t("سحب الوصول") } : {});
+    // Promoting to manager and switching a manager off are confirmed with the manager's own password when the server asks.
+    const handoff = autopsyForm({ handoff_to: { user: true }, reason: { required: true, max: 1000 } }, async (body) => { await withPasswordStepUp((extra) => api(`/api/team/members/${row.id}/deactivate`, { method: "POST", body: { ...body, ...extra } })); await reload(); }, {}, row.is_delegate ? { submitLabel: t("سحب الوصول") } : {});
     const sections = row.is_delegate
       ? [node("p", { class: "notice", text: t("دور هذا الحساب يحدده مزود الخدمة المدارة. سحب الوصول ينهي صلاحية المزود ويوقف الحساب وجلساته فورًا.") }), panel(t("سحب وصول الحساب المرتبط"), handoff, true)]
-      : [panel(t("تغيير الدور وسحب الجلسات الحالية"), autopsyForm({ role: { label: t("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => { await api(`/api/team/members/${row.id}`, { method: "PATCH", body }); await reload(); }, row), true), panel(t("إيقاف الوصول وتسليم المسؤوليات"), handoff, true)];
+      : [panel(t("تغيير الدور وسحب الجلسات الحالية"), autopsyForm({ role: { label: t("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => { await withPasswordStepUp((extra) => api(`/api/team/members/${row.id}`, { method: "PATCH", body: { ...body, ...extra } })); await reload(); }, row), true), panel(t("إيقاف الوصول وتسليم المسؤوليات"), handoff, true)];
     dialog = autopsyModal(SOCifyLocale.template`إدارة ${row.name}`, node("div", {}, sections));
   };
   // Stacked on phones: every member is a card with its role, state and action, nothing cut off beside the screen.
@@ -182,12 +183,13 @@ window.SOCifyAutopsy.team = async () => {
     { label: t("البريد"), value: contact },
     { label: t("الدور"), value: (row) => roleBadge(row.role) },
     { label: t("الحالة"), value: (row) => (row.is_active ? t("نشط") : t("موقوف")) },
-    { label: t("إدارة"), value: (row) => (data.can_manage && row.is_active && row.role !== "admin" && !(row.is_delegate && state.user?.delegate_of) ? button(t("إدارة العضو"), () => manage(row)) : "—") },
+    // Membership belongs to the team's own managers: a linked MSSP manager sees the members but manages none of them.
+    { label: t("إدارة"), value: (row) => (data.can_manage_members && row.is_active && row.role !== "admin" ? button(t("إدارة العضو"), () => manage(row)) : "—") },
   ], data.members), true));
   if (permission("cases.read")) root.append(await teamSlaPanel());
   if (permission("cases.read") && window.SOCifyCompliance) root.append(await window.SOCifyCompliance.settingsPanel());
   if (window.SOCifyBranding) root.append(await window.SOCifyBranding.panel());
-  if (data.can_manage) {
+  if (data.can_manage_members) {
     root.append(panel(SOCifyLocale.text("دعوة عضو جديد"), node("div", { class: "panel-body" }, autopsyForm({ email: { required: true, max: 254 }, role: { label: SOCifyLocale.text("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => {
       const invitation = await api("/api/team/invitations", { method: "POST", body });
       const url = new URL("/register", window.location.origin);
@@ -205,6 +207,8 @@ window.SOCifyAutopsy.team = async () => {
       policies.append(node("details", { class: "team-role-policy", "data-role": role.role }, [node("summary", { text: SOCifyLocale.template`صلاحيات ${autopsyLabel(role.role)}` }), node("div", { class: "panel-body" }, [choices, button(SOCifyLocale.text("حفظ حدود الدور"), async () => { try { await api(`/api/team/roles/${role.role}`, { method: "PUT", body: { permissions: inputs.filter((input) => input.checked).map((input) => input.value) } }); await window.SOCifyAutopsy.team(); } catch (error) { handleError(error); } })])]));
     }
     root.append(panel(SOCifyLocale.text("صلاحيات الأدوار"), policies, true));
+  }
+  if (data.can_manage) {
     const cases = (await api("/api/cases?page_size=100")).items.filter((item) => item.status !== "closed" && (!window.SOCifyWorkspace?.selection.required || window.SOCifyWorkspace.selection.case_ids.includes(item.id)));
     const selected = autopsyChoice("case_id", cases.map((item) => ({ value: item.id, label: `${item.reference} | ${item.title}` })), "", true);
     // Until a case is chosen, the batch field holds its place beside it, disabled.

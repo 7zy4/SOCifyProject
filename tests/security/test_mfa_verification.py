@@ -81,3 +81,38 @@ def test_a_blocked_account_cannot_verify_even_with_a_valid_code(app, client, log
     blocked = client.post("/api/auth/mfa/verify", json={"code": totp_code(secret)})
     assert blocked.status_code == 429 and blocked.json["error"]["code"] == "REAUTH_RATE_LIMITED"
     assert client.get("/api/auth/mfa/status").json["enabled"] is False
+
+
+# A code typed on an Arabic keyboard (Arabic-Indic digits) crashed MFA set-up with a 500 and was
+# refused at sign-in even when correct. Every code entry now reads it as the same code.
+
+EASTERN = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+PERSIAN = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def test_codes_typed_with_arabic_indic_digits_work_everywhere(client, login_as, database, user_ids):
+    login_as("analyst")
+    secret = _enroll(client)
+    wrong = client.post("/api/auth/mfa/verify", json={"code": "١٢٣٤٥٦" if totp_code(secret) != "123456" else "٦٥٤٣٢١"})
+    assert (wrong.status_code, wrong.json["error"]["code"]) == (422, "INVALID_MFA_CODE")
+    enabled = client.post("/api/auth/mfa/verify", json={"code": totp_code(secret, int(time.time()) - 30).translate(EASTERN)})
+    assert enabled.status_code == 200, enabled.json
+    backup = enabled.json["backup_codes"]
+    client.post("/api/auth/logout")
+    signed_in = client.post("/api/auth/login", json={**CREDENTIALS, "mfa_code": " ".join(totp_code(secret).translate(PERSIAN))})
+    assert signed_in.status_code == 200, signed_in.json
+    client.post("/api/auth/logout")
+    # A recovery code (hexadecimal) typed with Arabic-Indic digits and grouped with spaces.
+    grouped = backup[0][:16].translate(EASTERN) + " " + backup[0][16:].lower()
+    assert client.post("/api/auth/login", json={**CREDENTIALS, "mfa_code": grouped}).status_code == 200
+    removed = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": totp_code(secret).translate(EASTERN)})
+    assert removed.status_code == 204
+
+
+def test_no_code_shape_ever_crashes(client, login_as):
+    login_as("analyst")
+    _enroll(client)
+    # Each shape is refused as a wrong code, until the verification limit answers instead; never a server error.
+    for code in ("١٢٣", "²²²²²²", "１２３４５６", "٠" * 7):
+        answer = client.post("/api/auth/mfa/verify", json={"code": code})
+        assert (answer.status_code, answer.json["error"]["code"]) in {(422, "INVALID_MFA_CODE"), (429, "RATE_LIMITED")}, code

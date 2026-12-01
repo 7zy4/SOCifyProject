@@ -25,6 +25,7 @@ from typing import Any
 from flask import Blueprint, jsonify, request
 
 from .audit import record_audit
+from .case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
 from .db import get_db, transaction
 from .security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from .timeutils import iso_now, parse_timestamp, utc_now
@@ -431,7 +432,7 @@ def deadlines(case, state: Any, history: dict[str, list[dict[str, Any]]], now=No
             due = start + timedelta(minutes=int(minutes))
             if done:
                 status = "met" if parse_timestamp(done["occurred_at"]) <= due else "met_late"
-            elif case["status"] in {"closed", "cancelled"}:
+            elif case["status"] in NO_NEW_WORK:
                 status = "missed" if now > due else "open"
             else:
                 remaining = (due - now).total_seconds()
@@ -490,7 +491,7 @@ def case_view(case, state: Any) -> dict[str, Any]:
 def _response(case, state: Any) -> dict[str, Any]:
     """The case view with what this person may do and the suggestions not yet kept or dismissed."""
     view = case_view(case, state)
-    view["can_update"] = has_permission(current_user() or {}, "cases.update") and case["status"] not in {"closed", "cancelled"}
+    view["can_update"] = has_permission(current_user() or {}, "cases.update") and case["status"] not in NO_NEW_WORK
     current = {(item["catalog"], item["id"]) for item in view["controls"]}
     dismissed = {(item["catalog"], item["id"]) for item in view["dismissed"]}
     view["suggested"] = [
@@ -538,7 +539,7 @@ def update_case_compliance(case_id: int):
     case = _case(case_id)
     if case is None:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] in {"closed", "cancelled"}:
+    if case["status"] in NO_NEW_WORK:
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
     data = request.get_json(silent=True)
     allowed = {"version", "regulators", "controls", "dismissed", "clock_started_at", "figures", "reason"}
@@ -803,7 +804,7 @@ def open_deadlines():
         get_db()
         .execute(
             f"SELECT c.* FROM incident_cases c WHERE c.workspace_id = ? AND c.archived_at IS NULL "  # nosec B608  # scope fragments are fixed SQL with bound values
-            f"AND c.status NOT IN ('closed', 'cancelled'){scope}{restricted} ORDER BY c.id DESC LIMIT 300",
+            f"AND c.status NOT IN {SQL_NO_NEW_WORK}{scope}{restricted} ORDER BY c.id DESC LIMIT 300",
             (workspace_id(), *args, *more),
         )
         .fetchall()
@@ -833,7 +834,7 @@ def check_regulatory_deadlines(now=None) -> int:
 
     now = now or utc_now()
     sent = 0
-    rows = get_db().execute("SELECT * FROM incident_cases WHERE archived_at IS NULL AND status NOT IN ('closed', 'cancelled') ORDER BY id").fetchall()
+    rows = get_db().execute(f"SELECT * FROM incident_cases WHERE archived_at IS NULL AND status NOT IN {SQL_NO_NEW_WORK} ORDER BY id").fetchall()  # nosec B608  # fixed SQL list
     teams: dict[int, dict[str, Any]] = {}
     for case in rows:
         workspace = int(case["workspace_id"])

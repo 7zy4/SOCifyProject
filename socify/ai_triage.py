@@ -25,6 +25,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from . import ai_provider
 from .audit import record_audit
+from .case_states import NO_NEW_WORK
 from .db import get_db, inserted_id, transaction
 from .security import (
     actor_id,
@@ -769,7 +770,7 @@ def case_request(case_id: int):
     with transaction():
         # Inside the queueing transaction: a case closed, cancelled or archived meanwhile takes no new triage.
         status = get_db().execute("SELECT status, archived_at FROM incident_cases WHERE id = ?", (case_id,)).fetchone()
-        if status is None or status["status"] in {"closed", "cancelled"} or status["archived_at"] is not None:
+        if status is None or status["status"] in NO_NEW_WORK or status["archived_at"] is not None:
             return error_response("CASE_CLOSED", "القضية مغلقة؛ لا يُطلب لها فرز ذكي", 409)
         refusal = _queue_refusal("case", case_id, workspace_id())
         if refusal is not None:
@@ -820,7 +821,7 @@ def decide(run_id: int):
         if data["decision"] == "accepted" and row["subject_type"] == "case":
             # Accepting changes the case (techniques, a note, custody); a closed or cancelled case is not changed.
             status = get_db().execute("SELECT status FROM incident_cases WHERE id = ?", (row["subject_id"],)).fetchone()
-            if status is None or status["status"] in {"closed", "cancelled"}:
+            if status is None or status["status"] in NO_NEW_WORK:
                 return error_response("CASE_CLOSED", "القضية مغلقة؛ لا تُطبق عليها نتيجة الفرز. استبعد النتيجة أو أعد فتح القضية", 409)
         changed = (
             get_db()

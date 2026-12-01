@@ -100,14 +100,21 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_h
     return ExternalTarget(hostname, port, path, addresses)
 
 
-class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    def __init__(self, target: ExternalTarget, deadline: float, context: ssl.SSLContext | None = None):
-        super().__init__(target.hostname, port=target.port, timeout=5, context=context)
+class _ApprovedAddresses:
+    """Connect only to the addresses already checked (``target.addresses``), never resolving the name again, and bound
+    every step of the exchange by one deadline. Mixed into the standard HTTP and HTTPS connections, which keep their
+    own behaviour otherwise: an HTTPS connection still checks the certificate and the host name (SNI) as usual."""
+
+    target: ExternalTarget
+    deadline: float
+    transport_socket: socket.socket | None
+    sock: Any
+    response_class: type[http.client.HTTPResponse]
+
+    def _pin(self, target: ExternalTarget, deadline: float) -> None:
         self.target = target
         self.deadline = deadline
-        self.transport_socket: socket.socket | None = None
-        # HTTPSConnection retains its certificate checks and hostname/SNI handling.
-        # Only TCP address selection changes; it must never repeat a hostname lookup.
+        self.transport_socket = None
         self._create_connection = self._connect_approved
 
         class DeadlineResponse(http.client.HTTPResponse):
@@ -142,13 +149,33 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         raise failure
 
     def connect(self) -> None:
-        super().connect()
+        super().connect()  # type: ignore[misc]
         self.transport_socket = self.sock
         self.limit_read_time()
 
     def limit_read_time(self) -> None:
         if self.transport_socket is not None:
             self.transport_socket.settimeout(self._remaining())
+
+
+class _PinnedHTTPSConnection(_ApprovedAddresses, http.client.HTTPSConnection):
+    def __init__(self, target: ExternalTarget, deadline: float, context: ssl.SSLContext | None = None):
+        http.client.HTTPSConnection.__init__(self, target.hostname, port=target.port, timeout=5, context=context)
+        self._pin(target, deadline)
+
+
+class _PinnedHTTPConnection(_ApprovedAddresses, http.client.HTTPConnection):
+    """Plain HTTP pinned the same way, for a model server on the operator's own network (socify.ai_provider)."""
+
+    def __init__(self, target: ExternalTarget, deadline: float):
+        http.client.HTTPConnection.__init__(self, target.hostname, port=target.port, timeout=5)
+        self._pin(target, deadline)
+
+
+def pinned_connection(target: ExternalTarget, scheme: str, timeout: float) -> http.client.HTTPConnection:
+    """A connection to ``target`` over ``scheme`` that uses only its checked addresses, within ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    return _PinnedHTTPSConnection(target, deadline) if scheme == "https" else _PinnedHTTPConnection(target, deadline)
 
 
 def fetch_source_bytes(endpoint: str, headers: dict[str, str], allowed_hosts: set[str], limit: int) -> tuple[bytes, str]:

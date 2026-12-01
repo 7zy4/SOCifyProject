@@ -1,6 +1,7 @@
 """MSSP isolation: a provider's staff reach a client team only through an active grant, see only that team while acting
 there, and lose access the moment the grant is revoked; linked accounts cannot be used any other way."""
 
+import hashlib
 import json
 import sqlite3
 
@@ -10,6 +11,7 @@ import pytest
 from scripts.bootstrap_team import create_manager
 from socify import mssp
 from socify.db import get_db
+from socify.security import encrypt_secret, totp_code
 from tests.conftest import issue_session
 
 PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
@@ -185,14 +187,18 @@ def test_a_linked_manager_never_keeps_a_client_team_managed(app, client, login_a
         get_db().commit()
     assert _grant(client, app, mssp_setup, role="soc_manager", tenant=other).status_code == 201
     _act_in(client, app, mssp_setup, other)
+    # The linked manager changes none of the team's own members (test_a_linked_manager_changes_no_native_member).
     answer = client.patch(f"/api/team/members/{mssp_setup['other_manager']}", json={"role": "l1_analyst"})
-    assert answer.json["error"]["code"] == "LAST_MANAGER"
+    assert answer.status_code == 403 and answer.json["error"]["code"] == "DELEGATE_ACCOUNT_MANAGED"
     answer = client.post(f"/api/team/members/{mssp_setup['other_manager']}/deactivate", json={"reason": "Leaving the team"})
-    assert answer.json["error"]["code"] == "LAST_MANAGER"
+    assert answer.status_code == 403 and answer.json["error"]["code"] == "DELEGATE_ACCOUNT_MANAGED"
     _sign_in(client, app, mssp_setup["other_manager"], other, "soc_manager")
     assert client.patch(f"/api/team/members/{mssp_setup['other_manager']}", json={"role": "l1_analyst"}).json["error"]["code"] == "LAST_MANAGER"
     assert (
-        client.post(f"/api/team/members/{mssp_setup['other_manager']}/deactivate", json={"reason": "Leaving the team"}).json["error"]["code"] == "LAST_MANAGER"
+        client.post(f"/api/team/members/{mssp_setup['other_manager']}/deactivate", json={"reason": "Leaving the team", "current_password": PASSWORD}).json[
+            "error"
+        ]["code"]
+        == "LAST_MANAGER"
     )
     native = database.execute(
         "SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role = 'soc_manager' AND delegate_of IS NULL", (other,)
@@ -514,3 +520,209 @@ def test_a_provider_revoke_without_open_work_notifies_nobody(app, client, mssp_s
     assert answer.status_code == 200 and not any(answer.json["open_work"].values())
     assert database.execute("SELECT COUNT(*) FROM notifications WHERE kind = 'delegate_withdrawn_open_work'").fetchone()[0] == 0
     assert "open_work" not in _audits(database, 1)[-1][3]
+
+
+# A linked account lasts only as long as the provider's grant, so it creates or changes nothing
+# about the client team's own members that would outlive the grant.
+
+
+def test_a_linked_manager_changes_no_native_member(app, client, user_ids, mssp_setup, database):
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    _act_in(client, app, mssp_setup, 1)
+    assert client.get("/api/auth/me").json["user"]["is_delegate"] is True
+    team = client.get("/api/team").json
+    # It still runs the team's work, but the membership is the team's own managers' business.
+    assert team["can_manage"] is True and team["can_manage_members"] is False
+    attempts = [
+        client.post("/api/team/invitations", json={"email": "backdoor@attacker.test", "role": "soc_manager"}),
+        client.patch(f"/api/team/members/{user_ids['analyst']}", json={"role": "soc_manager"}),
+        client.patch(f"/api/team/members/{user_ids['analyst']}", json={"role": "soc_manager", "current_password": PASSWORD}),
+        client.patch(f"/api/team/members/{user_ids['analyst']}", json={"role": "auditor"}),
+        client.put("/api/team/roles/l1_analyst", json={"permissions": ["cases.read"]}),
+        client.post(f"/api/team/members/{user_ids['analyst']}/deactivate", json={"reason": "Leaving the team", "handoff_to": user_ids["soc_manager"]}),
+    ]
+    assert [(answer.status_code, answer.json["error"]["code"]) for answer in attempts] == [(403, "DELEGATE_ACCOUNT_MANAGED")] * len(attempts)
+    assert database.execute("SELECT COUNT(*) FROM team_invitations").fetchone()[0] == 0
+    assert tuple(database.execute("SELECT role, is_active FROM users WHERE id = ?", (user_ids["analyst"],)).fetchone()) == ("analyst", 1)
+    assert database.execute("SELECT COUNT(*) FROM team_role_permissions WHERE workspace_id = 1 AND role = 'l1_analyst'").fetchone()[0] == 0
+
+
+def test_a_linked_account_holding_users_manage_changes_no_native_member_on_the_admin_page(app, client, user_ids, mssp_setup, database):
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    _act_in(client, app, mssp_setup, 1)
+    database.execute("UPDATE users SET role = 'admin' WHERE delegate_of = ?", (mssp_setup["analyst"],))
+    for body in ({"role": "admin"}, {"role": "auditor"}, {"is_active": False}, {"role": "admin", "current_password": PASSWORD}):
+        answer = client.patch(f"/api/admin/users/{user_ids['analyst']}", json=body)
+        assert (answer.status_code, answer.json["error"]["code"]) == (403, "DELEGATE_ACCOUNT_MANAGED"), body
+    answer = client.delete(f"/api/admin/users/{user_ids['analyst']}/mfa", json={"reason": "Verified recovery request", "current_password": PASSWORD})
+    assert (answer.status_code, answer.json["error"]["code"]) == (403, "DELEGATE_ACCOUNT_MANAGED")
+    assert tuple(database.execute("SELECT role, is_active FROM users WHERE id = ?", (user_ids["analyst"],)).fetchone()) == ("analyst", 1)
+
+
+def _old_invitation(database, delegate, email="backdoor@attacker.test"):
+    """An invitation a linked account issued before linked accounts were refused invitations."""
+    token = "issued-before-the-fix-" + "x" * 24
+    database.execute(
+        "INSERT INTO team_invitations (workspace_id, email, role, token_hash, created_by, expires_at) VALUES (1, ?, 'soc_manager', ?, ?, '2999-01-01T00:00:00Z')",
+        (email, hashlib.sha256(token.encode()).hexdigest(), delegate),
+    )
+    return token
+
+
+def test_an_invitation_a_linked_account_issued_dies_with_its_grant(app, client, mssp_setup, database):
+    grant_id = _grant(client, app, mssp_setup, role="soc_manager").json["id"]
+    token = _old_invitation(database, _delegate_id(app, mssp_setup))
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    assert client.delete(f"/api/mssp/grants/{grant_id}").status_code == 200
+    client.post("/api/auth/logout")
+    registered = client.post(
+        "/api/auth/register", json={"email": "backdoor@attacker.test", "name": "Backdoor", "password": "Another-long-pass-2026!", "invitation_token": token}
+    )
+    assert (registered.status_code, registered.json["error"]["code"]) == (422, "INVALID_INVITATION")
+    assert database.execute("SELECT COUNT(*) FROM users WHERE email = 'backdoor@attacker.test'").fetchone()[0] == 0
+    for workspace in (1, mssp_setup["provider"]):
+        detail = database.execute(
+            "SELECT details FROM security_audit_logs WHERE action = 'revoke' AND resource_type = 'mssp_tenant' AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+            (workspace,),
+        ).fetchone()
+        assert json.loads(detail[0])["invitations_withdrawn"] == 1
+
+
+def test_deactivating_the_owner_withdraws_invitations_of_every_linked_account(app, client, mssp_setup, database):
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    database.execute("UPDATE tenant_grants SET revoked_at = '2026-11-30T00:00:00Z' WHERE delegate_user_id = ?", (delegate,))
+    _old_invitation(database, delegate)
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    answer = client.post(f"/api/team/members/{mssp_setup['analyst']}/deactivate", json={"reason": "Left the provider team"})
+    assert answer.status_code == 200
+    assert database.execute("SELECT COUNT(*) FROM team_invitations WHERE created_by = ?", (delegate,)).fetchone()[0] == 0
+    audit = database.execute(
+        "SELECT details FROM security_audit_logs WHERE action = 'withdraw' AND resource_type = 'team_invitation' AND workspace_id = 1"
+    ).fetchone()
+    assert json.loads(audit[0])["invitations_withdrawn"] == 1
+
+
+def test_upgrade_withdraws_open_invitations_issued_by_linked_accounts(app, client, mssp_setup, database):
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    _old_invitation(database, delegate)
+    used = "already-consumed-before-the-fix-" + "y" * 16
+    database.execute(
+        "INSERT INTO team_invitations (workspace_id, email, role, token_hash, created_by, expires_at, consumed_at) VALUES (1, 'used@x.test', 'analyst', ?, ?, '2999-01-01T00:00:00Z', '2026-11-01T00:00:00Z')",
+        (hashlib.sha256(used.encode()).hexdigest(), delegate),
+    )
+    database.execute("BEGIN IMMEDIATE")
+    mssp.migrate(database)
+    database.execute("COMMIT")
+    remaining = database.execute("SELECT email FROM team_invitations WHERE created_by = ?", (delegate,)).fetchall()
+    assert [row[0] for row in remaining] == ["used@x.test"]
+    audit = database.execute(
+        "SELECT details FROM security_audit_logs WHERE action = 'withdraw' AND resource_type = 'team_invitation' AND workspace_id = 1"
+    ).fetchone()
+    assert json.loads(audit[0]) == {"invitations_withdrawn": 1, "origin": "upgrade"}
+
+
+# A credential event on the person ends the sessions of their linked accounts too, and the person
+# sees those sessions in their own list and can end them.
+
+NEW_PASSWORD = "Brand-new-pass-2026-x!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
+
+
+def _stolen_linked_session(app, setup):
+    """A copy of the person's session, switched into the client team (what a session thief would hold)."""
+    attacker = app.test_client()
+    _act_in(attacker, app, setup, 1)
+    assert attacker.get("/api/auth/me").json["user"]["is_delegate"] is True
+    return attacker
+
+
+def _home(app, user_id, workspace, role):
+    browser = app.test_client()
+    _sign_in(browser, app, user_id, workspace, role)
+    return browser
+
+
+def _linked_reasons(database, owner):
+    rows = database.execute("SELECT s.revoked_reason FROM auth_sessions s JOIN users u ON u.id = s.user_id WHERE u.delegate_of = ?", (owner,))
+    return {row[0] for row in rows}
+
+
+def test_changing_the_home_password_ends_every_linked_session(app, client, mssp_setup, database):
+    assert _grant(client, app, mssp_setup).status_code == 201
+    attacker = _stolen_linked_session(app, mssp_setup)
+    owner = _home(app, mssp_setup["analyst"], mssp_setup["provider"], "l2_responder")
+    assert owner.post("/api/profile/password", json={"current_password": PASSWORD, "new_password": NEW_PASSWORD}).status_code == 200
+    assert attacker.get("/api/auth/me").status_code == 401
+    assert owner.get("/api/auth/me").status_code == 200
+    assert _linked_reasons(database, mssp_setup["analyst"]) == {"password_changed"}
+
+
+def test_turning_mfa_off_ends_every_linked_session(app, client, mssp_setup, database):
+    assert _grant(client, app, mssp_setup).status_code == 201
+    secret = "JBSWY3DPEHPK3PXP"  # noqa: S105  # pragma: allowlist secret - synthetic TOTP seed
+    with app.app_context():
+        get_db().execute(
+            "INSERT INTO mfa_enrollments (user_id, secret_ciphertext, enabled, updated_at) VALUES (?, ?, 1, '2026-11-30T00:00:00Z')",
+            (mssp_setup["analyst"], encrypt_secret(secret)),
+        )
+        get_db().commit()
+    attacker = _stolen_linked_session(app, mssp_setup)
+    owner = _home(app, mssp_setup["analyst"], mssp_setup["provider"], "l2_responder")
+    assert owner.delete("/api/auth/mfa", json={"current_password": PASSWORD, "code": totp_code(secret)}).status_code == 204
+    assert attacker.get("/api/auth/me").status_code == 401
+    assert _linked_reasons(database, mssp_setup["analyst"]) == {"mfa_disabled"}
+
+
+def test_an_administrator_mfa_reset_and_a_role_change_end_every_linked_session(app, client, mssp_setup, database):
+    assert _grant(client, app, mssp_setup).status_code == 201
+    encoded = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
+    admin = database.execute(
+        "INSERT INTO users(email, password_hash, name, role, team, workspace_id, created_at, password_changed_at, is_active) "
+        "VALUES ('admin@mssp.test', ?, 'MSSP Admin', 'admin', 'Provider SOC', ?, '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', 1)",
+        (encoded, mssp_setup["provider"]),
+    ).lastrowid
+    attacker = _stolen_linked_session(app, mssp_setup)
+    operator = _home(app, admin, mssp_setup["provider"], "admin")
+    path = f"/api/admin/users/{mssp_setup['analyst']}/mfa"
+    assert operator.delete(path, json={"reason": "Verified recovery request"}).json["error"]["code"] == "REAUTHENTICATION_REQUIRED"
+    assert attacker.get("/api/auth/me").status_code == 200
+    assert operator.delete(path, json={"reason": "Verified recovery request", "current_password": PASSWORD}).status_code == 204
+    assert attacker.get("/api/auth/me").status_code == 401
+    assert _linked_reasons(database, mssp_setup["analyst"]) == {"mfa_reset"}
+    attacker = _stolen_linked_session(app, mssp_setup)
+    manager = _home(app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    assert manager.patch(f"/api/team/members/{mssp_setup['analyst']}", json={"role": "l1_analyst"}).status_code == 200
+    assert attacker.get("/api/auth/me").status_code == 401
+    assert _linked_reasons(database, mssp_setup["analyst"]) == {"mfa_reset", "role_changed"}
+
+
+def test_the_owner_sees_and_ends_a_linked_session(app, client, mssp_setup, database):
+    assert _grant(client, app, mssp_setup).status_code == 201
+    attacker = _stolen_linked_session(app, mssp_setup)
+    owner = _home(app, mssp_setup["analyst"], mssp_setup["provider"], "l2_responder")
+    items = owner.get("/api/auth/sessions").json["items"]
+    linked = [item for item in items if item["is_linked"] and item["revoked_at"] is None]
+    client_name = database.execute("SELECT name FROM workspaces WHERE id = 1").fetchone()[0]
+    assert len(linked) == 1 and linked[0]["team_name"] == client_name and linked[0]["is_current"] is False
+    assert all(item["team_name"] is None for item in items if not item["is_linked"])
+    assert owner.delete(f"/api/auth/sessions/{linked[0]['id']}").status_code == 204
+    assert attacker.get("/api/auth/me").status_code == 401
+    assert database.execute("SELECT revoked_reason FROM auth_sessions WHERE id = ?", (linked[0]["id"],)).fetchone()[0] == "user_revoked"
+
+    def audits():
+        return database.execute(
+            "SELECT workspace_id FROM security_audit_logs WHERE action = 'revoke' AND resource_type = 'auth_session' ORDER BY workspace_id"
+        ).fetchall()
+
+    assert [row[0] for row in audits()] == sorted([1, mssp_setup["provider"]])
+    # Ending it again changes nothing and records nothing more; another person's session is not reachable.
+    assert owner.delete(f"/api/auth/sessions/{linked[0]['id']}").status_code == 204
+    assert len(audits()) == 2
+    issue_session(app, mssp_setup["manager"], mssp_setup["provider"])
+    foreign = database.execute("SELECT MAX(id) FROM auth_sessions WHERE user_id = ?", (mssp_setup["manager"],)).fetchone()[0]
+    assert owner.delete(f"/api/auth/sessions/{foreign}").json["error"]["code"] == "SESSION_NOT_FOUND"
+    # While acting in the client team, the person lists the same sessions, the home ones included.
+    acting = _stolen_linked_session(app, mssp_setup)
+    ids = {item["id"] for item in acting.get("/api/auth/sessions").json["items"]}
+    assert linked[0]["id"] in ids and ids >= {item["id"] for item in items}

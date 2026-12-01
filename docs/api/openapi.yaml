@@ -63,7 +63,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account"
+            "description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account; DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to promote a member to manager or administrator or to switch a manager off"
           },
           "404": {
             "description": "Member unavailable in this team"
@@ -114,7 +114,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess)"
           },
           "409": {
             "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
@@ -606,6 +606,12 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "204": {
+            "description": "Session ended (also a session of one of the person's linked MSSP accounts); ending an ended session changes nothing"
+          },
+          "404": {
+            "description": "SESSION_NOT_FOUND: not a session of this person"
           }
         },
         "parameters": [
@@ -4261,7 +4267,7 @@
         "operationId": "autopsy_samples_download_sample_get__api_cases_case_id_samples_sample_id_download",
         "responses": {
           "200": {
-            "description": "Successful response"
+            "description": "The sample inside a ZIP encrypted with the conventional password infected (traditional ZIP encryption); X-Content-SHA256 is the sample's digest"
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -5054,7 +5060,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "PERMISSION_DENIED, CONTAINMENT_SELF_APPROVAL or REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess): needed for a target rated high or critical in any open case of the team, and to isolate a host or disable an account whose importance nobody recorded"
           }
         },
         "parameters": [
@@ -6015,10 +6021,13 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthorized"
+            "description": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; every refusal counts toward the integration's attempt limit"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "description": "INTAKE_SECRET_UNAVAILABLE: the stored HMAC secret cannot be decrypted with the configured credential key"
           }
         },
         "parameters": [
@@ -7843,7 +7852,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy"
           }
         },
         "requestBody": {
@@ -7873,7 +7882,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to promote a member to manager"
           }
         },
         "parameters": [
@@ -7913,7 +7922,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to switch a manager off"
           }
         },
         "parameters": [
@@ -7953,7 +7962,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy"
           }
         },
         "parameters": [

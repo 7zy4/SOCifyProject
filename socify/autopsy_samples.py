@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 
 from cryptography.fernet import InvalidToken
@@ -12,8 +13,9 @@ from .cases import _case_row
 from .db import get_db, inserted_id, transaction
 from .file_names import attachment_disposition, evidence_filename
 from .security import actor_id, cipher, current_user, encrypt_secret, error_response, has_permission, require_permission
-from .timeutils import iso_now
-from .validation import ValidationError, public_error_message
+from .timeutils import iso_now, utc_now
+from .validation import ValidationError, ascii_integer, public_error_message
+from .zip_crypto import SAMPLE_ARCHIVE_PASSWORD, encrypted_zip
 
 autopsy_samples_api = Blueprint("autopsy_samples", __name__)
 
@@ -127,19 +129,30 @@ def download_sample(case_id: int, sample_id: int):
             raise ValidationError("Sample digest mismatch")
     except (InvalidToken, ValueError):
         return error_response("SAMPLE_INTEGRITY_FAILED", "تعذر التحقق من سلامة العينة", 409)
+    # The sample leaves inside a ZIP encrypted with the conventional password "infected": the analyst's antivirus does
+    # not delete it on arrival and nobody runs it by a double click (socify.zip_crypto). The digest is the sample's own.
+    archive = encrypted_zip(_member_name(row["filename"], sample_id), content, utc_now())
     with transaction():
-        custody(case_id, "sample_downloaded", {"sample_id": sample_id, "sha256": row["sha256"]})
+        custody(case_id, "sample_downloaded", {"sample_id": sample_id, "sha256": row["sha256"], "archive": "zip-infected"})
     return Response(
-        content,
-        mimetype="application/octet-stream",
+        archive,
+        mimetype="application/zip",
         headers={
-            "Content-Disposition": attachment_disposition(f"quarantined-{sample_id}.bin"),
+            "Content-Disposition": attachment_disposition(f"quarantined-{sample_id}.zip"),
             "Content-Security-Policy": "default-src 'none'; sandbox",
             "X-Content-SHA256": row["sha256"],
+            "X-SOCify-Archive-Password": SAMPLE_ARCHIVE_PASSWORD,
             "Cache-Control": "no-store",
             "X-SOCify-Quarantined": "true",
         },
     )
+
+
+def _member_name(filename: object, sample_id: int) -> str:
+    """The sample's name inside the archive: its stored name reduced to plain ASCII letters, digits, dot, dash and
+    underscore, or quarantined-<id>.bin when nothing usable remains."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", str(filename or "")).strip("._")[:120]
+    return cleaned or f"quarantined-{sample_id}.bin"
 
 
 @autopsy_samples_api.post("/api/cases/<int:case_id>/samples/<int:sample_id>/analyze")
@@ -343,11 +356,12 @@ def quarantine_or_get_sample(case_id: int, original_name: str, content: bytes, s
 def _triage_pack(case, identifier):
     if identifier is None or identifier == "":
         return None
-    if isinstance(identifier, bool) or not str(identifier).isdigit() or not 1 <= int(identifier) <= 9223372036854775807:
+    pack_id = identifier if type(identifier) is int else ascii_integer(identifier)
+    if pack_id is None or not 1 <= pack_id <= 9223372036854775807:
         raise ValidationError("اختر حزمة YARA منشورة")
     pack = (
         get_db()
-        .execute("SELECT id,name,version,sha256,source FROM autopsy_yara_packs WHERE id=? AND workspace_id=?", (int(identifier), case["workspace_id"]))
+        .execute("SELECT id,name,version,sha256,source FROM autopsy_yara_packs WHERE id=? AND workspace_id=?", (pack_id, case["workspace_id"]))
         .fetchone()
     )
     if not pack:

@@ -55,7 +55,7 @@ def test_analysis_lease_is_readonly_empty_and_excludes_concurrent_service(tmp_pa
 
 
 @linux_only
-@pytest.mark.parametrize("missing", [b"fchmodat2", b"clone3"])
+@pytest.mark.parametrize("missing", [b"fchmodat2", b"clone3", b"fsopen", b"mount_setattr", b"open_tree", b"personality"])
 def test_missing_security_critical_syscall_resolution_fails_before_loading_filter(monkeypatch, missing):
     library = analysis_sandbox.ctypes.CDLL("libseccomp.so.2", use_errno=True)
     original = library.seccomp_syscall_resolve_name

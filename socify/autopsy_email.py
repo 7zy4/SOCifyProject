@@ -61,38 +61,11 @@ def inspect_email(content: bytes) -> dict:
     for key in ("From", "To", "Cc", "Reply-To", "Subject", "Date", "Message-ID", "Return-Path", "Authentication-Results", "Received-SPF"):
         headers[key] = "\n".join(str(value) for value in message.get_all(key, []))[:4096]
     attachments: list[dict] = []
-    plain, html_text, links = [], [], []
-    part_count, header_count = 0, 0
-    pending = [(message, 0)]
-    leaves = []
-    attachment_count = 0
-    while pending:
-        part, depth = pending.pop()
-        if depth > MAX_MIME_DEPTH:
-            raise ValidationError("تداخل أجزاء MIME يتجاوز الحد المسموح")
-        part_count += 1
-        header_count += len(part.keys())
-        if part_count > MAX_MIME_PARTS or header_count > 200:
-            raise ValidationError("عدد أجزاء MIME أو رؤوس الرسالة يتجاوز الحد المسموح")
-        is_attachment = (
-            bool(part.get_filename())
-            or part.get_content_disposition() == "attachment"
-            or (not part.is_multipart() and part.get_content_type() not in {"text/plain", "text/html"})
-        )
-        if is_attachment:
-            attachment_count += 1
-            if attachment_count > MAX_ATTACHMENTS:
-                raise ValidationError("عدد المرفقات يتجاوز الحد المسموح")
-        if part.is_multipart():
-            children = part.get_payload()
-            if not isinstance(children, list):
-                raise ValidationError("بنية MIME غير صالحة")
-            if len(children) + len(pending) + part_count > MAX_MIME_PARTS:
-                raise ValidationError("عدد أجزاء MIME أو رؤوس الرسالة يتجاوز الحد المسموح")
-            pending.extend((child, depth + 1) for child in reversed(children))
-            continue
-        leaves.append((part, is_attachment))
-    # Validate the entire MIME tree before decoding any body or attachment.
+    plain: list[str] = []
+    html_text: list[str] = []
+    links: list[str] = []
+    # The one MIME walker (also used by the quick triage): the entire tree is validated before any part is decoded.
+    leaves, part_count = _walk_mime_parts(message)
     for part, is_attachment in leaves:
         data = part.get_payload(decode=True) or b""
         if not isinstance(data, bytes):
@@ -109,19 +82,7 @@ def inspect_email(content: bytes) -> dict:
                 }
             )
             continue
-        try:
-            text = data.decode(part.get_content_charset() or "utf-8", errors="replace")
-        except LookupError:
-            text = data.decode("utf-8", errors="replace")
-        text = text[:65536]
-        if part.get_content_type() == "text/html":
-            parser = MailText()
-            parser.feed(text)
-            html_text.append("".join(parser.text))
-            links.extend(parser.links)
-        else:
-            plain.append(text)
-        links.extend(re.findall(r"https?://[^\s<>\"']+", text, re.I))
+        _collect_text(part, data, plain, html_text, links)
     body = "\n".join(plain or html_text)
     return {
         "headers": headers,
@@ -296,6 +257,23 @@ def _flag_email_headers(add_header_flag, headers, reply_to_email, return_path_em
         add_header_flag("urgent_lure_subject", "low", 10, "عنوان الرسالة يستخدم صياغة استعجال شائعة في التصيد.")
 
 
+def _collect_text(part, data: bytes, plain: list[str], html_text: list[str], links: list[str]) -> None:
+    """A text part's readable text and links, the same way for full inspection and the quick triage."""
+    try:
+        text = data.decode(part.get_content_charset() or "utf-8", errors="replace")
+    except LookupError:
+        text = data.decode("utf-8", errors="replace")
+    text = text[:65536]
+    if part.get_content_type() == "text/html":
+        parser = MailText()
+        parser.feed(text)
+        html_text.append("".join(parser.text))
+        links.extend(parser.links)
+    else:
+        plain.append(text)
+    links.extend(re.findall(r"https?://[^\s<>\"']+", text, re.I))
+
+
 def _walk_mime_parts(message):
     """Walk the MIME tree depth-first within the depth, part, header and attachment limits, returning its leaf parts."""
     pending = [(message, 0)]
@@ -335,7 +313,9 @@ def _triage_email_parts(email_risk, leaves):
     from .autopsy_static_analysis import inspect_static_bytes
 
     attachments: list[dict] = []
-    plain, html_text, links = [], [], []
+    plain: list[str] = []
+    html_text: list[str] = []
+    links: list[str] = []
     for part, is_attachment in leaves:
         data = part.get_payload(decode=True) or b""
         if not isinstance(data, bytes):
@@ -368,19 +348,7 @@ def _triage_email_parts(email_risk, leaves):
                 }
             )
             continue
-        try:
-            text = data.decode(part.get_content_charset() or "utf-8", errors="replace")
-        except LookupError:
-            text = data.decode("utf-8", errors="replace")
-        text = text[:65536]
-        if part.get_content_type() == "text/html":
-            parser = MailText()
-            parser.feed(text)
-            html_text.append("".join(parser.text))
-            links.extend(parser.links)
-        else:
-            plain.append(text)
-        links.extend(re.findall(r"https?://[^\s<>\"']+", text, re.I))
+        _collect_text(part, data, plain, html_text, links)
     return attachments, email_risk, html_text, links, plain
 
 

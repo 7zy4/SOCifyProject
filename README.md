@@ -112,19 +112,21 @@ PowerShell (Windows):
 
 ```powershell
 $k = { $b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_') }
-"SOCIFY_SECRET_KEY=$(& $k)`nSOCIFY_CREDENTIAL_KEY=$(& $k)" | Out-File -Encoding ascii .env
+"SOCIFY_SECRET_KEY=$(& $k)`nSOCIFY_CREDENTIAL_KEY=$(& $k)`nSOCIFY_ALLOW_PLAIN_HTTP=1" | Out-File -Encoding ascii .env
 ```
 
 Bash (Linux وmacOS):
 
 ```bash
 key() { openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n'; }
-printf 'SOCIFY_SECRET_KEY=%s\nSOCIFY_CREDENTIAL_KEY=%s\n' "$(key)" "$(key)" > .env && chmod 600 .env
+printf 'SOCIFY_SECRET_KEY=%s\nSOCIFY_CREDENTIAL_KEY=%s\nSOCIFY_ALLOW_PLAIN_HTTP=1\n' "$(key)" "$(key)" > .env && chmod 600 .env
 ```
 
 </div>
 
 > **مهم:** احتفظ بنسخة آمنة من `.env`. المفتاح الثاني يشفّر الأدلة والتقارير، ومن دونه لا يمكن فتحها.
+>
+> السطر الثالث يسمح بـHTTP لأن المنصة تعمل على هذا الجهاز وحده (loopback). قبل فتحها لمستخدمين آخرين ضعها خلف وكيل TLS واتبع [خلف وكيل TLS](docs/operations.md#خلف-وكيل-tls).
 
 **2. شغّل المنصة.** البناء الأول يستغرق بضع دقائق.
 

@@ -2,13 +2,15 @@ from flask import Blueprint, current_app, jsonify, request
 
 from .autopsy_pipeline import full_case_scope_sql
 from .case_counts import consistent_read
+from .case_states import SQL_NO_NEW_WORK
 from .db import get_db
 from .operational import case_scope
 from .security import current_user, error_response, has_permission, require_permission, workspace_id
 from .timeutils import iso_now
 
 autopsy_soc_api = Blueprint("autopsy_soc", __name__)
-CHANNEL = "CASE WHEN c.status IN ('closed','cancelled') THEN 'closed' WHEN c.status IN ('new','open','triaged') THEN 'main' ELSE 'investigation' END"
+# A case that takes no new work (socify.case_states) sits in the closed channel.
+CHANNEL = f"CASE WHEN c.status IN {SQL_NO_NEW_WORK} THEN 'closed' WHEN c.status IN ('new','open','triaged') THEN 'main' ELSE 'investigation' END"
 
 
 @autopsy_soc_api.get("/api/soc/monitoring")

@@ -164,8 +164,9 @@ window.SOCifyContainment = (() => {
       const password = node("input", { type: "password", name: "current_password", autocomplete: "current-password", required: true });
       const approveSubmit = node("button", { type: "submit", class: "button primary", text: t("اعتماد وتنفيذ") });
       // A linked MSSP account has no password of its own: its owner confirms with their provider account's password.
-      const passwordLabel = state.user?.is_delegate ? t("كلمة مرور حسابك في الفريق المزوّد لأصل عالي الأهمية") : t("كلمة مرورك لأصل عالي الأهمية");
-      const approveForm = node("form", { class: "inline-action" }, [item.criticality === "high" || item.criticality === "critical" ? field(passwordLabel, password) : null, approveSubmit]);
+      // The server says when the password is needed (an important target, or a host or account nobody rated).
+      const passwordLabel = state.user?.is_delegate ? t("كلمة مرور حسابك في الفريق المزوّد لتأكيد الإجراء") : t("كلمة مرورك لتأكيد الإجراء");
+      const approveForm = node("form", { class: "inline-action" }, [item.step_up_required ? field(passwordLabel, password) : null, approveSubmit]);
       approveForm.addEventListener("submit", (event) => call("decision", { decision: "approve", ...(approveForm.contains(password) ? { current_password: password.value } : {}) }, approveSubmit)(event));
       const reason = node("input", { name: "reason", required: true, minlength: 3, maxlength: 1000, autocomplete: "off" });
       const rejectSubmit = node("button", { type: "submit", class: "button", text: t("تأكيد الرفض") });

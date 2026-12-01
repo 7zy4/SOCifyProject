@@ -1,4 +1,6 @@
 import base64
+import ctypes
+import errno
 import hashlib
 import json
 import multiprocessing
@@ -35,6 +37,9 @@ def syscall_probe(connection):
     thread.start()
     thread.join(timeout=2)
     result["threads"] = observed == ["native-font-thread-allowed"]
+    # Querying the execution domain is harmless and allowed to any process; under the filter it is refused.
+    libc = ctypes.CDLL(None, use_errno=True)
+    result["personality"] = libc.personality(0xFFFFFFFF) == -1 and ctypes.get_errno() == errno.EPERM
     connection.send(result)
     connection.close()
     directory.cleanup()
@@ -49,7 +54,7 @@ def test_real_kernel_seccomp_blocks_network_and_fork_but_preserves_native_font_t
     child.close()
     try:
         assert parent.poll(20), "Seccomp probe did not return"
-        assert parent.recv() == {"network": True, "process": True, "metadata": True, "threads": True}
+        assert parent.recv() == {"network": True, "process": True, "metadata": True, "threads": True, "personality": True}
         process.join(timeout=5)
         assert process.exitcode == 0
     finally:

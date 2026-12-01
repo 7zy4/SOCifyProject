@@ -58,7 +58,7 @@ function autopsyBadge(value, context = "") {
   return node("span", { class: `badge ${token}${kind}`, text: label || "—", title: label || "" });
 }
 
-Object.assign(autopsyLabels, { identity_provider: SOCifyLocale.text("مزود الهوية"), email_gateway: SOCifyLocale.text("بوابة البريد"), mobile_device: SOCifyLocale.text("جهاز محمول"), storage: SOCifyLocale.text("نظام تخزين"), virtual_machine: SOCifyLocale.text("آلة افتراضية"), industrial_device: SOCifyLocale.text("جهاز صناعي"), unpatched_software: SOCifyLocale.text("برمجيات غير محدثة"), weak_authentication: SOCifyLocale.text("مصادقة ضعيفة"), insecure_remote_access: SOCifyLocale.text("وصول بعيد غير آمن"), insufficient_segmentation: SOCifyLocale.text("تقسيم شبكي غير كاف"), data_exposure: SOCifyLocale.text("انكشاف بيانات"), process_gap: SOCifyLocale.text("فجوة في الإجراءات") });
+Object.assign(autopsyLabels, { identity_provider: SOCifyLocale.text("مزود الهوية"), user_account: SOCifyLocale.text("حساب مستخدم"), email_gateway: SOCifyLocale.text("بوابة البريد"), mobile_device: SOCifyLocale.text("جهاز محمول"), storage: SOCifyLocale.text("نظام تخزين"), virtual_machine: SOCifyLocale.text("آلة افتراضية"), industrial_device: SOCifyLocale.text("جهاز صناعي"), unpatched_software: SOCifyLocale.text("برمجيات غير محدثة"), weak_authentication: SOCifyLocale.text("مصادقة ضعيفة"), insecure_remote_access: SOCifyLocale.text("وصول بعيد غير آمن"), insufficient_segmentation: SOCifyLocale.text("تقسيم شبكي غير كاف"), data_exposure: SOCifyLocale.text("انكشاف بيانات"), process_gap: SOCifyLocale.text("فجوة في الإجراءات") });
 autopsyLabels.reason = SOCifyLocale.text("السبب");
 autopsyLabels.address = SOCifyLocale.text("عنوان الشبكة");
 Object.assign(autopsyLabels, { handoff_to: SOCifyLocale.text("العضو البديل للمسؤوليات"), assignee: SOCifyLocale.text("المحلل المسؤول"), instructions: SOCifyLocale.text("المطلوب تحليله وتسليمه"), email: SOCifyLocale.text("البريد الإلكتروني الداخلي"), task_id: SOCifyLocale.text("المهمة المرتبطة"), decision: SOCifyLocale.text("القرار الموثق") });
@@ -176,6 +176,32 @@ function autopsyModal(title, content) {
   dialog.addEventListener("close", () => { observer.disconnect(); dialog.remove(); previous?.focus(); }, { once: true });
   dialog.showModal();
   return dialog;
+}
+
+// The server decides which changes need the person's password again (REAUTHENTICATION_REQUIRED). The change is sent
+// once without it; when asked, the password is requested in a small dialog and the change is sent again with it. The
+// password is never stored, kept in a draft or sent anywhere else. Cancelling keeps the original refusal.
+function askPassword(title) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const input = node("input", { type: "password", name: "current_password", required: true, maxlength: 128, autocomplete: "current-password" });
+    const form = node("form", { class: "form-grid" }, [field(SOCifyLocale.text("كلمة مرورك"), input), node("div", { class: "action-row span-2" }, node("button", { type: "submit", class: "button primary", text: SOCifyLocale.text("تأكيد") }))]);
+    const dialog = autopsyModal(title, form);
+    form.addEventListener("submit", (event) => { event.preventDefault(); settled = true; const value = input.value; input.value = ""; dialog.close(); resolve(value); });
+    dialog.addEventListener("close", () => { input.value = ""; if (!settled) resolve(null); }, { once: true });
+    input.focus();
+  });
+}
+
+async function withPasswordStepUp(send) {
+  try {
+    return await send({});
+  } catch (error) {
+    if (error?.code !== "REAUTHENTICATION_REQUIRED") throw error;
+    const password = await askPassword(error.message);
+    if (password === null) throw error;
+    return await send({ current_password: password });
+  }
 }
 
 function autopsyReferenceChoice(name, source, required = false) {

@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import sqlite3
+import zipfile
 
 import pytest
 
@@ -70,7 +71,13 @@ def test_quarantine_local_analysis_and_manual_virustotal_join_the_case(autopsy_c
     assert client.get(base).json["version"] == version
     login_as("soc_manager")
     downloaded = client.get(base + f"/samples/{sample_id}/download")
-    assert downloaded.data == content
+    # D5 (2026-12-01): the sample leaves inside a ZIP encrypted with the conventional password "infected".
+    assert downloaded.mimetype == "application/zip" and downloaded.headers["X-SOCify-Archive-Password"] == "infected"
+    archive = zipfile.ZipFile(io.BytesIO(downloaded.data))
+    (member,) = archive.infolist()
+    assert member.flag_bits & 1 and archive.read(member, pwd=b"infected") == content and content not in downloaded.data
+    assert downloaded.headers["X-Content-SHA256"] == hashlib.sha256(content).hexdigest()
+    assert 'filename="quarantined-' in downloaded.headers["Content-Disposition"] and ".zip" in downloaded.headers["Content-Disposition"]
     assert downloaded.headers["X-SOCify-Quarantined"] == "true"
     assert downloaded.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
     assert "attachment" in downloaded.headers["Content-Disposition"]

@@ -19,3 +19,58 @@ def test_development_server_never_starts_in_a_normalized_production_mode(monkeyp
     monkeypatch.setattr(run, "create_app", lambda: pytest.fail("Production must not start the development application"))
     with pytest.raises(RuntimeError, match="Use Gunicorn"):
         run.main()
+
+
+# A mistyped number fell back to the default in silence, and SOCIFY_LOGIN_ATTEMPTS=0 blocked every
+# sign-in while 0 turned other limits off. Now a value that is not a whole number within its bounds stops start-up, and
+# 0 means "off" only where a limit may be off.
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SOCIFY_LOGIN_ATTEMPTS", "0"),
+        ("SOCIFY_LOGIN_ATTEMPTS", "five"),
+        ("SOCIFY_LOGIN_ATTEMPTS", "٥"),
+        ("SOCIFY_LOGIN_WINDOW_SECONDS", "10"),
+        ("SOCIFY_REAUTH_ATTEMPTS", "-1"),
+        ("SOCIFY_SESSION_SECONDS", "1e4"),
+        ("SOCIFY_TRUSTED_PROXIES", "9"),
+        ("SOCIFY_INTAKE_GROUP_SECONDS", "999999"),
+        ("SOCIFY_MAX_UPLOAD_BYTES", "12MB"),
+        ("SOCIFY_SMTP_PORT", "70000"),
+    ],
+)
+def test_an_invalid_number_stops_start_up_naming_the_variable(monkeypatch, name, value):
+    from socify.config import build_config, egress_settings
+
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=name):
+        egress_settings() if name == "SOCIFY_SMTP_PORT" else build_config()
+
+
+OPTIONAL_LIMITS = {
+    "SOCIFY_LOGIN_IP_ATTEMPTS": "RATE_LIMIT_LOGIN_IP_ATTEMPTS",
+    "SOCIFY_LOGIN_ACCOUNT_ATTEMPTS": "RATE_LIMIT_LOGIN_ACCOUNT_ATTEMPTS",
+    "SOCIFY_REGISTER_ATTEMPTS": "RATE_LIMIT_REGISTER_ATTEMPTS",
+    "SOCIFY_SOURCE_KEY_ATTEMPTS": "RATE_LIMIT_SOURCE_KEY_ATTEMPTS",
+    "SOCIFY_REAUTH_ATTEMPTS": "RATE_LIMIT_REAUTH_ATTEMPTS",
+}
+
+
+@pytest.mark.parametrize("name", list(OPTIONAL_LIMITS))
+def test_zero_turns_an_optional_limit_off(monkeypatch, name):
+    from socify.config import build_config
+
+    monkeypatch.setenv(name, "0")
+    assert build_config()[OPTIONAL_LIMITS[name]] == 0
+
+
+def test_unset_and_empty_values_keep_the_defaults(monkeypatch):
+    from socify.config import build_config
+
+    monkeypatch.setenv("SOCIFY_LOGIN_ATTEMPTS", "")
+    monkeypatch.delenv("SOCIFY_LOGIN_WINDOW_SECONDS", raising=False)
+    monkeypatch.setenv("SOCIFY_TRUSTED_PROXIES", " 2 ")
+    config = build_config()
+    assert (config["RATE_LIMIT_LOGIN_ATTEMPTS"], config["RATE_LIMIT_LOGIN_WINDOW_SECONDS"], config["TRUSTED_PROXY_HOPS"]) == (5, 900, 2)

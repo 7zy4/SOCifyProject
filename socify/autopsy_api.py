@@ -8,6 +8,7 @@ from .api_tokens import accepts_token
 from .autopsy_domain import KINDS, canonical, custody, member_has_open_work, text_value, touch_case, validate_record
 from .case_counts import cached_case_count, consistent_read
 from .case_policy import case_policy
+from .case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
 from .cases import _case_row, _case_view, create_case, list_cases
 from .db import get_db, inserted_id, transaction
 from .security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
@@ -309,7 +310,7 @@ def cases_claimable():
     rows = (
         get_db()
         .execute(
-            """SELECT c.id, c.reference, socify_case_title(c.title, c.title_en) AS title, c.title_en, c.severity, c.priority, c.status, c.created_at, c.updated_at,
+            f"""SELECT c.id, c.reference, socify_case_title(c.title, c.title_en) AS title, c.title_en, c.severity, c.priority, c.status, c.created_at, c.updated_at,
                       COALESCE(ctx.classification, 'confidential') AS classification, socify_user_name(u.name,u.name_ar,u.name_en) AS creator_name
                FROM incident_cases c
                LEFT JOIN autopsy_case_context ctx ON ctx.case_id = c.id
@@ -317,7 +318,7 @@ def cases_claimable():
                WHERE c.workspace_id = ?
                  AND c.archived_at IS NULL
                  AND c.assignee IS NULL
-                 AND c.status NOT IN ('closed', 'cancelled')
+                 AND c.status NOT IN {SQL_NO_NEW_WORK}
                  AND COALESCE(ctx.classification, 'confidential') != 'restricted'
                ORDER BY c.updated_at DESC
                LIMIT 100""",
@@ -352,7 +353,7 @@ def case_claim(case_id: int):
             return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
         if not case_approved(case_id):
             return error_response("CASE_APPROVAL_REQUIRED", "بانتظار اعتماد المدير؛ أعمال القضية مقفلة", 409)
-        if row["status"] in {"closed", "cancelled"}:
+        if row["status"] in NO_NEW_WORK:
             return error_response("CASE_CLOSED", "لا يمكن استلام ملكية قضية مغلقة أو ملغاة", 409)
         current_actor = actor_id()
         if row["assignee"] is not None and int(row["assignee"]) != int(current_actor or 0):

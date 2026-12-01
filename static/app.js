@@ -137,6 +137,17 @@ function delegateBadge(provider) {
 // history events shown on a case. Values are the Arabic labels; English comes from localization.js like every other
 // label. tests/unit/test_audit_label_catalog.py scans the server code and fails when an event has no entry here.
 const auditLabels = {
+  "archive": "الأرشيف",
+  "auto_case_actor_invalid": "إنشاء تلقائي متوقف لمنشئ غير مخول",
+  "creator": "المنشئ",
+  "intake_follow_up_failed": "تعذرت خطوة بعد استلام التنبيهات",
+  "invitations_withdrawn": "دعوات مسحوبة",
+  "linked": "حساب مرتبط",
+  "session_user_id": "حساب الجلسة",
+  "sessions_ended": "جلسات منتهية",
+  "step": "الخطوة",
+  "team_invitation": "دعوة فريق",
+  "withdraw": "سحب",
   "acknowledge_quick_report": "إقرار استلام التقرير السريع",
   "activate": "تفعيل",
   "admin_reset": "إعادة تعيين من المسؤول",

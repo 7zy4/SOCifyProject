@@ -15,7 +15,7 @@ ERROR_CODES = set(re.findall(r"\b([A-Z][A-Z0-9_]+):", SCRIPT.split("const errors
 
 def _messages() -> dict[tuple[str, str], str]:
     """(code, Arabic message) -> where: literal messages, module-level message constants and public_error_message()
-    fallbacks, as error_response() and the re-authentication helper send them."""
+    fallbacks, as error_response() and the re-authentication helpers send them."""
     found: dict[tuple[str, str], str] = {}
     for path in sorted((ROOT / "socify").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -31,7 +31,10 @@ def _messages() -> dict[tuple[str, str], str]:
                 continue
             name = getattr(node.func, "id", getattr(node.func, "attr", None))
             args = node.args[1:] if name == "_reauthentication_failed" else node.args
-            if name not in {"error_response", "_reauthentication_failed"} or len(args) < 2 or not isinstance(args[0], ast.Constant):
+            if name == "step_up_refusal" and len(node.args) == 3:
+                # The shared password re-check answers REAUTHENTICATION_REQUIRED with the caller's message.
+                args = [ast.Constant("REAUTHENTICATION_REQUIRED"), node.args[2]]
+            elif name not in {"error_response", "_reauthentication_failed"} or len(args) < 2 or not isinstance(args[0], ast.Constant):
                 continue
             message = args[1]
             if isinstance(message, ast.Constant):

@@ -22,9 +22,17 @@ function securityForm(fields, action, submitLabel, { stacked = false } = {}) {
   return form;
 }
 
-// The sessions of this account: each time its own isolated element, the current one marked beside its number.
+// The sessions of this person: each time its own isolated element, the current one marked beside its number, and a
+// session in a client team (through a linked MSSP account) named by that team, so it can be ended from here too.
+function profileSessionLabel(item) {
+  const parts = [String(item.id)];
+  if (item.is_current) parts.push(SOCifyLocale.text("الحالية"));
+  if (item.is_linked) parts.push(metaPair(SOCifyLocale.text("لدى العميل"), node("bdi", { "data-user-content": "true", text: item.team_name || "—" })));
+  return parts.length > 1 ? metaLine(parts, "") : item.id;
+}
+
 function profileSessions(sessions) {
-  return panel(SOCifyLocale.text("جلساتي"), table([{ label: SOCifyLocale.text("الجلسة"), value: (item) => (item.is_current ? metaLine([String(item.id), SOCifyLocale.text("الحالية")], "") : item.id) }, { label: SOCifyLocale.text("بدأت"), value: (item) => timeNode(item.created_at) }, { label: SOCifyLocale.text("آخر نشاط"), value: (item) => timeNode(item.last_seen_at) }, { label: SOCifyLocale.text("تنتهي"), value: (item) => timeNode(item.expires_at) }, { label: SOCifyLocale.text("الحالة"), value: (item) => item.revoked_at ? SOCifyLocale.text("ملغاة") : SOCifyLocale.text("نشطة") }, { label: SOCifyLocale.text("إدارة"), value: (item) => !item.revoked_at ? button(SOCifyLocale.text("إلغاء الجلسة"), async () => { try { await api(`/api/auth/sessions/${item.id}`, { method: "DELETE" }); if (item.is_current) window.location.assign("/login"); else await window.SOCifyAutopsy.profile(); } catch (error) { handleError(error); } }) : "—" }], sessions.items), true);
+  return panel(SOCifyLocale.text("جلساتي"), table([{ label: SOCifyLocale.text("الجلسة"), value: profileSessionLabel }, { label: SOCifyLocale.text("بدأت"), value: (item) => timeNode(item.created_at) }, { label: SOCifyLocale.text("آخر نشاط"), value: (item) => timeNode(item.last_seen_at) }, { label: SOCifyLocale.text("تنتهي"), value: (item) => timeNode(item.expires_at) }, { label: SOCifyLocale.text("الحالة"), value: (item) => item.revoked_at ? SOCifyLocale.text("ملغاة") : SOCifyLocale.text("نشطة") }, { label: SOCifyLocale.text("إدارة"), value: (item) => !item.revoked_at ? button(SOCifyLocale.text("إلغاء الجلسة"), async () => { try { await api(`/api/auth/sessions/${item.id}`, { method: "DELETE" }); if (item.is_current) window.location.assign("/login"); else await window.SOCifyAutopsy.profile(); } catch (error) { handleError(error); } }) : "—" }], sessions.items), true);
 }
 
 window.SOCifyAutopsy.profile = async () => {

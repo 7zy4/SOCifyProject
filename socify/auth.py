@@ -25,6 +25,7 @@ from .security import (
     generate_totp_secret,
     login_required,
     matching_totp_counter,
+    normalize_code,
     password_error,
     require_permission,
 )
@@ -274,6 +275,43 @@ def _reauthentication_failed(user_id: int, code: str, message: str, status: int)
     return error_response(code, message, status)
 
 
+def step_up_refusal(user: dict[str, Any], supplied: object, message: str):
+    """The password re-check every sensitive decision shares (containment on an important target, a promotion to manager,
+    deactivating a manager, an administrator's MFA reset): None when ``supplied`` is the person's own password, else the
+    refusal. A linked MSSP account proves itself with its home account (``step_up_account``). A request that sends no
+    password learns that one is needed and is not counted as a guess; a wrong one counts toward the shared limit."""
+    account, stored = step_up_account(user)
+    if _reauthentication_blocked(account):
+        return _reauthentication_limited(account)
+    if supplied is None:
+        return error_response("REAUTHENTICATION_REQUIRED", message, 403)
+    if not _password_matches(supplied, stored):
+        return _reauthentication_failed(account, "REAUTHENTICATION_REQUIRED", message, 403)
+    _record_reauthentication(account, True)
+    return None
+
+
+def end_person_sessions(user_id: int, reason: str, keep_session_hash: str | None = None) -> int:
+    """End every open session of a person: their own account's and those of each linked MSSP account they own. A linked
+    account acts only inside a session its owner started, so a credential event on the owner (password change, MFA reset
+    or removal, deactivation, role change) must end those sessions too. ``keep_session_hash`` spares the session making
+    the change. Returns how many sessions ended."""
+    return int(
+        get_db()
+        .execute(
+            "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = ? WHERE revoked_at IS NULL AND session_hash IS NOT ? "
+            "AND (user_id = ? OR user_id IN (SELECT id FROM users WHERE delegate_of = ?))",
+            (iso_now(), reason, keep_session_hash, user_id, user_id),
+        )
+        .rowcount
+    )
+
+
+def current_session_hash() -> str | None:
+    raw = session.get("session_id")
+    return hashlib.sha256(raw.encode()).hexdigest() if isinstance(raw, str) else None
+
+
 def _backup_code_valid(user_id: int, code: str) -> bool:
     row = (
         get_db()
@@ -294,9 +332,10 @@ def _mfa_valid(user_id: int, candidate: object, consume: bool = False) -> bool:
     enrollment = get_db().execute("SELECT secret_ciphertext, enabled FROM mfa_enrollments WHERE user_id = ?", (user_id,)).fetchone()
     if not enrollment or not enrollment["enabled"]:
         return True
-    if not isinstance(candidate, str) or not re.fullmatch(r"(?:[0-9]{6}|[0-9A-Fa-f]{10}|[0-9A-Fa-f]{32})", candidate.strip()):
+    # Typed on any keyboard: Arabic-Indic digits and spaces are read as the code (socify.security.normalize_code).
+    candidate = normalize_code(candidate)
+    if candidate is None or not re.fullmatch(r"(?:[0-9]{6}|[0-9A-Fa-f]{10}|[0-9A-Fa-f]{32})", candidate):
         return False
-    candidate = candidate.strip()
     try:
         secret = decrypt_secret(enrollment["secret_ciphertext"])
     except ValueError:
@@ -607,38 +646,57 @@ def me():
     return jsonify(body)
 
 
+# The sessions a person owns: their own account's and those of every linked MSSP account they own (``mssp``), whichever
+# of the two the current session belongs to.
+PERSON_SESSIONS = (
+    "SELECT s.id, s.session_hash, s.user_id, s.workspace_id, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, s.ip_address, s.user_agent, "
+    "u.delegate_of, w.name AS team_name FROM auth_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN workspaces w ON w.id = s.workspace_id "
+    "WHERE (s.user_id = ? OR u.delegate_of = ?)"
+)
+
+
+def _person_id() -> int:
+    user = _active_user()
+    return int(user.get("delegate_of") or user["id"])
+
+
 @auth_api.get("/api/auth/sessions")
 @login_required
 def sessions_list():
-    raw = session.get("session_id")
-    digest = hashlib.sha256(raw.encode()).hexdigest() if isinstance(raw, str) else ""
-    rows = (
-        get_db()
-        .execute(
-            """SELECT id, session_hash, created_at, last_seen_at, expires_at, revoked_at, ip_address, user_agent
-        FROM auth_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 50""",
-            (actor_id(),),
-        )
-        .fetchall()
-    )
-    return jsonify(
-        {
-            "items": [
-                {**{key: value for key, value in dict(row).items() if key != "session_hash"}, "is_current": secrets.compare_digest(row["session_hash"], digest)}
-                for row in rows
-            ]
-        }
-    )
+    digest = current_session_hash() or ""
+    person = _person_id()
+    rows = get_db().execute(f"{PERSON_SESSIONS} ORDER BY s.created_at DESC, s.id DESC LIMIT 50", (person, person)).fetchall()
+    items = []
+    for row in rows:
+        item = {key: row[key] for key in ("id", "created_at", "last_seen_at", "expires_at", "revoked_at", "ip_address", "user_agent")}
+        item["is_current"] = secrets.compare_digest(row["session_hash"], digest)
+        # A session in a client team, through one of the person's linked accounts: named by the client team it acts in.
+        item["is_linked"] = row["delegate_of"] is not None
+        item["team_name"] = row["team_name"] if item["is_linked"] else None
+        items.append(item)
+    return jsonify({"items": items})
 
 
 @auth_api.delete("/api/auth/sessions/<int:session_id>")
 @login_required
 def revoke_session(session_id: int):
-    row = get_db().execute("SELECT id FROM auth_sessions WHERE id = ? AND user_id = ?", (session_id, actor_id())).fetchone()
-    if not row:
-        return error_response("SESSION_NOT_FOUND", "الجلسة غير موجودة", 404)
-    get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE id = ?", (iso_now(), session_id))
-    record_audit(get_db(), "revoke", "auth_session", session_id)
+    """End one of the person's sessions, also one opened in a client team through their linked account."""
+    person = _person_id()
+    with transaction():
+        row = get_db().execute(f"{PERSON_SESSIONS} AND s.id = ?", (person, person, session_id)).fetchone()
+        if not row:
+            return error_response("SESSION_NOT_FOUND", "الجلسة غير موجودة", 404)
+        ended = (
+            get_db()
+            .execute("UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'user_revoked' WHERE id = ? AND revoked_at IS NULL", (iso_now(), session_id))
+            .rowcount
+        )
+        if ended:
+            details = {"session_user_id": int(row["user_id"]), "linked": row["delegate_of"] is not None}
+            record_audit(get_db(), "revoke", "auth_session", session_id, details=details)
+            if row["delegate_of"] is not None and int(row["workspace_id"]) != int(_active_user()["workspace_id"]):
+                # The client team sees its linked account's session end, as it sees it start and end on a switch.
+                record_audit(get_db(), "revoke", "auth_session", session_id, details=details, actor=person, workspace=int(row["workspace_id"]))
     return "", 204
 
 
@@ -690,12 +748,9 @@ def change_password():
     replacement = bcrypt.hashpw(str(new).encode(), bcrypt.gensalt(rounds=12)).decode()
     with transaction():
         get_db().execute("UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?", (replacement, iso_now(), actor_id()))
-        raw = session.get("session_id")
-        current_hash = hashlib.sha256(raw.encode()).hexdigest() if isinstance(raw, str) else ""
-        get_db().execute(
-            "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND session_hash != ? AND revoked_at IS NULL", (iso_now(), actor_id(), current_hash)
-        )
-        record_audit(get_db(), "password_change", "user", actor_id())
+        # Every other session ends, including those of the person's linked accounts in client teams.
+        ended = end_person_sessions(actor_id(), "password_changed", current_session_hash())
+        record_audit(get_db(), "password_change", "user", actor_id(), details={"sessions_ended": ended})
     return jsonify({"message": "تم تغيير كلمة المرور وإلغاء الجلسات الأخرى"})
 
 
@@ -758,9 +813,9 @@ def mfa_verify():
     identity, address = f"mfa-verification:{actor_id()}", request.remote_addr or "unknown"
     if _rate_limited(identity, address):
         return error_response("RATE_LIMITED", "محاولات تحقق كثيرة؛ انتظر ثم أعد المحاولة", 429)
-    code = _payload().get("code")
+    code = normalize_code(_payload().get("code"))
     enrollment = get_db().execute("SELECT secret_ciphertext, enabled FROM mfa_enrollments WHERE user_id = ?", (actor_id(),)).fetchone()
-    if not enrollment or not isinstance(code, str):
+    if not enrollment or code is None:
         return error_response("MFA_ENROLLMENT_NOT_FOUND", "ابدأ إعداد المصادقة أولًا", 404)
     if enrollment["enabled"]:
         return error_response("MFA_ALREADY_ENABLED", "المصادقة متعددة العوامل مفعّلة؛ لا تُصدر رموز استرداد جديدة من هنا", 409)
@@ -768,7 +823,7 @@ def mfa_verify():
         secret = decrypt_secret(enrollment["secret_ciphertext"])
     except ValueError:
         return error_response("MFA_KEY_MISMATCH", "تعذر فك إعداد المصادقة. أعد التسجيل", 409)
-    counter = matching_totp_counter(secret, code.strip())
+    counter = matching_totp_counter(secret, code)
     if counter is None:
         _record_attempt(identity, address, False)
         record_audit(get_db(), "verify", "mfa", actor_id(), "denied")
@@ -811,7 +866,9 @@ def mfa_disable():
     with transaction():
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (actor_id(),))
         get_db().execute("DELETE FROM mfa_enrollments WHERE user_id = ?", (actor_id(),))
-        record_audit(get_db(), "disabled", "mfa", actor_id())
+        # Sessions opened while MFA guarded the account do not outlive its removal, here or in a client team.
+        ended = end_person_sessions(actor_id(), "mfa_disabled", current_session_hash())
+        record_audit(get_db(), "disabled", "mfa", actor_id(), details={"sessions_ended": ended})
     return "", 204
 
 
@@ -866,6 +923,19 @@ def update_user(user_id: int):
             return error_response("SELF_DISABLE_DENIED", "لا يمكن تعطيل حساب الجلسة الحالية", 409)
         updates["is_active"] = 1 if data["is_active"] else 0
     assignments = ", ".join(f"{field} = ?" for field in updates)
+    from .teams import delegate_persistence_refused, member_change_needs_step_up
+
+    # A promotion to manager or administrator, and switching off a manager, need the acting administrator's password
+    # again. Checked before the write transaction (a password check is slow) and again inside it on the account as it is.
+    verified = False
+    before = get_db().execute("SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, workspace)).fetchone()
+    if before is not None and before["delegate_of"] is None and member_change_needs_step_up(before, updates):
+        refused = delegate_persistence_refused(_active_user()) or step_up_refusal(
+            _active_user(), data.get("current_password"), "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة"
+        )
+        if refused is not None:
+            return refused
+        verified = True
     with transaction():
         # Read inside the write transaction: the checks below (last manager, linked account, open work) are made on the
         # account as it is when the change is written, not as another request left it a moment earlier.
@@ -877,8 +947,15 @@ def update_user(user_id: int):
             from .teams import DELEGATE_ROLE_MESSAGE
 
             return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
+        if row["delegate_of"] is None:
+            # The team's own members are the team's own managers' business; a linked account changes none of them.
+            refused = delegate_persistence_refused(_active_user())
+            if refused is not None:
+                return refused
         if not updates:
             return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
+        if row["delegate_of"] is None and member_change_needs_step_up(row, updates) and not verified:
+            return error_response("REAUTHENTICATION_REQUIRED", "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة", 403)
         from .teams import native_managers
 
         demoted = updates.get("role", row["role"]) not in {"soc_manager", "admin"} or updates.get("is_active") == 0
@@ -911,8 +988,9 @@ def update_user(user_id: int):
         if "role" in updates:
             get_db().execute("UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (updates["role"], workspace, user_id))
         if updates.get("is_active") == 0 or role_changed:
-            # As on the team page: a session opened under the old role does not keep its permissions.
-            get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
+            # As on the team page: a session opened under the old role does not keep its permissions, and the person's
+            # linked accounts in client teams end with it.
+            end_person_sessions(user_id, "deactivated" if updates.get("is_active") == 0 else "role_changed")
         details: dict[str, Any] = {"fields": list(updates)}
         if role_changed:
             details.update({"from": row["role"], "to": updates["role"]})
@@ -934,9 +1012,17 @@ def admin_reset_mfa(user_id: int):
         return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
     if user["delegate_of"] is not None:
         return _delegate_account_refused()
+    from .teams import delegate_persistence_refused
+
+    refused = delegate_persistence_refused(_active_user())
+    if refused is not None:
+        return refused
+    refused = step_up_refusal(_active_user(), data.get("current_password"), "إعادة ضبط المصادقة: أدخل كلمة مرورك للمتابعة")
+    if refused is not None:
+        return refused
     with transaction():
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (user_id,))
         get_db().execute("DELETE FROM mfa_enrollments WHERE user_id = ?", (user_id,))
-        get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
-        record_audit(get_db(), "admin_reset", "mfa", user_id, details={"reason": reason.strip()})
+        ended = end_person_sessions(user_id, "mfa_reset")
+        record_audit(get_db(), "admin_reset", "mfa", user_id, details={"reason": reason.strip(), "sessions_ended": ended})
     return "", 204

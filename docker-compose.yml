@@ -42,9 +42,13 @@ services:
       SOCIFY_CREDENTIAL_KEY_PREVIOUS: ${SOCIFY_CREDENTIAL_KEY_PREVIOUS:-}
       SOCIFY_METRICS_TOKEN: ${SOCIFY_METRICS_TOKEN:-}
       SOCIFY_DATABASE: /data/socify.db
-      SOCIFY_HTTPS: "0"
-      SOCIFY_TRUSTED_HOSTS: localhost,127.0.0.1
-      SOCIFY_TRUSTED_PROXIES: "1"
+      # Behind your TLS reverse proxy set SOCIFY_HTTPS=1 and SOCIFY_TRUSTED_HOSTS in .env (docs/operations.md). Production
+      # refuses plain HTTP unless SOCIFY_ALLOW_PLAIN_HTTP=1 is set on purpose, for a loopback-only trial.
+      SOCIFY_HTTPS: ${SOCIFY_HTTPS:-0}
+      SOCIFY_ALLOW_PLAIN_HTTP: ${SOCIFY_ALLOW_PLAIN_HTTP:-0}
+      SOCIFY_TRUSTED_HOSTS: ${SOCIFY_TRUSTED_HOSTS:-localhost,127.0.0.1}
+      # One hop: the bundled NGINX. An outer proxy is trusted in NGINX itself (docker-compose.tls-proxy.yml), not here.
+      SOCIFY_TRUSTED_PROXIES: ${SOCIFY_TRUSTED_PROXIES:-1}
       SOCIFY_ANALYSIS_SOCKET: /analysis-ipc/analysis.sock
       # Report rendering budget in the isolated analysis service (seconds; bounded 20-600, default 50). Set it the same
       # on socify, autopsy-worker and analysis.

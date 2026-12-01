@@ -12,6 +12,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from .audit import record_audit
 from .autopsy_pipeline import visibility_sql
 from .case_policy import case_policy
+from .case_states import EVIDENCE_LOCKED, NO_NEW_WORK
 from .case_titles import localized_case_title
 from .db import get_db, inserted_id, transaction
 from .file_names import attachment_disposition
@@ -93,11 +94,24 @@ def _history(connection: sqlite3.Connection, case_id: int, action: str, previous
     )
 
 
-def _reference(connection: sqlite3.Connection) -> str:
+def _reference(connection: sqlite3.Connection, workspace: int) -> str:
+    """The team's next case reference, CASE-<year>-<number>. Each team numbers its own cases, so a gap never reveals how
+    many cases other teams opened; a number is never reused, even after a case is removed (the team's counter), and an
+    existing reference is never repeated. Called inside the creating write transaction, so two creations at once wait
+    for each other instead of colliding."""
     year = utc_now().year
     prefix = f"CASE-{year}-"
-    count = int(connection.execute("SELECT COUNT(*) FROM incident_cases WHERE reference LIKE ?", (prefix + "%",)).fetchone()[0])
-    return f"{prefix}{count + 1:06d}"
+    highest = connection.execute(
+        "SELECT MAX(CAST(substr(reference, ?) AS INTEGER)) FROM incident_cases WHERE workspace_id = ? AND reference GLOB ?",
+        (len(prefix) + 1, workspace, prefix + "[0-9]*"),
+    ).fetchone()[0]
+    counted = connection.execute("SELECT last FROM case_reference_counters WHERE workspace_id = ? AND year = ?", (workspace, year)).fetchone()
+    number = max(int(highest or 0), int(counted[0]) if counted else 0) + 1
+    connection.execute(
+        "INSERT INTO case_reference_counters(workspace_id, year, last) VALUES (?, ?, ?) ON CONFLICT(workspace_id, year) DO UPDATE SET last = excluded.last",
+        (workspace, year, number),
+    )
+    return f"{prefix}{number:06d}"
 
 
 def _source_visible(owner_case_id: int | None, created_by: int | None = None) -> bool:
@@ -202,9 +216,7 @@ def _case_view(row: sqlite3.Row | None) -> dict[str, Any]:
     item["title"] = localized_case_title(row["title"], row["title_en"])
     item["tags"] = json.loads(item["tags"] or "[]")
     item["mitre_ids"] = json.loads(item["mitre_ids"] or "[]")
-    item["overdue"] = bool(
-        item["sla_due_at"] and not item["sla_paused_at"] and item["status"] not in {"closed", "cancelled"} and item["sla_due_at"] < iso_now()
-    )
+    item["overdue"] = bool(item["sla_due_at"] and not item["sla_paused_at"] and item["status"] not in NO_NEW_WORK and item["sla_due_at"] < iso_now())
     context = get_db().execute("SELECT * FROM autopsy_case_context WHERE case_id = ?", (row["id"],)).fetchone()
     item["context"] = dict(context) if context else None
     from .autopsy_workspace import approval
@@ -426,7 +438,7 @@ def _create_case(data: dict[str, Any], retry: tuple[str, str] | None = None, *, 
             assignee, team, sla_due_at, creator, reporter, tags, mitre_ids, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                _reference(get_db()),
+                _reference(get_db(), workspace_id()),
                 workspace_id(),
                 title.strip(),
                 title_en.strip(),
@@ -677,7 +689,7 @@ def add_case_event(case_id: int):
     row = _case_row(case_id)
     if not row:
         return error_response("CASE_NOT_FOUND", "التحقيق غير موجود", 404)
-    if row["status"] == "closed":
+    if row["status"] in EVIDENCE_LOCKED:
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق", 409)
     data = request.get_json(silent=True)
     event_id = data.get("event_id") if isinstance(data, dict) else None
@@ -697,7 +709,7 @@ def add_case_alert(case_id: int):
     row = _case_row(case_id)
     if not row:
         return error_response("CASE_NOT_FOUND", "التحقيق غير موجود", 404)
-    if row["status"] == "closed":
+    if row["status"] in EVIDENCE_LOCKED:
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق", 409)
     data = request.get_json(silent=True)
     alert_id = data.get("alert_id") if isinstance(data, dict) else None
@@ -717,7 +729,7 @@ def add_evidence(case_id: int):
     row = _case_row(case_id)
     if not row:
         return error_response("CASE_NOT_FOUND", "التحقيق غير موجود", 404)
-    if row["status"] == "closed":
+    if row["status"] in EVIDENCE_LOCKED:
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق", 409)
     data = request.get_json(silent=True)
     if not isinstance(data, dict):

@@ -193,7 +193,9 @@ window.SOCifyInsights = (() => {
         chartSVG("line", {x1:0, x2:width, y1:middle, y2:middle, class:"performance-baseline"}),
       ]);
       const plot = node("div", {class:"performance-plot",dir:"ltr",role:"group","aria-label":t("حركة القضايا", "Case activity")});
-      const scale = node("div", {class:"performance-y-axis","aria-hidden":"true"}, [n(max), "0", n(max)].map(text => node("span", {text})));
+      // Each half of the mirrored axis names its series, so the ends never read as two separate scales.
+      const axisEnd = (name, value) => node("span", {class:"performance-axis-end",dir:"auto"}, [node("bdi", {text:name}), " ", node("bdi", {dir:"ltr",text:value})]);
+      const scale = node("div", {class:"performance-y-axis","aria-hidden":"true"}, [axisEnd(t("أنشئت", "Opened"), n(max)), node("span", {text:"0"}), axisEnd(t("أغلقت", "Closed"), n(max))]);
       const canvas = node("div", {class:"performance-canvas"}, [svg]);
       const columns = node("div", {class:"performance-trend-columns"});
       const detail = node("p", {class:"performance-trend-readout"});

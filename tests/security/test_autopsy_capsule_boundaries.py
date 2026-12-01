@@ -58,7 +58,8 @@ def test_complete_backup_reencrypts_samples_evidence_reports_and_keeps_legacy_by
     assert response.status_code == 201, response.json
     restored = f"/api/cases/{response.json['case_id']}"
     new_sample = response.json["id_map"]["samples"][str(uploaded.json["id"])]
-    assert client.get(restored + f"/samples/{new_sample}/download").data == sample
+    archive = zipfile.ZipFile(io.BytesIO(client.get(restored + f"/samples/{new_sample}/download").data))
+    assert archive.read(archive.infolist()[0], pwd=b"infected") == sample
     archive = restored + f"/capsules/{response.json['capsule_id']}"
     assert client.get(archive + f"/file/reports/{report.json['id']}/pdf").data == original_pdf
     assert client.get(restored).json["reports"] == []

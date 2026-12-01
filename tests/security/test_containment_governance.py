@@ -10,6 +10,7 @@ from scripts import run_egress_worker
 from socify.config import EgressSettings
 from socify.containment import connectors
 from socify.outbox import connect_outbox
+from tests.conftest import DEMO_LOGIN_VALUE
 
 ALL_ACTIONS = list(connectors.ACTIONS)
 
@@ -62,7 +63,7 @@ def _failed_live_action(containment, client, login_as, case_id):
     login_as("analyst")
     action_id = _ask(client, case_id).json["action"]["id"]
     login_as("soc_manager")
-    queued = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]
+    queued = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
     outbox = connect_outbox(containment.config["OUTBOX_DATABASE"])
     # No connector configured in egress: the order fails permanently.
     run_egress_worker.deliver_one(outbox, _settings(containment.config["OUTBOX_DATABASE"]))
@@ -101,17 +102,20 @@ def test_other_failed_messages_can_still_be_sent_again(containment, client, logi
     assert client.post(f"/api/outbox/{message_id}/retry").json == {"id": message_id, "status": "pending"}
 
 
-@pytest.mark.parametrize("status", ["closed", "cancelled"])
+@pytest.mark.parametrize("status", ["closed", "cancelled", "false_positive"])
 def test_a_closed_or_cancelled_case_takes_no_containment_step(containment, client, login_as, autopsy_case, database, status):
     _enable(client, login_as)
     login_as("analyst")
     pending = _ask(client, autopsy_case).json["action"]["id"]
     done = _ask(client, autopsy_case, target_value="198.51.100.45").json["action"]["id"]
     login_as("soc_manager")
-    assert client.post(f"/api/containment/{done}/decision", json={"decision": "approve"}).json["action"]["state"] == "succeeded"
+    assert (
+        client.post(f"/api/containment/{done}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]["state"]
+        == "succeeded"
+    )
     database.execute("UPDATE incident_cases SET status = ? WHERE id = ?", (status, autopsy_case))
     for answer in (
-        client.post(f"/api/containment/{pending}/decision", json={"decision": "approve"}),
+        client.post(f"/api/containment/{pending}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}),
         client.post(f"/api/containment/{pending}/decision", json={"decision": "reject", "reason": "No longer needed"}),
         client.post(f"/api/containment/{done}/rollback", json={"reason": "Host cleaned and verified"}),
     ):
@@ -157,7 +161,7 @@ def test_the_outbox_is_written_only_after_the_approval_is_committed(containment,
 
     monkeypatch.setattr(outbox_module, "enqueue", spy)
     login_as("soc_manager")
-    answer = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]
+    answer = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
     # Outside SOCify's transaction, with the approval already visible to another connection.
     assert seen == [(False, "approved")]
     assert answer["state"] == "executing" and answer["outbox_id"]
@@ -178,7 +182,7 @@ def test_an_order_that_cannot_be_queued_fails_the_action_at_once(containment, cl
 
     monkeypatch.setattr(outbox_module, "enqueue", broken)
     login_as("soc_manager")
-    answer = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]
+    answer = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
     assert answer["state"] == "failed" and answer["error_code"] == "CONTAINMENT_QUEUE_FAILED" and answer["outbox_id"] is None
     assert database.execute("SELECT COUNT(*) FROM autopsy_custody WHERE case_id = ? AND action = 'containment_failed'", (autopsy_case,)).fetchone()[0] == 1
 
@@ -240,7 +244,7 @@ def test_the_live_execution_records_the_request_hash_it_was_queued_with(containm
     login_as("analyst")
     action_id = _ask(client, autopsy_case).json["action"]["id"]
     login_as("soc_manager")
-    queued = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve"}).json["action"]
+    queued = client.post(f"/api/containment/{action_id}/decision", json={"decision": "approve", "current_password": DEMO_LOGIN_VALUE}).json["action"]
     outbox = connect_outbox(containment.config["OUTBOX_DATABASE"])
     payload = json.loads(outbox.execute("SELECT payload FROM outbox_messages WHERE id = ?", (queued["outbox_id"],)).fetchone()[0])
     outbox.close()

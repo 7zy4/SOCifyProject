@@ -7,6 +7,7 @@ import pytest
 
 from socify.autopsy_samples import parse_vt_report
 from socify.timeutils import iso_now
+from tests.conftest import DEMO_LOGIN_VALUE
 
 
 def test_original_legacy_reports_are_archived_without_regeneration(autopsy_case, client, database, login_as, user_ids):
@@ -70,7 +71,14 @@ def test_handoff_refuses_last_manager_and_unauthorized_changes(autopsy_case, cli
     assert client.post(f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Unauthorized attempt"}).status_code == 403
     login_as("soc_manager")
     database.execute("UPDATE users SET is_active = 0 WHERE role = 'admin'")
-    assert client.post(f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Must retain a manager"}).status_code == 409
+    # Switching a manager off is confirmed with the acting manager's password; the last own manager is still kept.
+    assert client.post(f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Must retain a manager"}).status_code == 403
+    assert (
+        client.post(
+            f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Must retain a manager", "current_password": DEMO_LOGIN_VALUE}
+        ).status_code
+        == 409
+    )
     assert client.post("/api/team/members/999999/deactivate", json={"reason": "Unknown member"}).status_code == 404
     assert client.post(f"/api/team/members/{user_ids['analyst']}/deactivate", json={"reason": "Reason", "handoff_to": 999999}).status_code == 422
 
