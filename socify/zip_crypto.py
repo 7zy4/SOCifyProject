@@ -12,7 +12,7 @@ import struct
 import zlib
 from datetime import datetime
 
-SAMPLE_ARCHIVE_PASSWORD = "infected"  # noqa: S105  # nosec B105  # the conventional, public sample-archive password; not a credential
+SAMPLE_ARCHIVE_PASSWORD = "infected"  # noqa: S105  # nosec B105  # pragma: allowlist secret - the public sample-archive convention
 
 
 def _crc_table() -> tuple[int, ...]:

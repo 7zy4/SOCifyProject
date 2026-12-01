@@ -410,7 +410,8 @@ def test_malformed_headers_reach_the_attempt_limit(app, client, integration):
 
 def test_a_secret_the_key_cannot_open_answers_a_stable_refusal(client, database, integration, caplog):
     created = integration()
-    database.execute("UPDATE intake_integrations SET hmac_secret_ciphertext = 'not-a-fernet-token' WHERE id = ?", (created["item"]["id"],))
+    unreadable = "not-a-fernet-token"  # pragma: allowlist secret - not a real credential
+    database.execute("UPDATE intake_integrations SET hmac_secret_ciphertext = ? WHERE id = ?", (unreadable, created["item"]["id"]))
     body = _fixture("generic")
     before = _failures(database)
     answer = _post(client, created, body, _signed(created["hmac_secret"], body))
