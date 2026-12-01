@@ -34,9 +34,16 @@ def _team_case_references(connection: sqlite3.Connection) -> None:
     number_case_references_per_team(connection)
 
 
+def _linked_account_setup(connection: sqlite3.Connection) -> None:
+    from .mssp import retire_linked_account_setup
+
+    retire_linked_account_setup(connection)
+
+
 MIGRATIONS: list[tuple[int, str, Step]] = [
     (1, "Baseline schema and start-up reconciliation", _baseline),
     (2, "Number case references per team", _team_case_references),
+    (3, "Retire ingest keys and intake integrations set up by linked accounts", _linked_account_setup),
 ]
 
 

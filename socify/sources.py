@@ -17,6 +17,7 @@ from .outbound import fetch_source_bytes
 from .schema import public_id
 from .security import (
     actor_id,
+    current_user,
     decrypt_secret,
     encrypt_bytes,
     encrypt_secret,
@@ -50,6 +51,13 @@ def _source_view(row: sqlite3.Row | None) -> dict[str, Any]:
     data["credentials_stored"] = bool(data.pop("credential_configured", 0))
     data["ingest_key_configured"] = bool(token_hash)
     return data
+
+
+def _linked_account_refused():
+    """An ingest key outlives whoever issued it, so a linked MSSP account issues none (socify.teams)."""
+    from .teams import DELEGATE_CREDENTIAL_MESSAGE, delegate_persistence_refused
+
+    return delegate_persistence_refused(current_user(), DELEGATE_CREDENTIAL_MESSAGE)
 
 
 def _extract_source_token() -> str | None:
@@ -429,6 +437,8 @@ def create_source():
         if not _case_row(default_case_id):
             return error_response("CASE_NOT_FOUND", "القضية المرتبطة غير متاحة", 404)
     generate_key = bool(data.pop("generate_ingest_key", False))
+    if generate_key and (refusal := _linked_account_refused()):
+        return refusal
     raw_ingest_key = secrets.token_urlsafe(32) if generate_key else None
     token_hash = hashlib.sha256(raw_ingest_key.encode()).hexdigest() if raw_ingest_key else None
     credential = data.pop("credential", None)
@@ -510,6 +520,8 @@ def rotate_source_key(source_id: int):
     row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
+    if refusal := _linked_account_refused():
+        return refusal
     raw_key = secrets.token_urlsafe(32)
     digest = hashlib.sha256(raw_key.encode()).hexdigest()
     now = iso_now()
@@ -526,8 +538,9 @@ def disable_source(source_id: int):
     row = get_db().execute("SELECT id FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
-    get_db().execute("UPDATE event_sources SET is_active = 0, status = 'disabled', updated_at = ? WHERE id = ?", (iso_now(), source_id))
-    record_audit(get_db(), "disable", "source", source_id)
+    with transaction():
+        get_db().execute("UPDATE event_sources SET is_active = 0, status = 'disabled', updated_at = ? WHERE id = ?", (iso_now(), source_id))
+        record_audit(get_db(), "disable", "source", source_id)
     return "", 204
 
 
@@ -555,8 +568,9 @@ def test_source(source_id: int):
             status = "not_configured"
         message = "يتطلب موصل HTTP عاملًا معزولًا ومصرحًا" if safe else reason
     now = iso_now()
-    get_db().execute("UPDATE event_sources SET status = ?, last_validation = ?, updated_at = ? WHERE id = ?", (status, now, now, source_id))
-    record_audit(get_db(), "test", "source", source_id, result="success" if status == "connected" else "unsupported", details={"status": status})
+    with transaction():
+        get_db().execute("UPDATE event_sources SET status = ?, last_validation = ?, updated_at = ? WHERE id = ?", (status, now, now, source_id))
+        record_audit(get_db(), "test", "source", source_id, result="success" if status == "connected" else "unsupported", details={"status": status})
     response_status = 200 if status in {"connected", "unsupported", "not_configured"} else 422
     return jsonify({"id": source_id, "status": status, "message": message, "checked_at": now}), response_status
 
@@ -661,6 +675,8 @@ def create_case_siem_connector(case_id: int):
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
     if case["status"] == "closed":
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
+    if refusal := _linked_account_refused():
+        return refusal
     data, failure = _source_payload()
     if failure:
         return failure

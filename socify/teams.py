@@ -32,25 +32,45 @@ HANDOFF_MESSAGE = "حدد بديلًا قبل سحب الوصول والمهام
 
 
 DELEGATE_TEAM_MESSAGE = "الحساب المرتبط لا يدعو أعضاء ولا يغير أدوارهم أو صلاحياتهم ولا يوقفهم؛ يتولى ذلك مدير الأمن السيبراني في الفريق"
+DELEGATE_CREDENTIAL_MESSAGE = "الحساب المرتبط لا يصدر مفاتيح استقبال ولا ينشئ تكاملات استقبال أو يعدلها؛ يتولى ذلك مدير الأمن السيبراني في الفريق"
 MANAGEMENT_ROLES = frozenset({"soc_manager", "admin"})
 
 
-def delegate_persistence_refused(actor):
-    """A linked MSSP account lasts only as long as its provider's grant, so it may not create or change anything about
-    the team's own members that would outlive the grant: an invitation, a member's role or activation, or the team's
-    role policy (API tokens are refused for the same reason, socify.api_tokens). Those stay with the team's own
-    managers. Returns the refusal, or None for anyone else. Every such endpoint applies it."""
+def delegate_persistence_refused(actor, message: str = DELEGATE_TEAM_MESSAGE):
+    """A linked MSSP account lasts only as long as its provider's grant, so it may not create or change anything that
+    would outlive the grant: an invitation, a member's role or activation, the team's role policy, a log source's ingest
+    key or an alert intake integration (API tokens are refused for the same reason, socify.api_tokens). Those stay with
+    the team's own managers. Returns the refusal, or None for anyone else. Every such endpoint applies it."""
     if (actor or {}).get("delegate_of"):
-        return error_response("DELEGATE_ACCOUNT_MANAGED", DELEGATE_TEAM_MESSAGE, 403)
+        return error_response("DELEGATE_ACCOUNT_MANAGED", message, 403)
     return None
 
 
+PROMOTION_STEP_UP_MESSAGE = "ترقية إلى مدير: أدخل كلمة مرورك للمتابعة"
+MANAGEMENT_STEP_UP_MESSAGE = "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة"
+
+
 def member_change_needs_step_up(member, updates) -> bool:
-    """A change that hands out or takes away management: promoting a member to manager or administrator, or switching
-    off a manager or administrator. The acting manager confirms it with their password (socify.auth.step_up_refusal)."""
+    """A change that hands out or takes away management: promoting a member to manager or administrator, switching a
+    manager or administrator back on, demoting one to another role, or switching one off. The acting manager confirms
+    it with their password (socify.auth.step_up_refusal)."""
+    active = bool(member["is_active"])
     promoted = updates.get("role") in MANAGEMENT_ROLES and updates.get("role") != member["role"]
-    switched_off = updates.get("is_active") == 0 and bool(member["is_active"]) and member["role"] in MANAGEMENT_ROLES
-    return bool(promoted or switched_off)
+    reactivated = updates.get("is_active") == 1 and not active and updates.get("role", member["role"]) in MANAGEMENT_ROLES
+    demoted = "role" in updates and active and member["role"] in MANAGEMENT_ROLES and updates["role"] not in MANAGEMENT_ROLES
+    switched_off = updates.get("is_active") == 0 and active and member["role"] in MANAGEMENT_ROLES
+    return bool(promoted or reactivated or demoted or switched_off)
+
+
+def removes_last_manager(member, updates, workspace: int, user_id: int) -> bool:
+    """The change would leave the team with none of its own active managers or administrators (a linked account never
+    counts, native_managers). Checked before any password is asked for, since an impossible change needs no
+    confirmation, and again inside the write transaction on the account as it is."""
+    if member["delegate_of"] is not None or not member["is_active"] or member["role"] not in MANAGEMENT_ROLES:
+        return False
+    if updates.get("role", member["role"]) in MANAGEMENT_ROLES and updates.get("is_active") != 0:
+        return False
+    return native_managers(workspace, excluding=user_id) < 1
 
 
 def delegate_withdrawal_refused(member, actor) -> bool:
@@ -282,11 +302,15 @@ def change_member(user_id):
     member_query = "SELECT role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1"
     before = get_db().execute(member_query, (user_id, workspace_id())).fetchone()
     verified = False
+    message = PROMOTION_STEP_UP_MESSAGE if data["role"] in MANAGEMENT_ROLES else MANAGEMENT_STEP_UP_MESSAGE
     if before is not None and before["delegate_of"] is None and before["role"] != "admin":
         refused = delegate_persistence_refused(current_user())
+        if refused is None and removes_last_manager(before, {"role": data["role"]}, workspace_id(), user_id):
+            refused = error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
         if refused is None and member_change_needs_step_up(before, {"role": data["role"]}):
-            # A promotion to manager is confirmed with the acting manager's password, before the write transaction.
-            refused = step_up_refusal(current_user() or {}, data.get("current_password"), "ترقية إلى مدير: أدخل كلمة مرورك للمتابعة")
+            # Promoting a member to manager, or a manager to another role, is confirmed with the acting manager's
+            # password, before the write transaction.
+            refused = step_up_refusal(current_user() or {}, data.get("current_password"), message)
             verified = refused is None
         if refused is not None:
             return refused
@@ -299,10 +323,10 @@ def change_member(user_id):
         refused = delegate_persistence_refused(current_user())
         if refused is not None:
             return refused
-        if member_change_needs_step_up(member, {"role": data["role"]}) and not verified:
-            return error_response("REAUTHENTICATION_REQUIRED", "ترقية إلى مدير: أدخل كلمة مرورك للمتابعة", 403)
-        if member["role"] == "soc_manager" and data["role"] != "soc_manager" and native_managers(workspace_id(), excluding=user_id) < 1:
+        if removes_last_manager(member, {"role": data["role"]}, workspace_id(), user_id):
             return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
+        if member_change_needs_step_up(member, {"role": data["role"]}) and not verified:
+            return error_response("REAUTHENTICATION_REQUIRED", message, 403)
         get_db().execute("UPDATE users SET role = ? WHERE id = ?", (data["role"], user_id))
         get_db().execute("UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (data["role"], workspace_id(), user_id))
         # Sessions opened under the old role end, with the person's linked accounts in client teams.

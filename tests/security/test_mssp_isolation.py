@@ -599,14 +599,15 @@ def test_deactivating_the_owner_withdraws_invitations_of_every_linked_account(ap
     delegate = _delegate_id(app, mssp_setup)
     database.execute("UPDATE tenant_grants SET revoked_at = '2026-11-30T00:00:00Z' WHERE delegate_user_id = ?", (delegate,))
     _old_invitation(database, delegate)
+    integration = _old_integration(app, database, delegate)
     _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
     answer = client.post(f"/api/team/members/{mssp_setup['analyst']}/deactivate", json={"reason": "Left the provider team"})
     assert answer.status_code == 200
     assert database.execute("SELECT COUNT(*) FROM team_invitations WHERE created_by = ?", (delegate,)).fetchone()[0] == 0
-    audit = database.execute(
-        "SELECT details FROM security_audit_logs WHERE action = 'withdraw' AND resource_type = 'team_invitation' AND workspace_id = 1"
-    ).fetchone()
-    assert json.loads(audit[0])["invitations_withdrawn"] == 1
+    assert database.execute("SELECT enabled FROM intake_integrations WHERE id = ?", (integration,)).fetchone()[0] == 0
+    assert _withdrawals(database, delegate) == {
+        workspace: {"invitations_withdrawn": 1, "integrations_disabled": 1} for workspace in (1, mssp_setup["provider"])
+    }
 
 
 def test_upgrade_withdraws_open_invitations_issued_by_linked_accounts(app, client, mssp_setup, database):
@@ -627,6 +628,160 @@ def test_upgrade_withdraws_open_invitations_issued_by_linked_accounts(app, clien
         "SELECT details FROM security_audit_logs WHERE action = 'withdraw' AND resource_type = 'team_invitation' AND workspace_id = 1"
     ).fetchone()
     assert json.loads(audit[0]) == {"invitations_withdrawn": 1, "origin": "upgrade"}
+
+
+# An ingest key or an alert intake integration outlives whoever set it up, so a
+# linked account sets up neither; what one set up before that rule ends with its grant (or with the upgrade).
+
+FEED = {"name": "Gateway syslog", "type": "http", "endpoint": "https://siem.corp.example/api/events", "generate_ingest_key": True}
+
+
+def _old_integration(app, database, delegate, name="Backdoor feed"):
+    """An HMAC intake integration a linked account created before linked accounts were refused integrations."""
+    with app.app_context():
+        secret = encrypt_secret("issued-before-the-fix-" + "z" * 24)
+    return database.execute(
+        "INSERT INTO intake_integrations (workspace_id, kind, name, auth_mode, hmac_secret_ciphertext, auto_case_rules, created_by, created_at) "
+        "VALUES (1, 'generic', ?, 'hmac', ?, '{}', ?, '2026-11-30T00:00:00Z')",
+        (name, secret, delegate),
+    ).lastrowid
+
+
+def _withdrawals(database, delegate):
+    rows = database.execute(
+        "SELECT workspace_id, details FROM security_audit_logs WHERE action = 'withdraw' AND resource_type = 'user' AND resource_id = ?", (str(delegate),)
+    ).fetchall()
+    return {row[0]: json.loads(row[1]) for row in rows}
+
+
+def _key_issued_by(database, source_id, actor, action="rotate_key"):
+    """An audit entry naming who issued a source's key, as the source routes write it."""
+    database.execute(
+        "INSERT INTO security_audit_logs (workspace_id, actor_id, action, resource_type, resource_id, result, details, correlation_id, created_at) "
+        "VALUES (1, ?, ?, 'source', ?, 'success', '{}', 'test', '2026-11-30T00:00:00Z')",
+        (actor, action, str(source_id)),
+    )
+
+
+def test_a_linked_manager_issues_no_ingest_key_and_sets_up_no_intake_integration(app, client, login_as, mssp_setup, autopsy_case, database):
+    login_as("soc_manager")
+    source = client.post("/api/sources", json=FEED).json
+    integration = client.post("/api/intake/integrations", json={"kind": "generic", "name": "Team feed", "auth_mode": "hmac"}).json["item"]
+    key_hash = database.execute("SELECT ingest_token_hash FROM event_sources WHERE id = ?", (source["id"],)).fetchone()[0]
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    _act_in(client, app, mssp_setup, 1)
+    attempts = [
+        client.post("/api/sources", json={**FEED, "name": "Backdoor syslog"}),
+        client.post(f"/api/sources/{source['id']}/rotate-key"),
+        client.post(f"/api/cases/{autopsy_case}/siem-connectors", json={"name": "Backdoor connector", "type": "http", "endpoint": FEED["endpoint"]}),
+        client.post("/api/intake/integrations", json={"kind": "generic", "name": "Backdoor feed", "auth_mode": "hmac"}),
+        client.post("/api/intake/integrations", json={"kind": "generic", "name": "Backdoor token feed", "auth_mode": "token"}),
+        client.patch(f"/api/intake/integrations/{integration['id']}", json={"auto_case": {"min_severity": "info"}}),
+        client.patch(f"/api/intake/integrations/{integration['id']}", json={"enabled": False}),
+    ]
+    assert [(answer.status_code, answer.json["error"]["code"]) for answer in attempts] == [(403, "DELEGATE_ACCOUNT_MANAGED")] * len(attempts)
+    assert "مفاتيح استقبال" in attempts[0].json["error"]["message"]
+    # It is not offered the integration controls either.
+    assert client.get("/api/intake/integrations").json["can_manage"] is False
+    # A source without a key is ordinary team work and stays open to it.
+    plain = client.post("/api/sources", json={"name": "Lab file source", "type": "file"})
+    assert plain.status_code == 201 and "ingest_key" not in plain.json
+    assert database.execute("SELECT COUNT(*) FROM event_sources WHERE ingest_token_hash IS NOT NULL").fetchone()[0] == 1
+    assert database.execute("SELECT ingest_token_hash FROM event_sources WHERE id = ?", (source["id"],)).fetchone()[0] == key_hash
+    rows = database.execute("SELECT name, enabled, auto_case_rules FROM intake_integrations").fetchall()
+    assert [tuple(row) for row in rows] == [("Team feed", 1, "{}")]
+
+
+def _connector(client, login_as, case_id, name):
+    login_as("soc_manager")
+    created = client.post(f"/api/cases/{case_id}/siem-connectors", json={"name": name, "type": "http", "endpoint": FEED["endpoint"]})
+    assert created.status_code == 201, created.json
+    return created.json["id"], created.json["ingest_key"]
+
+
+def test_revoking_a_grant_retires_the_integrations_and_keys_its_account_set_up(app, client, login_as, user_ids, mssp_setup, autopsy_case, database):
+    login_as("soc_manager")
+    source = client.post("/api/sources", json={**FEED, "name": "Linked syslog"}).json["id"]
+    connector, _key = _connector(client, login_as, autopsy_case, "Linked connector")
+    team_own = client.post("/api/sources", json={**FEED, "name": "Team syslog"}).json["id"]
+    grant_id = _grant(client, app, mssp_setup, role="soc_manager").json["id"]
+    delegate = _delegate_id(app, mssp_setup)
+    integration = _old_integration(app, database, delegate)
+    # Keys the linked account issued before the rule: one on a log source, one on a case's SIEM connector.
+    _key_issued_by(database, source, delegate)
+    _key_issued_by(database, connector, delegate, "create_case_connector")
+    team_key = database.execute("SELECT ingest_token_hash FROM event_sources WHERE id = ?", (team_own,)).fetchone()[0]
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    assert client.delete(f"/api/mssp/grants/{grant_id}").status_code == 200
+    assert database.execute("SELECT enabled FROM intake_integrations WHERE id = ?", (integration,)).fetchone()[0] == 0
+    keys = dict(database.execute("SELECT id, ingest_token_hash FROM event_sources").fetchall())
+    assert (keys[source], keys[connector], keys[team_own]) == (None, None, team_key)
+    for workspace in (1, mssp_setup["provider"]):
+        detail = database.execute(
+            "SELECT details FROM security_audit_logs WHERE action = 'revoke' AND resource_type = 'mssp_tenant' AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+            (workspace,),
+        ).fetchone()
+        assert (json.loads(detail[0])["integrations_disabled"], json.loads(detail[0])["ingest_keys_withdrawn"]) == (1, 2)
+    # The team's own manager who switches it back on takes it over: its rules then open cases as them, and no later
+    # withdrawal of the linked account switches it off again.
+    login_as("soc_manager")
+    answer = client.patch(f"/api/intake/integrations/{integration}", json={"enabled": True})
+    assert answer.status_code == 200 and answer.json["enabled"] is True
+    assert database.execute("SELECT created_by FROM intake_integrations WHERE id = ?", (integration,)).fetchone()[0] == user_ids["soc_manager"]
+    audit = database.execute(
+        "SELECT details FROM security_audit_logs WHERE action = 'update' AND resource_type = 'intake_integration' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert json.loads(audit[0]) == {"fields": ["enabled"], "creator": user_ids["soc_manager"]}
+    with app.app_context():
+        assert mssp.retire_delegate_setup(delegate) == {}
+
+
+def test_withdrawing_a_linked_account_whose_grant_already_ended_still_retires_its_setup(app, client, login_as, mssp_setup, database):
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    database.execute("UPDATE tenant_grants SET revoked_at = '2026-11-30T00:00:00Z' WHERE delegate_user_id = ?", (delegate,))
+    integration = _old_integration(app, database, delegate)
+    _old_invitation(database, delegate)
+    login_as("soc_manager")
+    answer = client.post(f"/api/team/members/{delegate}/deactivate", json={"reason": "Withdraw provider access"})
+    assert answer.status_code == 200
+    assert database.execute("SELECT enabled FROM intake_integrations WHERE id = ?", (integration,)).fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM team_invitations WHERE created_by = ?", (delegate,)).fetchone()[0] == 0
+    assert _withdrawals(database, delegate) == {
+        workspace: {"invitations_withdrawn": 1, "integrations_disabled": 1} for workspace in (1, mssp_setup["provider"])
+    }
+
+
+def test_upgrade_withdraws_the_ingest_keys_and_integrations_linked_accounts_set_up(app, client, login_as, user_ids, mssp_setup, autopsy_case, database):
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    delegate = _delegate_id(app, mssp_setup)
+    login_as("soc_manager")
+    issued_by_link = client.post("/api/sources", json={**FEED, "name": "Linked syslog"}).json["id"]
+    reissued_by_team = client.post("/api/sources", json={**FEED, "name": "Reissued syslog"}).json["id"]
+    team_own = client.post("/api/sources", json={**FEED, "name": "Team syslog"}).json["id"]
+    connector, connector_key = _connector(client, login_as, autopsy_case, "Linked connector")
+    # Before the rule, the linked account issued the key in force on the first source and on the case's SIEM connector,
+    # and one on the second source that the team's manager has since replaced.
+    _key_issued_by(database, issued_by_link, delegate)
+    _key_issued_by(database, connector, delegate, "create_case_connector")
+    _key_issued_by(database, reissued_by_team, delegate)
+    _key_issued_by(database, reissued_by_team, user_ids["soc_manager"])
+    integration = _old_integration(app, database, delegate)
+    keys = dict(database.execute("SELECT id, ingest_token_hash FROM event_sources").fetchall())
+    for _ in range(2):  # the step is safe to repeat
+        database.execute("BEGIN IMMEDIATE")
+        mssp.retire_linked_account_setup(database)
+        database.execute("COMMIT")
+    after = dict(database.execute("SELECT id, ingest_token_hash FROM event_sources").fetchall())
+    assert (after[issued_by_link], after[connector]) == (None, None)
+    assert (after[reissued_by_team], after[team_own]) == (keys[reissued_by_team], keys[team_own])
+    assert database.execute("SELECT enabled FROM intake_integrations WHERE id = ?", (integration,)).fetchone()[0] == 0
+    assert _withdrawals(database, delegate) == {
+        workspace: {"integrations_disabled": 1, "ingest_keys_withdrawn": 2, "origin": "upgrade"} for workspace in (1, mssp_setup["provider"])
+    }
+    # The withdrawn key no longer opens the connector.
+    pushed = client.post(f"/api/sources/{connector}/ingest", headers={"X-SOCify-Source-Key": connector_key}, json={"events": [{"title": "After the upgrade"}]})
+    assert pushed.status_code == 401
 
 
 # A credential event on the person ends the sessions of their linked accounts too, and the person

@@ -416,8 +416,81 @@ def test_a_secret_the_key_cannot_open_answers_a_stable_refusal(client, database,
     before = _failures(database)
     answer = _post(client, created, body, _signed(created["hmac_secret"], body))
     assert (answer.status_code, answer.json["error"]["code"]) == (503, "INTAKE_SECRET_UNAVAILABLE")
-    assert _failures(database) == before + 1
+    # A server-side key fault is not the sender's guess: it never uses up the integration's attempts.
+    assert _failures(database) == before
     assert any("cannot be decrypted" in record.getMessage() for record in caplog.records)
+
+
+def test_a_key_fault_never_locks_the_integration_out(app, client, database, integration):
+    app.config.update(RATE_LIMIT_SOURCE_KEY_ATTEMPTS=2)
+    created = integration()
+    stored = database.execute("SELECT hmac_secret_ciphertext FROM intake_integrations WHERE id = ?", (created["item"]["id"],)).fetchone()[0]
+    unreadable = "not-a-fernet-token"  # pragma: allowlist secret - not a real credential
+    database.execute("UPDATE intake_integrations SET hmac_secret_ciphertext = ? WHERE id = ?", (unreadable, created["item"]["id"]))
+    body = _fixture("generic")
+    for _ in range(3):
+        assert _post(client, created, body, _signed(created["hmac_secret"], body)).status_code == 503
+    database.execute("UPDATE intake_integrations SET hmac_secret_ciphertext = ? WHERE id = ?", (stored, created["item"]["id"]))
+    assert _post(client, created, body, _signed(created["hmac_secret"], body)).status_code == 202
+
+
+# A signature is recorded as seen in the same write that stores its batch.
+
+
+def test_a_signed_batch_refused_as_invalid_leaves_its_signature_unused(client, database, integration):
+    created = integration()
+    broken = b'{"alerts": []}'
+    headers = _signed(created["hmac_secret"], broken)
+    for _ in range(2):
+        assert _post(client, created, broken, headers).status_code == 422
+    assert database.execute("SELECT COUNT(*) FROM intake_replay").fetchone()[0] == 0
+
+
+def test_a_batch_whose_storing_fails_can_be_sent_again(client, database, integration, monkeypatch):
+    from socify import intake
+
+    created = integration()
+    body = _fixture("generic")
+    headers = _signed(created["hmac_secret"], body)
+
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("storing failed")
+
+    monkeypatch.setattr(intake, "_store", failing)
+    try:
+        answer = _post(client, created, body, headers)
+    except RuntimeError:
+        pass
+    else:
+        assert answer.status_code == 500
+    monkeypatch.undo()
+    assert database.execute("SELECT COUNT(*) FROM intake_replay").fetchone()[0] == 0
+    assert _post(client, created, body, headers).status_code == 202
+    replayed = _post(client, created, body, headers)
+    assert (replayed.status_code, replayed.json["error"]["code"]) == (409, "INTAKE_REPLAYED")
+
+
+def test_copies_of_one_signed_batch_arriving_together_store_it_once(app, client, database, integration):
+    import threading
+
+    created = integration()
+    body = _fixture("generic")
+    headers = _signed(created["hmac_secret"], body)
+    start, answers = threading.Barrier(4), []
+
+    def send():
+        sender = app.test_client()
+        start.wait()
+        answer = _post(sender, created, body, headers)
+        answers.append((answer.status_code, (answer.json or {}).get("error", {}).get("code")))
+
+    threads = [threading.Thread(target=send) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert sorted(answers) == [(202, None)] + [(409, "INTAKE_REPLAYED")] * 3
+    assert database.execute("SELECT COUNT(*) FROM intake_alerts").fetchone()[0] == 1
 
 
 def test_queue_filters_read_ascii_digits_only(client, login_as):

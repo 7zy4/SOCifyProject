@@ -124,6 +124,14 @@ def _manager() -> dict[str, Any] | None:
     return user
 
 
+def _linked_account_refused(user: dict[str, Any]):
+    """An integration and its signing secret outlive whoever set them up, so a linked MSSP account neither creates nor
+    changes one (socify.teams); revoking its grant switches off any it created before that rule (socify.mssp)."""
+    from ..teams import DELEGATE_CREDENTIAL_MESSAGE, delegate_persistence_refused
+
+    return delegate_persistence_refused(user, DELEGATE_CREDENTIAL_MESSAGE)
+
+
 def _rules(value: object, workspace: int) -> dict[str, Any]:
     if value is None:
         return {}
@@ -164,7 +172,10 @@ def _integration_view(row: sqlite3.Row) -> dict[str, Any]:
 def list_integrations():
     user = current_user() or {}
     rows = get_db().execute("SELECT * FROM intake_integrations WHERE workspace_id = ? ORDER BY id", (int(user["workspace_id"]),)).fetchall()
-    return jsonify({"items": [_integration_view(row) for row in rows], "kinds": list(ADAPTERS), "can_manage": _manager() is not None})
+    manager = _manager()
+    # A linked MSSP account manages no integration (_linked_account_refused), so it is not offered the controls either.
+    can_manage = manager is not None and not manager.get("delegate_of")
+    return jsonify({"items": [_integration_view(row) for row in rows], "kinds": list(ADAPTERS), "can_manage": can_manage})
 
 
 @intake_api.post("/api/intake/integrations")
@@ -173,6 +184,8 @@ def create_integration():
     user = _manager()
     if user is None:
         return error_response("PERMISSION_DENIED", "إدارة تكاملات الاستقبال لمدير الأمن السيبراني", 403)
+    if refusal := _linked_account_refused(user):
+        return refusal
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or set(data) - {"kind", "name", "auth_mode", "auto_case"}:
         return error_response("INVALID_INTEGRATION", "أرسل النوع والاسم وطريقة المصادقة وقواعد الإنشاء التلقائي فقط", 422)
@@ -221,6 +234,8 @@ def update_integration(integration_id: int):
     user = _manager()
     if user is None:
         return error_response("PERMISSION_DENIED", "إدارة تكاملات الاستقبال لمدير الأمن السيبراني", 403)
+    if refusal := _linked_account_refused(user):
+        return refusal
     data = request.get_json(silent=True)
     row = get_db().execute("SELECT * FROM intake_integrations WHERE id = ? AND workspace_id = ?", (integration_id, int(user["workspace_id"]))).fetchone()
     if row is None:
@@ -232,11 +247,19 @@ def update_integration(integration_id: int):
     except ValueError as error:
         return error_response("INVALID_INTEGRATION", public_error_message(error, "قواعد الإنشاء التلقائي غير صالحة"), 422)
     enabled = data.get("enabled", bool(row["enabled"]))
+    details: dict[str, Any] = {"fields": sorted(data)}
+    creator = int(row["created_by"])
+    if enabled and not row["enabled"] and get_db().execute("SELECT 1 FROM users WHERE id = ? AND delegate_of IS NOT NULL", (creator,)).fetchone():
+        # Switched off when the linked account that created it lost its grant (socify.mssp.retire_delegate_setup): the
+        # manager who switches it back on takes it over, so its rules open cases as them and no later revoke stops it.
+        creator = int(user["id"])
+        details["creator"] = creator
     with transaction():
         get_db().execute(
-            "UPDATE intake_integrations SET enabled = ?, auto_case_rules = ? WHERE id = ?", (1 if enabled else 0, _canonical(rules), integration_id)
+            "UPDATE intake_integrations SET enabled = ?, auto_case_rules = ?, created_by = ? WHERE id = ?",
+            (1 if enabled else 0, _canonical(rules), creator, integration_id),
         )
-        record_audit(get_db(), "update", "intake_integration", integration_id, details={"fields": sorted(data)})
+        record_audit(get_db(), "update", "intake_integration", integration_id, details=details)
     return jsonify(_integration_view(get_db().execute("SELECT * FROM intake_integrations WHERE id = ?", (integration_id,)).fetchone()))
 
 
@@ -244,9 +267,10 @@ def update_integration(integration_id: int):
 
 
 def _signature_refusal(integration: sqlite3.Row, raw: bytes):
-    """Check X-SOCify-Timestamp and X-SOCify-Signature; None when valid, else the refusal (the caller counts every
-    refusal toward the integration's failed-attempt limit). Both headers are read as strict ASCII before anything else:
-    the timestamp as 1 to 12 digits, the signature as "sha256=" and 64 lowercase hex digits, compared as bytes."""
+    """Check X-SOCify-Timestamp and X-SOCify-Signature; None when valid, else the refusal (the caller counts a 401 toward
+    the integration's failed-attempt limit, never the 503 a server-side key fault gives). Both headers are read as strict
+    ASCII before anything else: the timestamp as 1 to 12 digits, the signature as "sha256=" and 64 lowercase hex digits,
+    compared as bytes. Whether the signature was seen before is decided where the batch is stored (_first_use)."""
     supplied_time = request.headers.get("X-SOCify-Timestamp", "")
     supplied = request.headers.get("X-SOCify-Signature", "")
     moment = ascii_integer(supplied_time, 12)
@@ -263,14 +287,21 @@ def _signature_refusal(integration: sqlite3.Row, raw: bytes):
     expected = hmac.new(secret.encode(), supplied_time.encode("ascii") + b"." + raw, hashlib.sha256).hexdigest().encode("ascii")
     if not hmac.compare_digest(supplied[len("sha256=") :].encode("ascii"), expected):
         return error_response("INTAKE_AUTHENTICATION_FAILED", "مصادقة التكامل غير صالحة", 401)
-    digest = hashlib.sha256(supplied.encode()).hexdigest()
+    return None
+
+
+def _first_use(integration: sqlite3.Row) -> bool:
+    """Record the request's signature as seen; False when it was seen before (a replay). Runs inside the transaction that
+    stores the batch, so a batch refused as invalid or one whose storing fails leaves its signature unused for the
+    sender's retry, and of two copies arriving together exactly one is stored and the other is told it is a replay."""
+    digest = hashlib.sha256(request.headers.get("X-SOCify-Signature", "").encode()).hexdigest()
     cutoff = _stamp(utc_now() - timedelta(seconds=2 * SIGNATURE_SKEW_SECONDS))
     get_db().execute("DELETE FROM intake_replay WHERE seen_at < ?", (cutoff,))
-    try:
-        get_db().execute("INSERT INTO intake_replay (integration_id, digest, seen_at) VALUES (?, ?, ?)", (integration["id"], digest, iso_now()))
-    except sqlite3.IntegrityError:
-        return error_response("INTAKE_REPLAYED", "هذا الطلب الموقّع وصل من قبل", 409)
-    return None
+    seen = get_db().execute(
+        "INSERT INTO intake_replay (integration_id, digest, seen_at) VALUES (?, ?, ?) ON CONFLICT (integration_id, digest) DO NOTHING",
+        (integration["id"], digest, iso_now()),
+    )
+    return seen.rowcount == 1
 
 
 def _dedup_key(integration_id: int, normalized: dict[str, Any]) -> str:
@@ -354,7 +385,9 @@ def receive_alerts(integration_id: int):
     else:
         refusal = _signature_refusal(integration, raw)
     if refusal is not None:
-        record_failed_attempt(limiter)
+        # A wrong token, signature or stamp is a guess; a server-side fault (503) or another team's integration is not.
+        if refusal[1] == 401:
+            record_failed_attempt(limiter)
         return refusal
     try:
         payload = json.loads(raw)
@@ -365,6 +398,8 @@ def receive_alerts(integration_id: int):
         return error_response("INVALID_INTAKE_PAYLOAD", "أرسل من 1 إلى 100 تنبيه، كل تنبيه كائن JSON", 422)
     results: list[dict[str, Any]] = []
     with transaction():
+        if principal is None and not _first_use(integration):
+            return error_response("INTAKE_REPLAYED", "هذا الطلب الموقّع وصل من قبل", 409)
         for item in items:
             alert_id, outcome = _store(integration, item)
             results.append({"id": alert_id, "status": outcome})

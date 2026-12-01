@@ -860,10 +860,14 @@ def mfa_disable():
     password = data.get("current_password")
     code = data.get("code")
     user = get_db().execute("SELECT password_hash FROM users WHERE id = ?", (actor_id(),)).fetchone()
-    if not _password_matches(password, user["password_hash"] if user else None) or not _mfa_valid(actor_id(), code):
+    if not _password_matches(password, user["password_hash"] if user else None):
         return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "يلزم التحقق من كلمة المرور ورمز المصادقة", 403)
-    _record_reauthentication(actor_id(), True)
     with transaction():
+        # The code is checked and used up in the same write that removes MFA, as at sign-in: a code that already opened a
+        # session cannot be replayed inside its validity window, and a recovery code is used once whatever happens next.
+        if not _mfa_valid(actor_id(), code, consume=True):
+            return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "يلزم التحقق من كلمة المرور ورمز المصادقة", 403)
+        _record_reauthentication(actor_id(), True)
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (actor_id(),))
         get_db().execute("DELETE FROM mfa_enrollments WHERE user_id = ?", (actor_id(),))
         # Sessions opened while MFA guarded the account do not outlive its removal, here or in a client team.
@@ -923,16 +927,19 @@ def update_user(user_id: int):
             return error_response("SELF_DISABLE_DENIED", "لا يمكن تعطيل حساب الجلسة الحالية", 409)
         updates["is_active"] = 1 if data["is_active"] else 0
     assignments = ", ".join(f"{field} = ?" for field in updates)
-    from .teams import delegate_persistence_refused, member_change_needs_step_up
+    from .teams import MANAGEMENT_STEP_UP_MESSAGE, delegate_persistence_refused, member_change_needs_step_up, removes_last_manager
 
-    # A promotion to manager or administrator, and switching off a manager, need the acting administrator's password
-    # again. Checked before the write transaction (a password check is slow) and again inside it on the account as it is.
+    # Handing out or taking away management (promotion, demotion, switching a manager off or back on) needs the acting
+    # administrator's password again. Checked before the write transaction (a password check is slow) and again inside
+    # it on the account as it is; a change that would remove the team's last manager is refused before any password.
     verified = False
     before = get_db().execute("SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, workspace)).fetchone()
     if before is not None and before["delegate_of"] is None and member_change_needs_step_up(before, updates):
-        refused = delegate_persistence_refused(_active_user()) or step_up_refusal(
-            _active_user(), data.get("current_password"), "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة"
-        )
+        refused = delegate_persistence_refused(_active_user())
+        if refused is None and removes_last_manager(before, updates, workspace, user_id):
+            refused = error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
+        if refused is None:
+            refused = step_up_refusal(_active_user(), data.get("current_password"), MANAGEMENT_STEP_UP_MESSAGE)
         if refused is not None:
             return refused
         verified = True
@@ -954,14 +961,10 @@ def update_user(user_id: int):
                 return refused
         if not updates:
             return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
-        if row["delegate_of"] is None and member_change_needs_step_up(row, updates) and not verified:
-            return error_response("REAUTHENTICATION_REQUIRED", "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة", 403)
-        from .teams import native_managers
-
-        demoted = updates.get("role", row["role"]) not in {"soc_manager", "admin"} or updates.get("is_active") == 0
-        last_manager = row["delegate_of"] is None and row["is_active"] and row["role"] in {"soc_manager", "admin"} and demoted
-        if last_manager and native_managers(workspace, excluding=user_id) < 1:
+        if removes_last_manager(row, updates, workspace, user_id):
             return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
+        if row["delegate_of"] is None and member_change_needs_step_up(row, updates) and not verified:
+            return error_response("REAUTHENTICATION_REQUIRED", MANAGEMENT_STEP_UP_MESSAGE, 403)
         if updates.get("is_active") == 0 and row["is_active"]:
             # Deactivating here follows the team page's rules exactly (shared helpers): a linked account is withdrawn by
             # the team's own manager only, and a member who still holds work is handed over there first.

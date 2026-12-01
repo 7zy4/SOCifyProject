@@ -1,8 +1,11 @@
 """Changes that hand out or take away management are confirmed with the acting person's password:
-promoting a member to manager or administrator, switching a manager off, and an administrator's MFA reset.
-A request without a password learns that one is needed and is not counted as a guess; a wrong one is."""
+promoting a member to manager or administrator, demoting one, switching a
+manager off or back on, and an administrator's MFA reset. A request without a password learns that one is needed and is
+not counted as a guess; a wrong one is. A change that would leave the team without a manager is refused first."""
 
 from tests.conftest import DEMO_LOGIN_VALUE
+
+MANAGEMENT_MESSAGE = "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة"
 
 WRONG = "Wrong-Sample-Value-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic value
 
@@ -67,3 +70,49 @@ def test_an_administrator_mfa_reset_needs_the_administrators_password(client, da
     assert _failed_checks(database) == before
     assert _code(client.delete(path, json={"reason": "Verified recovery request", "current_password": WRONG})) == (403, "REAUTHENTICATION_REQUIRED")
     assert client.delete(path, json={"reason": "Verified recovery request", "current_password": DEMO_LOGIN_VALUE}).status_code == 204
+
+
+def test_switching_a_manager_back_on_needs_the_password(client, database, login_as, user_ids):
+    login_as("admin")
+    for role in ("soc_manager", "admin"):
+        member = _another_manager(database, f"inactive-{role}@socify.local")
+        database.execute("UPDATE users SET role = ?, is_active = 0 WHERE id = ?", (role, member))
+        path = f"/api/admin/users/{member}"
+        before = _failed_checks(database)
+        answer = client.patch(path, json={"is_active": True})
+        assert _code(answer) == (403, "REAUTHENTICATION_REQUIRED") and answer.json["error"]["message"] == MANAGEMENT_MESSAGE, role
+        assert _failed_checks(database) == before
+        assert _code(client.patch(path, json={"is_active": True, "current_password": WRONG})) == (403, "REAUTHENTICATION_REQUIRED")
+        assert database.execute("SELECT is_active FROM users WHERE id = ?", (member,)).fetchone()[0] == 0
+        assert client.patch(path, json={"is_active": True, "current_password": DEMO_LOGIN_VALUE}).status_code == 200
+        assert database.execute("SELECT is_active FROM users WHERE id = ?", (member,)).fetchone()[0] == 1
+    # Switching a member back on without management, or a former manager back on as an analyst, needs no password.
+    database.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_ids["auditor"],))
+    assert client.patch(f"/api/admin/users/{user_ids['auditor']}", json={"is_active": True}).status_code == 200
+    former = _another_manager(database, "former-manager@socify.local")
+    database.execute("UPDATE users SET is_active = 0 WHERE id = ?", (former,))
+    assert client.patch(f"/api/admin/users/{former}", json={"is_active": True, "role": "l1_analyst"}).status_code == 200
+
+
+def test_demoting_a_manager_needs_the_password_on_both_pages(client, database, login_as, user_ids):
+    second = _another_manager(database, "demoted-manager@socify.local")
+    login_as("soc_manager")
+    path = f"/api/team/members/{second}"
+    before = _failed_checks(database)
+    answer = client.patch(path, json={"role": "l1_analyst"})
+    assert _code(answer) == (403, "REAUTHENTICATION_REQUIRED") and answer.json["error"]["message"] == MANAGEMENT_MESSAGE
+    assert _failed_checks(database) == before
+    assert database.execute("SELECT role FROM users WHERE id = ?", (second,)).fetchone()[0] == "soc_manager"
+    assert client.patch(path, json={"role": "l1_analyst", "current_password": DEMO_LOGIN_VALUE}).status_code == 200
+    assert database.execute("SELECT role FROM users WHERE id = ?", (second,)).fetchone()[0] == "l1_analyst"
+    third = _another_manager(database, "demoted-admin@socify.local")
+    login_as("admin")
+    target = f"/api/admin/users/{third}"
+    assert _code(client.patch(target, json={"role": "auditor"})) == (403, "REAUTHENTICATION_REQUIRED")
+    assert database.execute("SELECT role FROM users WHERE id = ?", (third,)).fetchone()[0] == "soc_manager"
+    assert client.patch(target, json={"role": "auditor", "current_password": DEMO_LOGIN_VALUE}).status_code == 200
+    assert database.execute("SELECT role FROM users WHERE id = ?", (third,)).fetchone()[0] == "auditor"
+    # Removing the team's last manager is refused before any password is asked for.
+    database.execute("UPDATE users SET is_active = 0 WHERE role IN ('soc_manager', 'admin') AND id != ?", (user_ids["soc_manager"],))
+    login_as("soc_manager")
+    assert _code(client.patch(f"/api/team/members/{user_ids['soc_manager']}", json={"role": "l1_analyst"})) == (409, "LAST_MANAGER")

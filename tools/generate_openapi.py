@@ -7,22 +7,38 @@ from socify.version import VERSION
 
 LINKED = "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy"
 STEP_UP = "REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess)"
+LINKED_SETUP = "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot issue ingest keys or create or change alert intake integrations"
+MANAGEMENT_CHANGE = "to promote a member to manager or administrator, demote one, or switch one off or back on"
 # Security refusals per operation; they extend the generic responses above.
 SECURITY_REFUSALS: dict[tuple[str, str], dict[str, str]] = {
     ("/api/team/invitations", "POST"): {"403": LINKED},
     ("/api/team/roles/{role}", "PUT"): {"403": LINKED},
-    ("/api/team/members/{user_id}", "PATCH"): {"403": f"{LINKED}; {STEP_UP} to promote a member to manager"},
+    ("/api/team/members/{user_id}", "PATCH"): {
+        "403": f"{LINKED}; {STEP_UP} to promote a member to manager or demote a manager",
+        "409": "DELEGATE_ROLE_MANAGED, or LAST_MANAGER (refused before any password is asked for)",
+    },
     ("/api/team/members/{user_id}/deactivate", "POST"): {
         "403": f"{LINKED}; DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another; {STEP_UP} to switch a manager off"
     },
     ("/api/admin/users/{user_id}/mfa", "DELETE"): {"403": f"{LINKED}; {STEP_UP}"},
+    ("/api/auth/mfa", "DELETE"): {
+        "403": "REAUTHENTICATION_FAILED: the password, or the code, is wrong; a code is used up as at sign-in, so one that already opened a session cannot be replayed"
+    },
+    ("/api/sources", "POST"): {"403": f"PERMISSION_DENIED or {LINKED_SETUP} (when generate_ingest_key is true)"},
+    ("/api/sources/{source_id}/rotate-key", "POST"): {"403": f"PERMISSION_DENIED or {LINKED_SETUP}"},
+    ("/api/cases/{case_id}/siem-connectors", "POST"): {"403": f"PERMISSION_DENIED or {LINKED_SETUP}"},
+    ("/api/intake/integrations", "POST"): {"403": f"PERMISSION_DENIED or {LINKED_SETUP}"},
+    ("/api/intake/integrations/{integration_id}", "PATCH"): {
+        "403": f"PERMISSION_DENIED or {LINKED_SETUP}; a team manager who switches back on an integration a linked account created takes it over"
+    },
     ("/api/auth/sessions/{session_id}", "DELETE"): {
         "204": "Session ended (also a session of one of the person's linked MSSP accounts); ending an ended session changes nothing",
         "404": "SESSION_NOT_FOUND: not a session of this person",
     },
     ("/api/intake/{integration_id}/alerts", "POST"): {
-        "401": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; every refusal counts toward the integration's attempt limit",
-        "503": "INTAKE_SECRET_UNAVAILABLE when the stored HMAC key cannot be decrypted with the configured credential key",
+        "401": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; each counts toward the integration's attempt limit",
+        "409": "INTAKE_REPLAYED: this signed request was stored before (recorded with the batch, so a batch refused as invalid can be sent again)",
+        "503": "INTAKE_SECRET_UNAVAILABLE when the stored HMAC key cannot be decrypted with the configured credential key; not counted toward the attempt limit",
     },
     ("/api/cases/{case_id}/samples/{sample_id}/download", "GET"): {
         "200": "The sample inside a ZIP encrypted with the conventional password infected (traditional ZIP encryption); X-Content-SHA256 is the sample's digest"
@@ -438,10 +454,12 @@ def generate() -> dict[str, object]:
                 operation["responses"].update(
                     {
                         "403": {
-                            "description": f"DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account; {LINKED}; {STEP_UP} to promote a member to manager or administrator or to switch a manager off"
+                            "description": f"DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account; {LINKED}; {STEP_UP} {MANAGEMENT_CHANGE}"
                         },
                         "404": {"description": "Member unavailable in this team"},
-                        "409": {"description": "HANDOFF_REQUIRED, LAST_MANAGER, SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"},
+                        "409": {
+                            "description": "HANDOFF_REQUIRED, LAST_MANAGER (refused before any password is asked for), SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"
+                        },
                         "422": {"description": "Invalid role, state or no change"},
                     }
                 )

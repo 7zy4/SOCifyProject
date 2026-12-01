@@ -148,11 +148,18 @@ def download_sample(case_id: int, sample_id: int):
     )
 
 
+# Names Windows keeps for devices, with or without an extension (CON.txt is the console too): a file of that name cannot
+# be extracted on the analyst's workstation.
+WINDOWS_DEVICE_NAMES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{digit}" for digit in range(10)), *(f"LPT{digit}" for digit in range(10))})
+
+
 def _member_name(filename: object, sample_id: int) -> str:
     """The sample's name inside the archive: its stored name reduced to plain ASCII letters, digits, dot, dash and
-    underscore, or quarantined-<id>.bin when nothing usable remains."""
+    underscore, or quarantined-<id>.bin when nothing usable remains or the name is a Windows device name."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", str(filename or "")).strip("._")[:120]
-    return cleaned or f"quarantined-{sample_id}.bin"
+    if not cleaned or cleaned.split(".", 1)[0].upper() in WINDOWS_DEVICE_NAMES:
+        return f"quarantined-{sample_id}.bin"
+    return cleaned
 
 
 @autopsy_samples_api.post("/api/cases/<int:case_id>/samples/<int:sample_id>/analyze")

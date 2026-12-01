@@ -91,3 +91,27 @@ def test_a_case_named_for_a_push_is_read_as_ascii_digits_only(client, login_as):
     for value in ("١", "²", "1e3"):
         answer = client.post(f"/api/sources/{source['id']}/ingest?case_id={value}", headers={"X-SOCify-Source-Key": source["ingest_key"]}, json=EVENTS)
         assert (answer.status_code, answer.json["error"]["code"]) == (422, "INVALID_CASE"), value
+
+
+@pytest.mark.parametrize(("method", "path"), [("delete", ""), ("post", "/test")])
+def test_a_source_change_and_its_audit_entry_are_written_together(client, login_as, database, monkeypatch, method, path):
+    """Disabling or testing a source wrote the change and its audit entry
+    separately, so a failed audit write left an unrecorded change behind."""
+    from socify import sources
+
+    source = _source(client, login_as)
+    state = "SELECT is_active, status, last_validation FROM event_sources WHERE id = ?"
+    before = tuple(database.execute(state, (source["id"],)).fetchone())
+
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("the audit write failed")
+
+    monkeypatch.setattr(sources, "record_audit", failing)
+    login_as("soc_manager")
+    try:
+        answer = getattr(client, method)(f"/api/sources/{source['id']}{path}")
+    except RuntimeError:
+        pass
+    else:
+        assert answer.status_code == 500
+    assert tuple(database.execute(state, (source["id"],)).fetchone()) == before

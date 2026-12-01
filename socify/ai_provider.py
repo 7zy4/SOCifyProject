@@ -13,14 +13,13 @@ schema and drops any claim that does not cite evidence that exists (socify.ai_tr
 """
 
 import http.client
-import ipaddress
 import json
 import re
 import socket
 from typing import Any
 from urllib.parse import urlsplit
 
-from .outbound import ExternalTarget, pinned_connection
+from .outbound import ExternalTarget, pinned_connection, policy_address
 from .triage_knowledge import static_risk
 from .validation import TECHNIQUE_IN_TEXT
 
@@ -75,6 +74,19 @@ that is not in EVIDENCE.items. If the evidence is not enough to decide, use "nee
 Keep each text under 400 characters."""
 
 
+def local_address(value: object) -> bool:
+    """An address a local model may run on: loopback, or a private network address. Link-local addresses (the cloud
+    metadata service at 169.254.169.254 among them), the unspecified address, multicast and reserved ranges are not, and
+    an IPv4-mapped IPv6 address is judged as the IPv4 address it carries (socify.outbound.policy_address)."""
+    try:
+        ip = policy_address(value)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    return ip.is_private and not (ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
+
+
 def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
     endpoint = urlsplit(str(config["AI_ENDPOINT"]))
     if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.password:
@@ -88,11 +100,8 @@ def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
         raise ProviderError("AI_ENDPOINT_UNRESOLVED") from exc
     if not addresses:
         raise ProviderError("AI_ENDPOINT_UNRESOLVED")
-    if not config.get("AI_ALLOW_REMOTE"):
-        for address in addresses:
-            ip = ipaddress.ip_address(str(address[4][0]).split("%", 1)[0])
-            if not (ip.is_private or ip.is_loopback or ip.is_link_local):
-                raise ProviderError("AI_ENDPOINT_NOT_LOCAL")
+    if not config.get("AI_ALLOW_REMOTE") and not all(local_address(address[4][0]) for address in addresses):
+        raise ProviderError("AI_ENDPOINT_NOT_LOCAL")
     body = json.dumps(
         {
             "model": config["AI_MODEL"],

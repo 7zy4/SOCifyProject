@@ -45,14 +45,17 @@ def rules(j):
 
 def change_author_role(manager, role):
     manager.nav("الفريق")
+    members = manager.page.evaluate("() => api('/api/team')")["members"]
+    current = next(member["role"] for member in members if member["email"] == "analyst@socify.local")
     row = manager.page.locator("tr").filter(has=manager.page.get_by_role("cell", name="analyst@socify.local", exact=True))
     manager.click("button", "إدارة العضو", row)
     dialog = manager.page.get_by_role("dialog")
     form = dialog.locator("form").filter(has=manager.page.locator("input[name=role]"))
     form.locator("input[name=role]").fill(manager.page.evaluate("value => autopsyLabel(value)", role))
     manager.click("button", "حفظ", form)
-    if role == "soc_manager":
-        # A promotion to manager is confirmed with the acting manager's own password, in a dialog of its own.
+    if "soc_manager" in {role, current} and role != current:
+        # Promoting a member to manager, or a manager to another role, is confirmed with the acting manager's own
+        # password, in a dialog of its own.
         step_up = manager.page.locator("dialog").filter(has=manager.page.locator("input[name=current_password]"))
         step_up.locator("input[name=current_password]").fill(DEMO_LOGIN_VALUE)
         manager.click("button", "تأكيد", step_up)

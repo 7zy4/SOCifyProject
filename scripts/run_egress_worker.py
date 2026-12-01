@@ -10,7 +10,6 @@ import argparse
 import base64
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
 import re
@@ -24,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from socify.config import EgressSettings, egress_settings
-from socify.outbound import ResolutionError, send_https
+from socify.outbound import ResolutionError, policy_address, send_https
 from socify.outbox import claim, connect_outbox, finish
 from socify.timeutils import iso_now
 from socify.validation import ValidationError
@@ -46,7 +45,7 @@ def vetted_address(host: str, port: int, allowlist: frozenset[str]) -> tuple:
         raise PermanentFailure("host is not in SOCIFY_EGRESS_ALLOWLIST")
     answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for family, _kind, _protocol, _name, address in answers:
-        ip = ipaddress.ip_address(address[0])
+        ip = policy_address(address[0])
         if family not in {socket.AF_INET, socket.AF_INET6} or not ip.is_global or ip.is_multicast or ip.is_reserved:
             raise PermanentFailure("host resolves to a non-public address")
     if not answers:

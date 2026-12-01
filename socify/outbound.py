@@ -59,6 +59,16 @@ class _DeadlineReader(io.RawIOBase):
             super().close()
 
 
+def policy_address(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The address a network policy is decided on. An IPv4-mapped IPv6 address (::ffff:a.b.c.d) reaches the IPv4
+    address it carries, so it is judged as that address; a scope suffix (fe80::1%eth0) is dropped. Raises ValueError
+    for anything that is not an address."""
+    ip = ipaddress.ip_address(str(value).split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
 def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_hosts: frozenset[str] = frozenset()) -> ExternalTarget:
     """Check an HTTPS endpoint against the allowlist and DNS; returns the addresses to pin the connection to.
 
@@ -88,7 +98,7 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_h
         raise ResolutionError("تعذر حل اسم المضيف")
     for family, _kind, _protocol, _name, address in addresses:
         try:
-            ip = ipaddress.ip_address(address[0])
+            ip = policy_address(address[0])
         except ValueError as exc:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة") from exc
         internal = hostname in private_hosts and ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)

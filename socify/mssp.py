@@ -6,10 +6,14 @@ a linked account inside the client team: a real member of that team, visible in 
 Switching to a client moves the session onto that account, so every existing team-scoped query, case scope and
 permission applies unchanged and nothing from another team is reachable. The linked account works only inside a
 session started by its owner while the grant is active: it cannot sign in, cannot hold API tokens, and revoking the
-grant deactivates it and ends its sessions at once. Nothing it does may outlive the grant: it issues no invitations and
-changes no native member's role or activation, nor the team's role policy (socify.teams.delegate_persistence_refused),
-and revoking withdraws any unused invitation it issued before that rule. A credential event on its owner (password
-change, MFA removal or reset, role change, deactivation) ends its sessions too (socify.auth.end_person_sessions).
+grant deactivates it and ends its sessions at once. Nothing it does may outlive the grant: it issues no invitations, no
+log-source ingest keys and no alert intake integrations, and changes no native member's role or activation, nor the
+team's role policy (socify.teams.delegate_persistence_refused). Ending a grant withdraws any unused invitation it
+issued, switches off any intake integration it created and withdraws any ingest key it issued (sources and case SIEM
+connectors) before that rule (retire_delegate_setup); the upgrade that brought the rule did the same for every linked
+account (retire_linked_account_setup, migration 3). A credential
+event on its owner (password change, MFA removal or reset, role change, deactivation) ends its sessions too
+(socify.auth.end_person_sessions).
 
 The command view shows the provider's member, for each client they hold a grant for, counts that need attention:
 open and critical cases, missed response deadlines, regulatory deadlines and the load per analyst.
@@ -522,6 +526,60 @@ def withdraw_delegate_invitations(delegate_user_id: int, connection: sqlite3.Con
     return int(database.execute("DELETE FROM team_invitations WHERE created_by = ? AND consumed_at IS NULL", (delegate_user_id,)).rowcount)
 
 
+# The account that issued a log source's ingest key in force (a source made on the Sources page or a case's SIEM
+# connector, both rows of event_sources): the last key-issuing entry in the source's audit trail, read within the
+# source's own team (idx_audit_workspace), where every such entry is written.
+KEY_ISSUER = (
+    "SELECT a.actor_id FROM security_audit_logs a WHERE a.workspace_id = event_sources.workspace_id AND a.resource_type = 'source' "
+    "AND a.resource_id = CAST(event_sources.id AS TEXT) AND a.action IN ('create', 'rotate_key', 'create_case_connector') ORDER BY a.id DESC LIMIT 1"
+)
+
+
+def retire_delegate_setup(delegate_user_id: int, connection: sqlite3.Connection | None = None) -> dict[str, int]:
+    """End what a linked account set up that would otherwise outlive its grant: its unused invitations are withdrawn, the
+    alert intake integrations it created are switched off (a signing secret would keep feeding alerts into the client
+    team after the grant is gone), and an ingest key it issued that is still in force, on a log source or a case's SIEM
+    connector, is withdrawn (the source stays; the team's manager issues a new key). Linked accounts can do none of these
+    any more (socify.teams.delegate_persistence_refused); this clears what one did before that rule. A team manager who
+    switches such an integration back on takes it over (socify.intake.update_integration), so it is not switched off
+    again. Returns the counts that are above zero."""
+    database = connection or get_db()
+    workspace = database.execute("SELECT workspace_id FROM users WHERE id = ?", (delegate_user_id,)).fetchone()
+    counts = {
+        "invitations_withdrawn": withdraw_delegate_invitations(delegate_user_id, database),
+        "integrations_disabled": int(
+            database.execute("UPDATE intake_integrations SET enabled = 0 WHERE created_by = ? AND enabled = 1", (delegate_user_id,)).rowcount
+        ),
+        "ingest_keys_withdrawn": int(
+            database.execute(
+                f"UPDATE event_sources SET ingest_token_hash = NULL, updated_at = ? WHERE workspace_id = ? AND ingest_token_hash IS NOT NULL AND ({KEY_ISSUER}) = ?",  # nosec B608  # fixed subquery
+                (iso_now(), workspace[0] if workspace else None, delegate_user_id),
+            ).rowcount
+        ),
+    }
+    return {key: value for key, value in counts.items() if value}
+
+
+def _record_retired(connection: sqlite3.Connection, delegate_user_id: int, details: dict[str, Any], actor: int | None) -> None:
+    """Record what was retired from a linked account in its client team and in its owner's own team."""
+    row = connection.execute(
+        "SELECT u.workspace_id, o.workspace_id FROM users u LEFT JOIN users o ON o.id = u.delegate_of WHERE u.id = ?", (delegate_user_id,)
+    ).fetchone()
+    for workspace in dict.fromkeys(value for value in (row or ()) if value is not None):
+        record_audit(connection, "withdraw", "user", delegate_user_id, details=details, actor=actor, workspace=int(workspace))
+
+
+def retire_linked_account_setup(connection: sqlite3.Connection) -> None:
+    """Migration 3: linked accounts once could issue log-source and case SIEM connector ingest keys and create alert
+    intake integrations, which outlived their grants. They no longer can; this upgrade retires what every linked
+    account set up (retire_delegate_setup), recorded in the client team and in the owner's own team."""
+    for row in connection.execute("SELECT id FROM users WHERE delegate_of IS NOT NULL ORDER BY id").fetchall():
+        delegate = int(row[0])
+        details = retire_delegate_setup(delegate, connection)
+        if details:
+            _record_retired(connection, delegate, {**details, "origin": "upgrade"}, None)
+
+
 def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", reason: str | None = None) -> dict[str, int]:
     """End a grant now: the linked account is deactivated and every session it has is ended, recorded in both teams.
 
@@ -539,9 +597,7 @@ def revoke(grant: sqlite3.Row, actor: int | None, *, origin: str = "provider", r
     get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (delegate,))
     get_db().execute("UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'grant_revoked' WHERE user_id = ? AND revoked_at IS NULL", (now, delegate))
     details: dict[str, Any] = {"grant_id": grant["id"], "user_id": grant["user_id"], "origin": origin}
-    withdrawn = withdraw_delegate_invitations(delegate)
-    if withdrawn:
-        details["invitations_withdrawn"] = withdrawn
+    details.update(retire_delegate_setup(delegate))
     if reason:
         details["reason"] = reason
     if any(open_work.values()):
@@ -574,26 +630,21 @@ def revoke_member_grants(user_id: int, actor: int | None, reason: str | None) ->
         "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'owner_deactivated' WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE delegate_of = ?)",
         (now, user_id),
     )
-    for row in get_db().execute("SELECT id, workspace_id FROM users WHERE delegate_of = ?", (user_id,)).fetchall():
-        # A linked account with no grant left still has its invitations withdrawn, recorded in its client team.
-        withdrawn = withdraw_delegate_invitations(int(row["id"]))
-        if withdrawn:
-            record_audit(
-                get_db(),
-                "withdraw",
-                "team_invitation",
-                row["id"],
-                details={"invitations_withdrawn": withdrawn},
-                actor=actor,
-                workspace=int(row["workspace_id"]),
-            )
+    for row in get_db().execute("SELECT id FROM users WHERE delegate_of = ?", (user_id,)).fetchall():
+        # A linked account with no grant left still has what it set up retired, recorded in both teams.
+        retired = retire_delegate_setup(int(row["id"]))
+        if retired:
+            _record_retired(get_db(), int(row["id"]), retired, actor)
     get_db().execute("UPDATE users SET is_active = 0 WHERE delegate_of = ? AND is_active = 1", (user_id,))
     return len(grants)
 
 
 def revoke_delegate(delegate_user_id: int, actor: int | None, reason: str | None) -> int:
-    """The client team's manager withdraws a linked account: every active grant behind it ends, as a provider revoke would."""
+    """The client team's manager withdraws a linked account: every active grant behind it ends, as a provider revoke
+    would. An account whose grant had already ended still has what it set up retired, recorded in both teams."""
     grants = get_db().execute("SELECT * FROM tenant_grants WHERE delegate_user_id = ? AND revoked_at IS NULL", (delegate_user_id,)).fetchall()
     for grant in grants:
         revoke(grant, actor, origin="client", reason=reason)
+    if not grants and (retired := retire_delegate_setup(delegate_user_id)):
+        _record_retired(get_db(), delegate_user_id, retired, actor)
     return len(grants)

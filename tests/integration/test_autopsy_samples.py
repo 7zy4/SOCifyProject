@@ -140,3 +140,14 @@ def test_static_analysis_is_bounded_and_does_not_claim_malware_absence():
 
     with pytest.raises(yara.SyntaxError):
         analyze_sample({**payload, "rules": 'include "/etc/passwd"'})
+
+
+@pytest.mark.parametrize("name", ["CON.exe", "nul", "lpt1.dll"])
+def test_a_sample_named_for_a_windows_device_extracts_under_a_safe_name(autopsy_case, client, login_as, name):
+    """An archive member named CON or LPT1.dll cannot be extracted on Windows."""
+    created = sample_upload(client, autopsy_case, b"Synthetic specimen named " + name.encode(), name)
+    assert created.status_code == 201, created.json
+    login_as("soc_manager")
+    downloaded = client.get(f"/api/cases/{autopsy_case}/samples/{created.json['id']}/download")
+    (member,) = zipfile.ZipFile(io.BytesIO(downloaded.data)).infolist()
+    assert member.filename == f"quarantined-{created.json['id']}.bin"

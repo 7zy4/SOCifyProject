@@ -12,6 +12,7 @@ import pytest
 from playwright.sync_api import expect
 
 import tests.e2e.test_review_workflow as review_module
+from tests.conftest import DEMO_LOGIN_VALUE
 from tests.e2e.browser_helpers import account_menu, assert_accessible
 from tests.e2e.test_investigation_link_journeys import note_dialog, records
 from tests.e2e.test_performance_goal_journeys import counter, number
@@ -144,6 +145,11 @@ def test_role_loss_removes_loaded_team_graphics_but_personal_work_continues(app,
         role_form = dialog.locator("form").filter(has=manager.page.locator("input[name=role]"))
         role_form.locator("input[name=role]").fill(manager.page.evaluate("autopsyLabel('analyst')"))
         manager.click("button", "حفظ", role_form)
+        # Demoting a manager is confirmed with the acting manager's own password, in a dialog of its own.
+        step_up = manager.page.locator("dialog").filter(has=manager.page.locator("input[name=current_password]"))
+        step_up.locator("input[name=current_password]").fill(DEMO_LOGIN_VALUE)
+        manager.click("button", "تأكيد", step_up)
+        expect(step_up).to_have_count(0)
         assert database.execute("SELECT role FROM users WHERE email='analyst@socify.local'").fetchone()[0] == "analyst"
         j.click("button", "تطبيق", j.page.locator(".filter-row"))
         capture(j, folder, "denied-refresh")

@@ -66,8 +66,11 @@ EXTRA_DETAIL_KEYS = {
     "open_assignments",
     "open_corrective",
     "open_escalations",
-    # socify.mssp.revoke (invitations a linked account left) and socify.auth.revoke_session (whose session ended).
+    # socify.mssp.retire_delegate_setup (what a linked account set up, ended with its grant) and
+    # socify.auth.revoke_session (whose session ended).
     "invitations_withdrawn",
+    "integrations_disabled",
+    "ingest_keys_withdrawn",
     "session_user_id",
     "linked",
 }

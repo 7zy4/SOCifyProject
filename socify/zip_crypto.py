@@ -54,8 +54,17 @@ def _dos_time(moment: datetime) -> tuple[int, int]:
 
 
 def encrypted_zip(name: str, content: bytes, moment: datetime, password: str = SAMPLE_ARCHIVE_PASSWORD) -> bytes:
-    """A ZIP holding ``content`` as ``name`` (ASCII), deflated and then encrypted with ``password``."""
-    if not name or not name.isascii() or "/" in name or "\\" in name or len(name) > 200:
+    """A ZIP holding ``content`` as ``name`` (ASCII), deflated and then encrypted with ``password``. The name is one plain
+    file name: no directory part, no "." or "..", no control character."""
+    if (
+        not name
+        or not name.isascii()
+        or "/" in name
+        or "\\" in name
+        or name in {".", ".."}
+        or any(ord(character) < 32 or ord(character) == 127 for character in name)
+        or len(name) > 200
+    ):
         raise ValueError("archive member name must be a short plain ASCII file name")
     crc = zlib.crc32(content) & 0xFFFFFFFF
     compressor = zlib.compressobj(9, zlib.DEFLATED, -15)

@@ -23,6 +23,7 @@ from flask import Blueprint, current_app, jsonify, request
 from ..audit import record_audit
 from ..case_states import NO_NEW_WORK
 from ..db import get_db, transaction
+from ..outbound import policy_address
 from ..security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from ..timeutils import iso_now, parse_timestamp, utc_now
 from .providers import CVE, PROVIDERS, RESERVED_SUFFIXES, parse_kev, sendable
@@ -136,7 +137,7 @@ def skip_reason(indicator_type: str, value: str, internal_domains: list[str]) ->
         return None if CVE.fullmatch(value) else "invalid_value"
     if indicator_type == "ip":
         try:
-            address = ipaddress.ip_address(value)
+            address = policy_address(value)
         except ValueError:
             return "invalid_value"
         return None if address.is_global and not address.is_multicast else "private_address"

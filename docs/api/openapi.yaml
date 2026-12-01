@@ -63,13 +63,13 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account; DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to promote a member to manager or administrator or to switch a manager off"
+            "description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account; DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to promote a member to manager or administrator, demote one, or switch one off or back on"
           },
           "404": {
             "description": "Member unavailable in this team"
           },
           "409": {
-            "description": "HANDOFF_REQUIRED, LAST_MANAGER, SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"
+            "description": "HANDOFF_REQUIRED, LAST_MANAGER (refused before any password is asked for), SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"
           },
           "422": {
             "description": "Invalid role, state or no change"
@@ -449,7 +449,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "REAUTHENTICATION_FAILED: the password, or the code, is wrong; a code is used up as at sign-in, so one that already opened a session cannot be replayed"
           },
           "409": {
             "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account's name, password and MFA are managed in its provider's team"
@@ -4451,7 +4451,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "PERMISSION_DENIED or DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot issue ingest keys or create or change alert intake integrations"
           }
         },
         "parameters": [
@@ -6021,13 +6021,16 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "401": {
-            "description": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; every refusal counts toward the integration's attempt limit"
+            "description": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; each counts toward the integration's attempt limit"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "409": {
+            "description": "INTAKE_REPLAYED: this signed request was stored before (recorded with the batch, so a batch refused as invalid can be sent again)"
+          },
           "503": {
-            "description": "INTAKE_SECRET_UNAVAILABLE when the stored HMAC key cannot be decrypted with the configured credential key"
+            "description": "INTAKE_SECRET_UNAVAILABLE when the stored HMAC key cannot be decrypted with the configured credential key; not counted toward the attempt limit"
           }
         },
         "parameters": [
@@ -6399,7 +6402,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "PERMISSION_DENIED or DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot issue ingest keys or create or change alert intake integrations"
           }
         },
         "requestBody": {
@@ -6429,7 +6432,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "PERMISSION_DENIED or DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot issue ingest keys or create or change alert intake integrations; a team manager who switches back on an integration a linked account created takes it over"
           }
         },
         "parameters": [
@@ -7298,7 +7301,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "PERMISSION_DENIED or DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot issue ingest keys or create or change alert intake integrations (when generate_ingest_key is true)"
           }
         },
         "requestBody": {
@@ -7513,7 +7516,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "PERMISSION_DENIED or DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot issue ingest keys or create or change alert intake integrations"
           }
         },
         "parameters": [
@@ -7882,7 +7885,10 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to promote a member to manager"
+            "description": "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy; REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess) to promote a member to manager or demote a manager"
+          },
+          "409": {
+            "description": "DELEGATE_ROLE_MANAGED, or LAST_MANAGER (refused before any password is asked for)"
           }
         },
         "parameters": [
