@@ -7,12 +7,13 @@ nothing else from a case. VirusTotal is used for lookups only, never uploads. Ev
 of short, cleaned strings and numbers, stored as the provider's claim at a time, never as SOCify's verdict.
 """
 
-import ipaddress
 import json
 import re
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urlencode
+
+from ..outbound import policy_address
 
 Transport = Callable[[str, str, dict[str, str], bytes | None], tuple[int, Any]]
 
@@ -55,7 +56,7 @@ def sendable(indicator_type: str, value: str) -> bool:
     """The last check before anything leaves: a global IP address, a domain name or a lowercase SHA-256."""
     if indicator_type == "ip":
         try:
-            address = ipaddress.ip_address(value)
+            address = policy_address(value)
         except ValueError:
             return False
         return address.is_global and not address.is_multicast

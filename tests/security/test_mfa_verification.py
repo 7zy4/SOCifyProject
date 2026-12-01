@@ -105,7 +105,8 @@ def test_codes_typed_with_arabic_indic_digits_work_everywhere(client, login_as, 
     # A recovery code (hexadecimal) typed with Arabic-Indic digits and grouped with spaces.
     grouped = backup[0][:16].translate(EASTERN) + " " + backup[0][16:].lower()
     assert client.post("/api/auth/login", json={**CREDENTIALS, "mfa_code": grouped}).status_code == 200
-    removed = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": totp_code(secret).translate(EASTERN)})
+    # The code that signed in above is used up; the next one turns MFA off.
+    removed = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": totp_code(secret, int(time.time()) + 30).translate(EASTERN)})
     assert removed.status_code == 204
 
 
@@ -116,3 +117,50 @@ def test_no_code_shape_ever_crashes(client, login_as):
     for code in ("١٢٣", "²²²²²²", "１２３４５６", "٠" * 7):
         answer = client.post("/api/auth/mfa/verify", json={"code": code})
         assert (answer.status_code, answer.json["error"]["code"]) in {(422, "INVALID_MFA_CODE"), (429, "RATE_LIMITED")}, code
+
+
+# Turning MFA off accepted a code that had already opened a session, and a
+# recovery code it was given was used up outside the removal's own write.
+
+
+def _enabled_with_codes(client):
+    secret = _enroll(client)
+    verified = client.post("/api/auth/mfa/verify", json={"code": totp_code(secret, int(time.time()) - 30)})
+    assert verified.status_code == 200
+    return secret, verified.json["backup_codes"]
+
+
+def test_a_code_that_opened_a_session_cannot_turn_mfa_off(client, login_as, database, user_ids):
+    login_as("analyst")
+    secret, _backup = _enabled_with_codes(client)
+    client.post("/api/auth/logout")
+    code = totp_code(secret)
+    assert client.post("/api/auth/login", json={**CREDENTIALS, "mfa_code": code}).status_code == 200
+    replay = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": code})
+    assert (replay.status_code, replay.json["error"]["code"]) == (403, "REAUTHENTICATION_FAILED")
+    assert client.get("/api/auth/mfa/status").json["enabled"] is True
+    fresh = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": totp_code(secret, int(time.time()) + 30)})
+    assert fresh.status_code == 204
+    assert database.execute("SELECT COUNT(*) FROM mfa_enrollments WHERE user_id = ?", (user_ids["analyst"],)).fetchone()[0] == 0
+
+
+def test_a_recovery_code_is_used_only_by_a_removal_that_happens(client, login_as, database, user_ids, monkeypatch):
+    from socify import auth
+
+    login_as("analyst")
+    _secret, backup = _enabled_with_codes(client)
+
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("the removal fails after the code was checked")
+
+    monkeypatch.setattr(auth, "end_person_sessions", failing)
+    try:
+        answer = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": backup[0]})
+    except RuntimeError:
+        pass
+    else:
+        assert answer.status_code == 500
+    unused = "SELECT COUNT(*) FROM mfa_backup_codes WHERE user_id = ? AND consumed_at IS NULL"
+    assert database.execute(unused, (user_ids["analyst"],)).fetchone()[0] == 10
+    monkeypatch.undo()
+    assert client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": backup[0]}).status_code == 204

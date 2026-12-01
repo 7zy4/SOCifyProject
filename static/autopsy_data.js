@@ -127,12 +127,14 @@ function autopsySourceActions(caseId, item) {
     } catch (error) { handleError(error); }
     finally { toggle.disabled = false; }
   }, "ghost");
-  return node("details", {}, [node("summary", { text: SOCifyLocale.text("إدارة المصدر") }), node("div", { class: "action-row" }, [edit, rotate, toggle])]);
+  // A linked MSSP account issues no ingest key (it would outlive the grant); the team's own manager renews it.
+  const actions = state.user?.is_delegate ? [edit, toggle] : [edit, rotate, toggle];
+  return node("details", {}, [node("summary", { text: SOCifyLocale.text("إدارة المصدر") }), node("div", { class: "action-row" }, actions)]);
 }
 
 function autopsySiemConnectorPanel(caseId, connectors) {
   const body = node("div", { class: "panel-body" });
-  if (autopsy.current.can_update && autopsy.current.status !== "closed") {
+  if (autopsy.current.can_update && autopsy.current.status !== "closed" && !state.user?.is_delegate) {
     const nameInput = node("input", { name: "name", required: true, maxlength: 100, placeholder: "Splunk HEC / Elastic / Syslog" });
     const typeSelect = autopsySelect("type", ["http", "syslog", "cef", "windows", "linux", "web"], "http");
     const endpointInput = node("input", { name: "endpoint", maxlength: 500, placeholder: "https://siem.example/api/events" });

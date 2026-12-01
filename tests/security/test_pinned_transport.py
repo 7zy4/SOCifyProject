@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from socify import ai_provider
-from socify.outbound import send_https
+from socify.outbound import policy_address, send_https
 from socify.validation import ValidationError
 
 HOST = "relay.example.test"
@@ -185,6 +185,52 @@ def test_a_private_address_needs_the_host_listed_as_internal_and_loopback_never_
         _send(certificate, "/ok", private_hosts=frozenset({HOST}))
 
 
+def test_a_mapped_address_is_judged_as_the_ipv4_address_it_carries(relay, network):
+    """::ffff:a.b.c.d reaches a.b.c.d, so a mapped loopback or metadata address
+    is refused even for a host listed as internal."""
+    server, certificate = relay
+    for answer in ("::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:0.0.0.0"):
+        network.update(port=server.server_address[1], answers=[answer], lookups=0)
+        with pytest.raises(ValidationError):
+            _send(certificate, "/ok", private_hosts=frozenset({HOST}))
+    assert network["connected"] == []
+    assert str(policy_address("::ffff:10.0.0.5")) == "10.0.0.5" and str(policy_address("fe80::1%eth0")) == "fe80::1"
+
+
+def test_every_address_policy_reads_a_mapped_address_as_ipv4(monkeypatch):
+    from scripts.run_egress_worker import PermanentFailure, vetted_address
+    from socify.enrichment.providers import sendable
+
+    assert sendable("ip", "8.8.8.8") and sendable("ip", "::ffff:8.8.8.8")
+    assert not any(sendable("ip", value) for value in ("::ffff:10.0.0.1", "::ffff:127.0.0.1", "::ffff:169.254.169.254"))
+
+    def mapped(host, port, *args, **kwargs):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:10.0.0.1", port, 0, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", mapped)
+    with pytest.raises(PermanentFailure):
+        vetted_address("hooks.example.test", 443, frozenset({"hooks.example.test"}))
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+def test_loopback_is_allowed_for_a_local_model_only(relay, network, address):
+    """Loopback is a valid home for a local AI model (ai_provider.local_address) and for nothing else: the HTTPS client
+    refuses it even for a host listed as internal, the egress service refuses the host, and enrichment never sends it."""
+    from scripts.run_egress_worker import PermanentFailure, vetted_address
+    from socify.enrichment import skip_reason
+    from socify.enrichment.providers import sendable
+
+    server, certificate = relay
+    network.update(port=server.server_address[1], answers=[address], lookups=0)
+    assert ai_provider.local_address(address)
+    with pytest.raises(ValidationError):
+        _send(certificate, "/ok", private_hosts=frozenset({HOST}))
+    with pytest.raises(PermanentFailure):
+        vetted_address(HOST, 443, frozenset({HOST}))
+    assert not sendable("ip", address) and skip_reason("ip", address, []) == "private_address"
+    assert network["connected"] == []
+
+
 def test_the_certificate_and_host_name_are_still_checked(relay, network):
     server, _certificate_path = relay
     network.update(port=server.server_address[1], answers=["8.8.8.8"])
@@ -226,3 +272,23 @@ def test_a_public_model_address_is_refused_unless_allowed(model, network):
     assert network["connected"] == []
     assert ai_provider._local(_config(port, AI_ALLOW_REMOTE=True), {"items": []})["confidence"] == 0.2
     assert network["connected"] == ["8.8.8.8"]
+
+
+# The unspecified address is the point here: a model "at" 0.0.0.0 must be refused.
+UNSPECIFIED = "0.0.0.0"  # noqa: S104  # nosec B104
+
+
+@pytest.mark.parametrize("address", ["169.254.169.254", "fe80::1", UNSPECIFIED, "::", "::ffff:8.8.8.8", "::ffff:169.254.169.254", "224.0.0.1", "240.0.0.1"])
+def test_a_metadata_unspecified_or_mapped_public_address_is_not_local(model, network, address):
+    """The cloud metadata service, the unspecified address and a mapped public
+    address are not where a local model runs, so case data is never sent there."""
+    port = model.server_address[1]
+    network.update(port=port, answers=[address])
+    with pytest.raises(ai_provider.ProviderError, match="AI_ENDPOINT_NOT_LOCAL"):
+        ai_provider._local(_config(port), {"items": []})
+    assert network["connected"] == [] and model.seen == []
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "::1", "10.0.0.5", "172.17.0.1", "192.168.1.20", "fd00::5", "::ffff:10.0.0.5", "::ffff:127.0.0.1"])
+def test_loopback_and_private_model_addresses_stay_local(address):
+    assert ai_provider.local_address(address)

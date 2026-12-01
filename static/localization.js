@@ -3410,6 +3410,9 @@
   "جلسات منتهية": "Sessions ended",
   "دعوة فريق": "Team invitation",
   "الحساب المرتبط لا يدعو أعضاء ولا يغير أدوارهم أو صلاحياتهم ولا يوقفهم؛ يتولى ذلك مدير الأمن السيبراني في الفريق": "A linked account cannot invite members, change their roles or permissions, or deactivate them; the team's own cybersecurity manager does that.",
+  "الحساب المرتبط لا يصدر مفاتيح استقبال ولا ينشئ تكاملات استقبال أو يعدلها؛ يتولى ذلك مدير الأمن السيبراني في الفريق": "A linked account cannot issue ingest keys or create or change alert intake integrations; the team's own cybersecurity manager does that.",
+  "مفاتيح استقبال مسحوبة": "Ingest keys withdrawn",
+  "تكاملات تنبيهات موقوفة": "Alert integrations switched off",
   "رمز الخطأ": "Error code"
 };
   function text(value) { return language === "en" ? (english[value] ?? value) : value; }

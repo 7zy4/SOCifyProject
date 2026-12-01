@@ -244,6 +244,8 @@ window.SOCifyIntake = (() => {
     const add = button(t("إضافة تكامل"), null, "primary");
     const draw = async () => {
       const data = await api("/api/intake/integrations");
+      // A linked MSSP account sees the integrations but manages none (the server refuses it too).
+      add.hidden = !data.can_manage;
       add.onclick = () => {
         const kind = node("select", { name: "kind" }, data.kinds.map((value) => node("option", { value, text: kindLabel(value) })));
         const name = node("input", { name: "name", required: true, minlength: 3, maxlength: 120 });
@@ -282,7 +284,7 @@ window.SOCifyIntake = (() => {
         { label: t("إنشاء القضايا"), value: (item) => ruleLabel(item.auto_case) },
         { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: item.enabled ? t("يعمل") : t("موقوف") }) },
         { label: t("إجراء"), value: (item) => button(item.enabled ? t("إيقاف") : t("تشغيل"), async () => { try { await api(`/api/intake/integrations/${item.id}`, { method: "PATCH", body: { enabled: !item.enabled } }); await draw(); } catch (error) { handleError(error); } }) },
-      ], data.items) : emptyState(t("لا توجد تكاملات استقبال"), null));
+      ].filter((column) => data.can_manage || column.label !== t("إجراء")), data.items) : emptyState(t("لا توجد تكاملات استقبال"), null));
     };
     try { await draw(); } catch (error) { holder.replaceChildren(node("p", { class: "notice", role: "alert", text: error.message })); }
     return panel(t("الاستقبال"), holder, true, add);

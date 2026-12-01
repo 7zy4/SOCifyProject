@@ -95,7 +95,11 @@ def test_e2e_05_mfa_enrollment_login_backup_code_and_revoke(
     assert client.post("/api/auth/login", json={"email": "analyst@socify.local", "password": DEMO_LOGIN_VALUE, "mfa_code": backup}).status_code == 401
     valid_code = totp_code(enrollment.json["secret"], int(time.time()))
     assert client.post("/api/auth/login", json={"email": "analyst@socify.local", "password": DEMO_LOGIN_VALUE, "mfa_code": valid_code}).status_code == 200
-    disabled = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": valid_code})
+    # The code that signed in is used up: it cannot turn MFA off as well; the next one can.
+    replayed = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": valid_code})
+    assert replayed.status_code == 403
+    next_code = totp_code(enrollment.json["secret"], int(time.time()) + 30)
+    disabled = client.delete("/api/auth/mfa", json={"current_password": DEMO_LOGIN_VALUE, "code": next_code})
     assert disabled.status_code == 204
 
 

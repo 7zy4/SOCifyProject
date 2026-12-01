@@ -33,7 +33,9 @@ def test_the_sample_never_appears_in_the_clear():
     assert marker[:64] not in encrypted_zip("sample.bin", marker, MOMENT)
 
 
-@pytest.mark.parametrize("name", ["", "dir/sample.exe", "..\\sample.exe", "سجل.exe", "x" * 201])
+@pytest.mark.parametrize(
+    "name", ["", "dir/sample.exe", "..\\sample.exe", "سجل.exe", "x" * 201, ".", "..", "sample\x00.exe", "sample\n.exe", "tab\t.exe", "del\x7f.exe"]
+)
 def test_only_a_plain_member_name_is_written(name):
     with pytest.raises(ValueError):
         encrypted_zip(name, b"x", MOMENT)
@@ -47,6 +49,17 @@ def test_only_a_plain_member_name_is_written(name):
         ("فاتورة.exe", "exe"),
         ("", "quarantined-7.bin"),
         ("...", "quarantined-7.bin"),
+        # Windows device names, with or without an extension and in any case.
+        ("CON", "quarantined-7.bin"),
+        ("con.txt", "quarantined-7.bin"),
+        ("Aux.exe", "quarantined-7.bin"),
+        ("NUL.tar.gz", "quarantined-7.bin"),
+        ("prn_", "quarantined-7.bin"),
+        ("COM1.dll", "quarantined-7.bin"),
+        ("lpt9", "quarantined-7.bin"),
+        ("CONSOLE.exe", "CONSOLE.exe"),
+        ("COM10.exe", "COM10.exe"),
+        ("icon.exe", "icon.exe"),
     ],
 )
 def test_the_member_name_is_the_stored_name_made_plain(stored, expected):
