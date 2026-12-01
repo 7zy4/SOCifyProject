@@ -37,9 +37,10 @@ def syscall_probe(connection):
     thread.start()
     thread.join(timeout=2)
     result["threads"] = observed == ["native-font-thread-allowed"]
-    # Querying the execution domain is harmless and allowed to any process; under the filter it is refused.
+    # Setting the default execution domain (PER_LINUX, 0) is harmless and allowed by the container runtime's own profile;
+    # under the analysis filter it is refused. The query form, -1, is refused by the runtime already, so it proves nothing.
     libc = ctypes.CDLL(None, use_errno=True)
-    result["personality"] = libc.personality(0xFFFFFFFF) == -1 and ctypes.get_errno() == errno.EPERM
+    result["personality"] = libc.personality(0) == -1 and ctypes.get_errno() == errno.EPERM
     connection.send(result)
     connection.close()
     directory.cleanup()
