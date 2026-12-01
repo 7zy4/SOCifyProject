@@ -5,6 +5,7 @@ import json
 import pytest
 from playwright.sync_api import expect
 
+from tests.e2e.browser_helpers import keep_request_interception
 from tests.e2e.test_followup_handoff_journeys import evidence_images, manager_case
 from tests.e2e.test_intel_receipt_journeys import PATH, save
 from tests.e2e.test_library_draft_journeys import intel_area, intel_draft, intel_items
@@ -47,6 +48,7 @@ def test_analyst_uses_the_current_source_after_import_recovery(app, language, sc
             committed.append(response.json())
             route.abort()
 
+        keep_request_interception(manager.page)
         manager.page.route("**" + PATH, interrupt, times=1)
         manager.click("button", "حفظ", intel_area(manager))
         expect(intel_area(manager).get_by_role("alert").filter(visible=True)).to_be_visible()

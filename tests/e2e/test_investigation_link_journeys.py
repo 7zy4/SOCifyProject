@@ -5,7 +5,7 @@ import json
 import pytest
 from playwright.sync_api import expect
 
-from tests.e2e.browser_helpers import assert_accessible
+from tests.e2e.browser_helpers import assert_accessible, keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import role_permission
 from tests.e2e.test_case_continuity_journeys import record_dialog
 from tests.e2e.test_case_task_backlog_journeys import historical_backlog
@@ -95,6 +95,7 @@ def test_investigator_can_recover_and_keep_the_intended_reference(app, language,
             choose(j, dialog, "task_id", "Validate primary evidence")
             j.click("button", "حفظ", dialog)
             if scenario.endswith("edit-retry"):
+                keep_request_interception(j.page)
                 j.page.route("**/api/cases/*/tasks?focus=*", lambda route: route.abort(), times=1)
             dialog = edit_note(j)
             if scenario.endswith("edit-retry"):
@@ -155,6 +156,7 @@ def test_investigator_can_recover_and_keep_the_intended_reference(app, language,
             dialog.get_by_role("option").filter(has_text=j.system_task_title("Document response decision")).click()
         else:
             if scenario.endswith("network-retry"):
+                keep_request_interception(j.page)
                 j.page.route("**/api/cases/*/tasks?*", lambda route: route.abort(), times=1)
                 control = dialog.locator("input[name=task_id]")
                 control.fill("Validate primary evidence")

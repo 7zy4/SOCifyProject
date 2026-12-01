@@ -8,7 +8,7 @@ from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, assert_accessible, keep_request_interception, launch_browser, shared_playwright
 
 
 @pytest.mark.e2e
@@ -258,6 +258,7 @@ def test_operational_governance_routes_render_their_authorized_content(app):
                 assert page.locator("#workspace .workspace-head h2").inner_text() == heading
                 assert page.locator("#workspace table").count() >= 1
                 assert page.locator(f'#primary-nav [data-section="{route}"]').is_visible()
+            keep_request_interception(page)
             page.route(
                 "**/api/audit?*",
                 lambda route: route.fulfill(

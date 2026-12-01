@@ -5,6 +5,7 @@ import json
 import pytest
 from playwright.sync_api import expect
 
+from tests.e2e.browser_helpers import keep_request_interception
 from tests.e2e.test_followup_handoff_journeys import evidence_images
 from tests.e2e.test_review_workflow import review_session
 from tests.e2e.test_rule_authoring_journeys import REASON, TITLE, area, attach, check, publish, rules, wait_held
@@ -60,6 +61,7 @@ def test_author_retains_unpublished_file_rules_while_publishing_a_log_rule(app, 
             assert response.status == 201
             held.append((route, response))
 
+        keep_request_interception(j.page)
         j.page.route("**/api/autopsy/sigma/publish", intercept, times=1)
         area(j).get_by_role("button", name=j.text("حفظ"), exact=True).click()
         wait_held(j, held)
@@ -154,6 +156,7 @@ def test_author_saves_intelligence_without_losing_other_work(app, language, scen
             held.append((route, response))
 
         if scenario in {"library-sigma-during-intel", "library-intel-pending-fields"}:
+            keep_request_interception(j.page)
             j.page.route("**/api/autopsy/intelligence", hold, times=1)
             intel_area(j).get_by_role("button", name=j.text("حفظ"), exact=True).click()
             wait_held(j, held)
@@ -210,6 +213,7 @@ def test_late_library_refresh_keeps_both_completed_publications_visible(app, lan
             else:
                 route.continue_()
 
+        keep_request_interception(j.page)
         j.page.route("**/api/autopsy/intelligence", hold_intel)
         intel_area(j).get_by_role("button", name=j.text("حفظ"), exact=True).click()
         wait_held(j, waiting_post)

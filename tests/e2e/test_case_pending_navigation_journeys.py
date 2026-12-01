@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from tests.e2e.browser_helpers import keep_request_interception
 from tests.e2e.test_case_summary_recovery_journeys import context_form
 from tests.e2e.test_followup_handoff_journeys import evidence_images, manager_case
 from tests.e2e.test_review_workflow import review_session
@@ -53,6 +54,7 @@ def test_late_response_stays_with_its_case_and_respects_navigation_intent(app, l
             else:
                 route.continue_()
 
+        keep_request_interception(manager.page)
         manager.page.route(path, delay)
         if save_pending:
             section.get_by_role("button", name=manager.text("حفظ"), exact=True).click()

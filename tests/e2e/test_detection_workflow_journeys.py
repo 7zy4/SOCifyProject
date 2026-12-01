@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from scripts.local_services import local_worker_services
-from tests.e2e.browser_helpers import assert_accessible
+from tests.e2e.browser_helpers import assert_accessible, keep_request_interception
 from tests.e2e.test_assignment_handoff_journeys import role_permission
 from tests.e2e.test_case_continuity_journeys import panel
 from tests.e2e.test_followup_handoff_journeys import evidence_images, manager_case
@@ -195,6 +195,7 @@ def test_analyst_completes_analysis_under_changed_conditions(app, language, scen
             identifier = queue(j)
         elif scenario == "detection-status-network-recovery":
             path = f"**/api/cases/{j.case_id}/jobs/{identifier}"
+            keep_request_interception(j.page)
             j.page.route(path, lambda route: route.abort("internetdisconnected"), times=1)
             expect(dialog.get_by_role("button", name=j.text("إعادة المحاولة"), exact=True)).to_be_visible(timeout=10000)
             j.click("button", "إعادة المحاولة", dialog)

@@ -36,7 +36,7 @@ from socify import mssp
 from socify.containment import connectors
 from socify.db import get_db
 from socify.security import ROLE_PERMISSIONS
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, keep_request_interception, launch_browser, shared_playwright
 
 PROVIDER_PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
 FEED_NAME = "Geometry partner feed"
@@ -530,6 +530,7 @@ def test_every_screen_passes_the_geometry_and_bidi_audit(app, client, login_as, 
             # The banner never depends on the context call alone: with that call failing, the linked account still sees
             # it with the way back, and the failure is reported instead of swallowed.
             before = len(problems)
+            keep_request_interception(page)
             page.route("**/api/mssp/context", lambda route: route.abort())
             _open(page, base, "/cases", where, requests)
             banner = page.locator(".mssp-banner")

@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from socify.timeutils import iso_now, utc_now
-from tests.e2e.browser_helpers import account_menu
+from tests.e2e.browser_helpers import account_menu, keep_request_interception
 from tests.e2e.test_batch_boundary_journeys import restrict_batch, upload_logs
 from tests.e2e.test_investigation_link_journeys import capture, choose, corrective_dialog, records, root_cause
 from tests.e2e.test_performance_goal_journeys import counter, delivery, period
@@ -194,6 +194,7 @@ def test_completed_work_keeps_its_scope_and_recovery_path(app, database, languag
             select_queue(j, "أغلقت خلال الفترة")
             expect(queue.locator(f"a[href='/cases/{j.case_id}']")).to_be_visible()
         else:
+            keep_request_interception(j.page)
             j.page.route("**/api/soc/performance?*", lambda route: route.abort(), times=1)
             j.page.reload()
             j.settle()
