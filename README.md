@@ -47,7 +47,7 @@
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/performance-ar-dark.png" alt="لوحة أداء الفريق بالعربية في الوضع الداكن"><p align="center">أداء الفريق خلال شهر: الحركة والعبء والإنجاز والمهل</p></td>
-    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="مراجعة تنبيه بالإنجليزية في الوضع الفاتح"><p align="center">مراجعة التنبيه مع سجله الأصلي</p></td>
+    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="قناة التنبيهات الواردة بالإنجليزية في الوضع الفاتح"><p align="center">تنبيهات Wazuh وEDR الواردة بخطورتها ومن يفرزها</p></td>
   </tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/images/report-ar-light.png" width="70%" alt="التقرير القابل للطباعة بالعربية"><p align="center">تقرير القضية القابل للطباعة وحفظه PDF</p></td>
@@ -100,11 +100,33 @@
 - **استجابة محكومة لا أتمتة مفتوحة**: لا تشغّل سلاسل أوامر تلقائية كمنصات SOAR. تنفذ أربعة إجراءات احتواء محددة عبر موصلات معروفة، كل منها بطلب واعتماد من شخصين ونطاق أثر وخطة تراجع، وما سواها يوثّقه الفريق بعد تنفيذه بأدواته.
 - **مع SIEM أو EDR**: يرسل نظام المراقبة تنبيهاته إلى قناة «الوارد» عبر تكامل استقبال (Wazuh وElastic وSplunk وMicrosoft Sentinel وصيغة عامة)، فيفرزها الفريق ويحوّل المهم منها إلى قضايا تحمل التنبيه الأصلي دليلًا، ثم يكمل التحقيق والتقرير فيها.
 
+## البنية
+
+<div dir="ltr">
+
+```text
+browser ──► ingress ──► socify ──► analysis
+                           │
+              ┌────────────┴────────────┐
+              ▼                         ▼
+         socify-data              socify-outbox ──► egress ──► allow-listed HTTPS, SMTP
+              ▲
+              │
+ import-worker · autopsy-worker · backup · ai-worker ──► local model server
+```
+
+</div>
+
+- `ingress` مدخل NGINX ينشر المنفذ على loopback وحده، و`socify` يقدم الواجهة وAPI عبر Gunicorn على شبكة داخلية بلا خروج إلى الإنترنت.
+- `analysis` يفحص الملفات ويخرج المستندات بلا شبكة ولا قاعدة ولا مفاتيح التطبيق، والعمال `import-worker` و`autopsy-worker` و`backup` بلا شبكة أصلًا.
+- `ai-worker` و`egress` معطّلان افتراضيًا: الأول يصل إلى شبكة خادم النموذج وحدها، والثاني الخدمة الوحيدة المتصلة بالإنترنت، ويسلّم ما في صندوق الإرسال إلى مضيفات قائمة السماح.
+- كل خدمة بنظام ملفات للقراءة فقط ودون صلاحيات نظام (`cap_drop: ALL` و`no-new-privileges`). التفاصيل في [دليل التشغيل](docs/operations.md#docker-compose) و[نموذج التهديد](docs/threat-model.md).
+
 ## التشغيل
 
 يكفي [Docker](https://docs.docker.com/get-docker/) مع Compose: Docker Desktop على Windows وmacOS، أو Docker Engine على Linux. نفّذ الأوامر من مجلد المشروع.
 
-**1. أنشئ مفتاحي التشغيل** مرة واحدة. يُحفظان في ملف `.env` بجانب `docker-compose.yml`، ولا يُرفع هذا الملف إلى المستودع.
+**1. أنشئ مفتاحي التشغيل** مرة واحدة. يُحفظان في ملف `.env` بجانب `docker-compose.yml`، ولا يُرفع هذا الملف إلى المستودع. الملف `.env.example` يعرض شكله ووضعي النقل.
 
 <div dir="ltr">
 
@@ -126,7 +148,7 @@ printf 'SOCIFY_SECRET_KEY=%s\nSOCIFY_CREDENTIAL_KEY=%s\nSOCIFY_ALLOW_PLAIN_HTTP=
 
 > **مهم:** احتفظ بنسخة آمنة من `.env`. المفتاح الثاني يشفّر الأدلة والتقارير، ومن دونه لا يمكن فتحها.
 >
-> السطر الثالث يسمح بـHTTP لأن المنصة تعمل على هذا الجهاز وحده (loopback). قبل فتحها لمستخدمين آخرين ضعها خلف وكيل TLS واتبع [خلف وكيل TLS](docs/operations.md#خلف-وكيل-tls).
+> السطر الثالث يسمح بـHTTP لأن المنصة تعمل على هذا الجهاز وحده (loopback)، ووضع الإنتاج لا يبدأ دون أحد وضعي النقل. قبل فتحها لمستخدمين آخرين احذف هذا السطر وضعها خلف وكيل TLS بـ`SOCIFY_HTTPS=1` و`SOCIFY_TRUSTED_HOSTS` كما في [خلف وكيل TLS](docs/operations.md#خلف-وكيل-tls).
 
 **2. شغّل المنصة.** البناء الأول يستغرق بضع دقائق.
 
@@ -176,7 +198,7 @@ docker compose exec socify python -m scripts.bootstrap_team --email you@example.
 
 ## الجودة والاختبارات
 
-في المشروع 3,416 اختبارًا آليًا: 673 اختبار وحدة، و1,168 اختبار تكامل، و535 اختبار أمان، و1,040 اختبار متصفح يمر على الواجهة بالعربية والإنجليزية. تعمل [بوابات الجودة](.github/workflows/enterprise-quality.yml) مع كل تحديث للكود:
+في المشروع 3,631 اختبارًا آليًا: 1,040 اختبار متصفح يمر على الواجهة بالعربية والإنجليزية، و2,591 اختبارًا دونه منها 756 اختبار وحدة و1,198 اختبار تكامل و636 اختبار أمان. تعمل [بوابات الجودة](.github/workflows/enterprise-quality.yml) مع كل تحديث للكود:
 
 - تنسيق الكود وفحصه (Ruff)، وفحص الأنواع (mypy)، وتغطية اختبار لا تقل عن 90%.
 - فحص أمني للكود (Bandit وCodeQL)، وفحص ثغرات التبعيات (pip-audit)، ومنع رفع الأسرار (detect-secrets)، وقائمة مكونات SBOM.
@@ -224,6 +246,7 @@ scripts/run_tests_docker.sh geometry                                        # th
 | بيئة تجربة خاصة في GitHub | [Codespaces](docs/codespaces.md) |
 | معالجة مشكلة | [استكشاف الأعطال](docs/troubleshooting.md) |
 | الربط مع أنظمة أخرى | [مواصفات API](docs/api/openapi.yaml) |
+| المساهمة في الكود | [دليل المساهمة](CONTRIBUTING.md) |
 
 ## التقنيات
 
