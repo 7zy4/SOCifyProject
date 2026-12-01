@@ -20,7 +20,7 @@ def test_a_standard_reader_opens_it_with_the_password_only(content):
     (member,) = archive.infolist()
     assert (member.filename, member.flag_bits & 1, member.compress_type, member.file_size) == ("sample.exe", 1, zipfile.ZIP_DEFLATED, len(content))
     assert member.date_time == (2026, 12, 1, 9, 30, 44)
-    assert SAMPLE_ARCHIVE_PASSWORD == "infected"  # noqa: S105  # the public convention, asserted on purpose
+    assert SAMPLE_ARCHIVE_PASSWORD == "infected"  # noqa: S105  # pragma: allowlist secret - the public convention
     assert archive.read("sample.exe", pwd=b"infected") == content
     with pytest.raises(RuntimeError):
         archive.read("sample.exe")

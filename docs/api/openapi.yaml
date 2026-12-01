@@ -6027,7 +6027,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "503": {
-            "description": "INTAKE_SECRET_UNAVAILABLE: the stored HMAC secret cannot be decrypted with the configured credential key"
+            "description": "INTAKE_SECRET_UNAVAILABLE when the stored HMAC key cannot be decrypted with the configured credential key"
           }
         },
         "parameters": [

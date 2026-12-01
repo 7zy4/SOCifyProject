@@ -72,7 +72,8 @@ def test_quarantine_local_analysis_and_manual_virustotal_join_the_case(autopsy_c
     login_as("soc_manager")
     downloaded = client.get(base + f"/samples/{sample_id}/download")
     # D5 (2026-12-01): the sample leaves inside a ZIP encrypted with the conventional password "infected".
-    assert downloaded.mimetype == "application/zip" and downloaded.headers["X-SOCify-Archive-Password"] == "infected"
+    archive_password = downloaded.headers["X-SOCify-Archive-Password"]
+    assert downloaded.mimetype == "application/zip" and archive_password == "infected"  # noqa: S105  # pragma: allowlist secret
     archive = zipfile.ZipFile(io.BytesIO(downloaded.data))
     (member,) = archive.infolist()
     assert member.flag_bits & 1 and archive.read(member, pwd=b"infected") == content and content not in downloaded.data

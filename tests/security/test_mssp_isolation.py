@@ -576,7 +576,13 @@ def test_an_invitation_a_linked_account_issued_dies_with_its_grant(app, client, 
     assert client.delete(f"/api/mssp/grants/{grant_id}").status_code == 200
     client.post("/api/auth/logout")
     registered = client.post(
-        "/api/auth/register", json={"email": "backdoor@attacker.test", "name": "Backdoor", "password": "Another-long-pass-2026!", "invitation_token": token}
+        "/api/auth/register",
+        json={
+            "email": "backdoor@attacker.test",
+            "name": "Backdoor",
+            "password": NEW_PASSWORD,
+            "invitation_token": token,
+        },
     )
     assert (registered.status_code, registered.json["error"]["code"]) == (422, "INVALID_INVITATION")
     assert database.execute("SELECT COUNT(*) FROM users WHERE email = 'backdoor@attacker.test'").fetchone()[0] == 0

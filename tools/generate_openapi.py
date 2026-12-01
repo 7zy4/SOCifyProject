@@ -22,7 +22,7 @@ SECURITY_REFUSALS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("/api/intake/{integration_id}/alerts", "POST"): {
         "401": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; every refusal counts toward the integration's attempt limit",
-        "503": "INTAKE_SECRET_UNAVAILABLE: the stored HMAC secret cannot be decrypted with the configured credential key",
+        "503": "INTAKE_SECRET_UNAVAILABLE when the stored HMAC key cannot be decrypted with the configured credential key",
     },
     ("/api/cases/{case_id}/samples/{sample_id}/download", "GET"): {
         "200": "The sample inside a ZIP encrypted with the conventional password infected (traditional ZIP encryption); X-Content-SHA256 is the sample's digest"
