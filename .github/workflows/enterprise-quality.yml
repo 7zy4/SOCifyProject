@@ -217,6 +217,8 @@ jobs:
                   value = secrets.token_urlsafe(48)
                   print(f"::add-mask::{value}")
                   environment.write(f"{name}={value}\n")
+              # The stack listens on the runner's loopback only, so plain HTTP is allowed on purpose.
+              environment.write("SOCIFY_ALLOW_PLAIN_HTTP=1\n")
           PY
       # --wait returns once every service reports healthy, and fails if one becomes unhealthy or exits.
       - run: docker compose up --detach --build --wait --wait-timeout 300

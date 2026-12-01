@@ -13,7 +13,9 @@ def hash_recovery_code(code: str) -> str:
 
 
 def verify_recovery_code(code: str, encoded: str) -> bool:
-    normalized = code.strip().upper()
+    from .security import normalize_code
+
+    normalized = (normalize_code(code) or "").upper()
     if len(normalized) not in {10, 32} or any(char not in "0123456789ABCDEF" for char in normalized):
         return False
     supplied = normalized.encode("ascii")

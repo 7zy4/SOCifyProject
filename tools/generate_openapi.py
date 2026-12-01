@@ -5,6 +5,33 @@ from typing import Any
 from socify import create_app
 from socify.version import VERSION
 
+LINKED = "DELEGATE_ACCOUNT_MANAGED: a linked MSSP account cannot invite members, change a team member's role or activation, or change the role policy"
+STEP_UP = "REAUTHENTICATION_REQUIRED: send current_password, the acting person's own password (a request without it is not counted as a guess)"
+# Security refusals per operation; they extend the generic responses above.
+SECURITY_REFUSALS: dict[tuple[str, str], dict[str, str]] = {
+    ("/api/team/invitations", "POST"): {"403": LINKED},
+    ("/api/team/roles/{role}", "PUT"): {"403": LINKED},
+    ("/api/team/members/{user_id}", "PATCH"): {"403": f"{LINKED}; {STEP_UP} to promote a member to manager"},
+    ("/api/team/members/{user_id}/deactivate", "POST"): {
+        "403": f"{LINKED}; DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another; {STEP_UP} to switch a manager off"
+    },
+    ("/api/admin/users/{user_id}/mfa", "DELETE"): {"403": f"{LINKED}; {STEP_UP}"},
+    ("/api/auth/sessions/{session_id}", "DELETE"): {
+        "204": "Session ended (also a session of one of the person's linked MSSP accounts); ending an ended session changes nothing",
+        "404": "SESSION_NOT_FOUND: not a session of this person",
+    },
+    ("/api/intake/{integration_id}/alerts", "POST"): {
+        "401": "INTAKE_AUTHENTICATION_FAILED (headers not strict ASCII: a 1-12 digit timestamp and sha256= with 64 lowercase hex digits, or a wrong signature) or INTAKE_SIGNATURE_EXPIRED; every refusal counts toward the integration's attempt limit",
+        "503": "INTAKE_SECRET_UNAVAILABLE: the stored HMAC secret cannot be decrypted with the configured credential key",
+    },
+    ("/api/cases/{case_id}/samples/{sample_id}/download", "GET"): {
+        "200": "The sample inside a ZIP encrypted with the conventional password infected (traditional ZIP encryption); X-Content-SHA256 is the sample's digest"
+    },
+    ("/api/containment/{action_id}/decision", "POST"): {
+        "403": f"PERMISSION_DENIED, CONTAINMENT_SELF_APPROVAL or {STEP_UP}: needed for a target rated high or critical in any open case of the team, and to isolate a host or disable an account whose importance nobody recorded"
+    },
+}
+
 
 def generate() -> dict[str, object]:
     app = create_app({"TESTING": True, "DATABASE": ":memory:", "SECRET_KEY": "openapi-generation-only", "CREDENTIAL_KEY": "openapi-generation-only"})
@@ -410,12 +437,16 @@ def generate() -> dict[str, object]:
                 )
                 operation["responses"].update(
                     {
-                        "403": {"description": "DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account"},
+                        "403": {
+                            "description": f"DELEGATE_GRANT_MANAGED: a linked account cannot withdraw another linked account; {LINKED}; {STEP_UP} to promote a member to manager or administrator or to switch a manager off"
+                        },
                         "404": {"description": "Member unavailable in this team"},
                         "409": {"description": "HANDOFF_REQUIRED, LAST_MANAGER, SELF_DISABLE_DENIED or DELEGATE_ROLE_MANAGED"},
                         "422": {"description": "Invalid role, state or no change"},
                     }
                 )
+            for code_status, description in SECURITY_REFUSALS.get((path, method), {}).items():
+                operation["responses"][code_status] = {"description": description}
             paths.setdefault(path, {})[method.lower()] = operation
     return {
         "openapi": "3.1.0",

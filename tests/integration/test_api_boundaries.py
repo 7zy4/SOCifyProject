@@ -1,5 +1,7 @@
 import pytest
 
+from tests.conftest import DEMO_LOGIN_VALUE
+
 
 @pytest.mark.parametrize(
     "method,path,payload,status,code",
@@ -134,4 +136,11 @@ def test_admin_role_changes_and_mfa_recovery(client, login_as, user_ids, databas
     assert response.json["role"] == "auditor"
     assert response.json["is_active"] == 0
     assert database.execute("SELECT role FROM workspace_memberships WHERE user_id = ?", (identifier,)).fetchone()[0] == "auditor"
-    assert client.delete(f"/api/admin/users/{identifier}/mfa", json={"reason": "Verified recovery request"}).status_code == 204
+    # The administrator confirms an MFA reset with their own password.
+    assert (
+        client.delete(f"/api/admin/users/{identifier}/mfa", json={"reason": "Verified recovery request"}).json["error"]["code"] == "REAUTHENTICATION_REQUIRED"
+    )
+    assert (
+        client.delete(f"/api/admin/users/{identifier}/mfa", json={"reason": "Verified recovery request", "current_password": DEMO_LOGIN_VALUE}).status_code
+        == 204
+    )

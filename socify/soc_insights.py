@@ -10,6 +10,7 @@ from flask import Blueprint, current_app, jsonify, request
 from .autopsy_pipeline import full_case_scope_sql
 from .autopsy_workflow import factual_metrics, sla_status
 from .case_counts import consistent_read
+from .case_states import NO_NEW_WORK
 from .case_titles import localized_case_title
 from .db import get_db
 from .operational import case_scope
@@ -274,7 +275,8 @@ def performance():
         return stamp is not None and stamp <= now and (cutoff is None or stamp >= cutoff)
 
     for case in cases:
-        active = case["status"] not in {"closed", "cancelled"}
+        # Pending until closed: a false positive still awaits its closure, so only closed and cancelled cases end the count.
+        active = case["status"] not in NO_NEW_WORK - {"false_positive"}
         created, closed = moment(case["created_at"]), moment(case["closed_at"])
         valid_closure = created is not None and closed is not None and created <= closed <= now
         if case["status"] != "cancelled" and in_period(case["created_at"]):

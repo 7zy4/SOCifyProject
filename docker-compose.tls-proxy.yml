@@ -1,0 +1,8 @@
+# Behind a TLS reverse proxy you control (docs/operations.md): NGINX trusts X-Forwarded-For from that proxy only.
+#   1. Copy deploy/trusted-proxy.conf.example to deploy/trusted-proxy.conf and write your proxy's address in it.
+#   2. In .env: SOCIFY_HTTPS=1 and SOCIFY_TRUSTED_HOSTS=<the names your users open>.
+#   3. docker compose -f docker-compose.yml -f docker-compose.tls-proxy.yml up -d
+services:
+  ingress:
+    volumes:
+      - ./deploy/trusted-proxy.conf:/app/deploy/trusted-proxy.d/trusted-proxy.conf:ro

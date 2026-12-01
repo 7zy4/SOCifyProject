@@ -445,7 +445,7 @@ def restore_capsule(content, manifest, data, files):
     case_id = insert_values(
         "incident_cases",
         {
-            "reference": _reference(get_db()),
+            "reference": _reference(get_db(), workspace_id()),
             "workspace_id": workspace_id(),
             "title": text_value(case["title"], 255, True),
             "description": text_value(case.get("description", ""), 10000),

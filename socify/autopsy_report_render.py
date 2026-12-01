@@ -671,6 +671,15 @@ def directional_fragments(text):
         start = end
 
 
+def cover_meta(reference: str, revision: str) -> str:
+    """The cover's reference and revision as one meta line of separately isolated parts, as the interface's metaLine
+    builds it: the Latin reference never reorders the revision beside it, and the separator stays outside both."""
+    return (
+        f'<p class="report-meta"><bdi dir="ltr">{html.escape(reference)}</bdi>'
+        f'<span class="report-meta-separator"> | </span><bdi>{html.escape(revision)}</bdi></p>'
+    )
+
+
 def directional_html(text):
     return "".join(f'<bdi dir="ltr">{html.escape(fragment)}</bdi>' if latin else html.escape(fragment) for fragment, latin in directional_fragments(text))
 
@@ -762,6 +771,16 @@ def brand_cover(payload, cover):
     return cover, footer
 
 
+# The executive summary table (summary_table_html) and the cover's meta line (cover_meta).
+SUMMARY_STYLE = (
+    ".report-summary{width:100%;table-layout:fixed;border-collapse:collapse;border:0.75pt solid var(--line);margin:4pt 0 12pt;font-size:11pt;break-inside:avoid}"
+    ".report-summary th,.report-summary td{border:0.75pt solid var(--line);padding:6pt 9pt;vertical-align:top;text-align:start;overflow-wrap:anywhere;line-height:1.55}"
+    ".report-summary th[scope=row]{background:var(--panel-2);color:var(--paper-text);font-weight:600}"
+    ".report-summary th.depth-1,.report-summary th.depth-2,.report-summary th.depth-3{padding-inline-start:18pt}"
+    ".report-summary-group th{background:var(--panel-2);color:var(--paper-text);font-weight:700}"
+    ".report-summary td{font-variant-numeric:tabular-nums}.report-summary tr{break-inside:avoid}"
+    ".report-meta .report-meta-separator{opacity:.7}"
+)
 REGULATORY_STYLE = (
     ".report-section{break-before:auto}.report-section h2{margin-block-start:12pt;font-size:13pt}.report-cover{padding:14pt 18pt;margin-block-end:10pt}"
     ".report-cover h1{font-size:17pt;margin-block-end:6pt}.report-cover p{margin-block-end:4pt}.report-wordmark{font-size:15pt}"
@@ -874,7 +893,7 @@ def _regulatory_html(payload, model, print_fonts) -> str:
     )
     cover = (
         f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p class="report-type">{html.escape(template_title(template, language))}</p>'
-        f'<h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1><p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | {revision}</p></header>'
+        f'<h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1>{cover_meta(case["reference"], revision)}</header>'
         f'<p class="report-note">{html.escape(note)}</p>'
     )
     cover, footer = brand_cover(payload, cover)
@@ -901,8 +920,14 @@ def _render_html(payload, model, print_fonts) -> str:
     rtl = model["language"] != "en"
     content = []
     outline = []
+    summary_title = vocabulary(model["language"])[0]["summary"]
     for index, (title, blocks) in enumerate(model["sections"], 1):
         outline.append(f'<li><a href="#report-section-{index}">{directional_html(title)}</a></li>')
+        if title == summary_title:
+            content.append(
+                f'<section id="report-section-{index}" class="report-section"><h2>{directional_html(title)}</h2>{summary_table_html(blocks, rtl)}</section>'
+            )
+            continue
         rows = []
         for record, content_lines, compact in blocks:
             block = []
@@ -936,7 +961,7 @@ def _render_html(payload, model, print_fonts) -> str:
         if english
         else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF."
     )
-    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}<p><bdi dir="ltr">{html.escape(case["reference"])}</bdi> | {revision}</p></header><p class="report-note">{html.escape(note)}</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
+    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}{cover_meta(case["reference"], revision)}</header><p class="report-note">{html.escape(note)}</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
     contents = ("Report sections", "Contents") if language == "en" else ("أقسام التقرير", "محتويات التقرير")
     navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{contents[1]}</h2><ul>' + "".join(outline) + "</ul></nav>"
     cover, footer = brand_cover(payload, cover)
@@ -944,6 +969,7 @@ def _render_html(payload, model, print_fonts) -> str:
         report_style(print_fonts)
         + ".report-cover{break-inside:avoid}.report-cover h1.report-title-long{font-size:20pt;line-height:1.5}.report-section{break-before:auto}.report-section:first-of-type{break-before:page}.report-line{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10pt;font-size:14pt}.report-group-heading{break-after:avoid;font-weight:700}.depth-1{padding-inline-start:10pt}.depth-2,.depth-3{padding-inline-start:18pt}"
         + '.report-section + .report-section h2{margin-top:18pt}.report-entry-compact,.report-integrity{break-inside:avoid}.report-integrity-reference{font-size:12pt;font-weight:700;margin-bottom:4pt}.report-entry bdi[dir="ltr"],.report-section h2 bdi[dir="ltr"]{unicode-bidi:isolate;direction:ltr}'
+        + SUMMARY_STYLE
     )
     direction = "ltr" if language == "en" else "rtl"
     return f'<!doctype html><html lang="{language}" dir="{direction}"><head><meta charset="utf-8"><title>{html.escape(case["reference"])}</title><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><style>{style}</style></head><body>{cover}{navigation}{"".join(content)}{footer}</body></html>'
@@ -1090,6 +1116,21 @@ def regulatory_docx_tables(document, model, add_text, rtl):
     append_rows(table_for([100]), [row_xml(cell_xml(width, verification, shade=True))])
 
 
+def summary_table_html(blocks, rtl) -> str:
+    """The executive summary as a bordered two-column table: each figure's label beside its value, a
+    group heading across both columns, the whole table kept on one page. The same rows as the DOCX table."""
+    rows = []
+    for _record, content_lines, _compact in blocks:
+        for index, (depth, text) in enumerate(content_lines):
+            heading = index + 1 < len(content_lines) and content_lines[index + 1][0] > depth
+            label, separator, value = text.partition(": ")
+            if heading or not separator or label not in LABEL_TEXTS:
+                rows.append(f'<tr class="report-summary-group"><th colspan="2" scope="colgroup">{line_html(text, rtl)}</th></tr>')
+                continue
+            rows.append(f'<tr><th scope="row" class="depth-{min(depth, 3)}">{line_html(label, rtl)}</th><td>{line_html(value, rtl)}</td></tr>')
+    return '<table class="report-summary"><colgroup><col style="width:42%"><col style="width:58%"></colgroup><tbody>' + "".join(rows) + "</tbody></table>"
+
+
 def investigation_docx_rows(blocks, rtl) -> list[str]:
     """One section's lines as two-column rows (label, value); a group heading or a line without a known label spans both
     columns. Short records keep together, and the row carrying a long record's digest repeats the record's identity."""
@@ -1199,6 +1240,9 @@ def _render_docx(payload, model) -> bytes:
             if section_index == 0:
                 heading.paragraph_format.page_break_before = True
             table = document.add_table(rows=0, cols=2)
+            if title_text == vocabulary(model["language"])[0]["summary"]:
+                # The executive summary is a bordered table in every format.
+                table.style = "Table Grid"
             table.table_direction = WD_TABLE_DIRECTION.RTL if rtl else WD_TABLE_DIRECTION.LTR
             table.autofit = False
             table.columns[0].width, table.columns[1].width = Pt(145), Pt(362)

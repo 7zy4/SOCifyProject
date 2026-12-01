@@ -34,7 +34,7 @@ from .security import (
     workspace_id,
 )
 from .timeutils import iso_now, utc_now
-from .validation import ValidationError, public_error_message
+from .validation import ValidationError, ascii_integer, public_error_message
 
 IMPORT_CHUNK_SIZE = 100
 
@@ -488,11 +488,16 @@ def _cef_records(text: str, source_name: str, content_hash: str) -> Iterator[dic
         )
 
 
-def _sysmon_xml_records(content: bytes, source_name: str, content_hash: str) -> Iterator[dict[str, Any]]:
+def parse_untrusted_xml(content: bytes):
+    """Every uploaded XML document is parsed here, one way: no document type, no entity, no external reference."""
     upper = content[:8192].upper()
     if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
         raise ValidationError("XML document types and entities are not allowed")
-    root = ElementTree.fromstring(content, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    return ElementTree.fromstring(content, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+
+
+def _sysmon_xml_records(content: bytes, source_name: str, content_hash: str) -> Iterator[dict[str, Any]]:
+    root = parse_untrusted_xml(content)
     events = [root] if root.tag.endswith("Event") else [item for item in root.iter() if item.tag.endswith("Event")]
     windows_map: dict[str, tuple[str, str, str, str | None, str | None]] = {
         "4625": ("failed_login", "authentication", "high", "login", "failed"),
@@ -714,7 +719,7 @@ def _estimated_rows(format_name: str, content: bytes, options: dict[str, Any] | 
             return 1
         return len(value) if isinstance(value, list) else 1
     if format_name == "sysmon_xml":
-        root = ElementTree.fromstring(content)
+        root = parse_untrusted_xml(content)
         return 1 if root.tag.rsplit("}", 1)[-1] == "Event" else sum(1 for item in root.iter() if item.tag.rsplit("}", 1)[-1] == "Event")
     if format_name in {"evtx", "pcap", "pcapng"}:
         return 0
@@ -1128,7 +1133,7 @@ def _upload_options() -> tuple[int | None, dict[str, Any]]:
         options["source_label"] = text_value(data["source_label"], 100, True)
     if "source_id" in data and data["source_id"] not in (None, ""):
         if request.files:
-            if not str(data["source_id"]).isdecimal() or not 1 <= int(data["source_id"]) <= 9223372036854775807:
+            if not 1 <= (ascii_integer(str(data["source_id"])) or 0) <= 9223372036854775807:
                 raise ValidationError("source id must be an integer")
         elif type(data["source_id"]) is not int or not 1 <= data["source_id"] <= 9223372036854775807:
             raise ValidationError("source id must be an integer")

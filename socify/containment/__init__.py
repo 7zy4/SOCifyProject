@@ -5,8 +5,11 @@ States: pending_approval -> approved (dry run: simulated at once) -> executing -
 pending_approval -> rejected | cancelled; succeeded -> rolling_back -> rolled_back | rollback_failed.
 
 Rules that hold everywhere:
-- The requester never approves their own request. Approving an action on a high or critical asset needs the
-  manager's password again (the same limited re-check as other sensitive actions).
+- The requester never approves their own request. Approving an action on a high or critical target needs the
+  manager's password again (the same limited re-check as other sensitive actions). A target's importance is the
+  highest recorded for it in any of the team's cases that still take work, matched on a normalised name
+  (socify.containment.targets), read again inside the decision's transaction. Isolating a host or disabling an
+  account whose importance nobody recorded needs the password too: an unknown target is treated as important.
 - A team runs a connector only after its manager enabled it; each connector starts in dry-run, where nothing leaves
   SOCify and the result records exactly what would have been sent.
 - Real execution needs SOCIFY_EGRESS_ENABLED=1: the request goes to the outbox, the egress service (the only one with
@@ -24,18 +27,31 @@ from typing import Any
 from flask import Blueprint, current_app, jsonify, request
 
 from ..audit import record_audit
+from ..case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
 from ..db import get_db, inserted_id, transaction
 from ..security import actor_id, current_user, error_response, has_permission, login_required, require_permission, workspace_id
 from ..timeutils import iso_now, parse_timestamp, utc_now
 from ..validation import ValidationError
-from . import connectors
+from . import connectors, targets
 
 containment_api = Blueprint("containment", __name__)
 logger = logging.getLogger(__name__)
 
 MANAGER_ROLES = {"soc_manager", "admin"}
 CRITICAL = {"high", "critical"}
-CLOSED_STATUSES = frozenset({"closed", "cancelled"})
+# A case that takes no new work takes no containment step either (socify.case_states).
+CLOSED_STATUSES = NO_NEW_WORK
+# Cutting a host off or locking an account out: an unknown target is treated as important, so the approver confirms
+# with their password unless the target's importance is recorded as low or medium.
+STEP_UP_WHEN_UNKNOWN = frozenset({"isolate_host", "disable_user_and_revoke_sessions"})
+STEP_UP_MESSAGE = "هدف مهم أو غير مصنف: أدخل كلمة مرورك لاعتماد الإجراء"
+
+
+def step_up_required(action: str, importance: str) -> bool:
+    """Whether approving ``action`` on a target of this importance needs the approver's password again."""
+    return importance in CRITICAL or (importance == "unknown" and action in STEP_UP_WHEN_UNKNOWN)
+
+
 # An approved order (or a rollback) that has no outbox message this long after the decision lost it on the way.
 DISPATCH_GRACE_SECONDS = 300
 STATES = ("pending_approval", "rejected", "cancelled", "approved", "executing", "succeeded", "failed", "rolling_back", "rolled_back", "rollback_failed")
@@ -196,35 +212,52 @@ def configure_connector(name: str):
 IMPORTANCE_RANK = {"unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
-def _matching_record(case_id: int, value: str) -> sqlite3.Row | None:
-    """The case's asset or indicator that is this target, by name or value; the most important one when several match."""
+def _recorded_importance(payload: dict[str, Any]) -> str:
+    # Assets record their importance (socify.autopsy_domain); indicators carry none, so theirs is unknown.
+    return str(payload["importance"]) if payload.get("importance") in {"low", "medium", "high", "critical"} else "unknown"
+
+
+def _target_records(case_id: int, workspace: int, target_type: str, value: str) -> list[tuple[sqlite3.Row, dict[str, Any]]]:
+    """Every asset and indicator of the team that is this target (socify.containment.targets): in this case, and in each
+    other case of the team that still takes work (an archived or finished case lends no importance)."""
+    target = targets.target_identity(target_type, value)
     rows = (
         get_db()
         .execute(
-            """SELECT id, payload FROM autopsy_records WHERE case_id = ? AND kind IN ('asset', 'indicator')
-        AND (lower(json_extract(payload, '$.name')) = lower(?) OR lower(json_extract(payload, '$.value')) = lower(?))""",
-            (case_id, value, value),
+            f"""SELECT r.id, r.case_id, r.kind, r.payload FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id
+        WHERE c.workspace_id = ? AND r.kind IN ('asset', 'indicator')
+        AND (r.case_id = ? OR (c.archived_at IS NULL AND c.status NOT IN {SQL_NO_NEW_WORK})) ORDER BY r.id""",  # nosec B608  # fixed SQL list
+            (workspace, case_id),
         )
         .fetchall()
     )
-    return max(rows, key=lambda row: IMPORTANCE_RANK.get(str(json.loads(row["payload"]).get("importance")), 0), default=None)
+    found = []
+    for row in rows:
+        payload = json.loads(row["payload"])
+        if targets.matches(target, row["kind"], payload):
+            found.append((row, payload))
+    return found
 
 
-def _blast_radius(case_id: int, workspace: int, target_type: str, value: str, record: sqlite3.Row | None) -> tuple[str, dict[str, Any]]:
-    """What the approver should weigh: the asset's recorded criticality and role, and other open cases that name the target."""
-    payload = json.loads(record["payload"]) if record else {}
-    # Assets record their importance (socify.autopsy_domain); indicators carry none, so their importance is unknown.
-    criticality = str(payload["importance"]) if payload.get("importance") in {"low", "medium", "high", "critical"} else "unknown"
-    others = (
-        get_db()
-        .execute(
-            """SELECT COUNT(DISTINCT r.case_id) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id
-        WHERE c.workspace_id = ? AND c.status NOT IN ('closed', 'cancelled') AND r.case_id != ? AND r.kind IN ('asset', 'indicator')
-        AND (lower(json_extract(r.payload, '$.value')) = lower(?) OR lower(json_extract(r.payload, '$.name')) = lower(?))""",
-            (workspace, case_id, value, value),
-        )
-        .fetchone()[0]
-    )
+def _ranked(entries: list[tuple[sqlite3.Row, dict[str, Any]]]) -> tuple[sqlite3.Row, dict[str, Any]] | None:
+    return max(entries, key=lambda entry: (IMPORTANCE_RANK.get(_recorded_importance(entry[1]), 0), entry[0]["kind"] == "asset"), default=None)
+
+
+def _matching_record(case_id: int, workspace: int, target_type: str, value: str) -> sqlite3.Row | None:
+    """This case's asset or indicator that is the target; the most important one when several match."""
+    best = _ranked([entry for entry in _target_records(case_id, workspace, target_type, value) if int(entry[0]["case_id"]) == case_id])
+    return best[0] if best else None
+
+
+def _blast_radius(case_id: int, workspace: int, target_type: str, value: str) -> tuple[str, dict[str, Any]]:
+    """What the approver should weigh: the target's importance (the highest the team recorded for it in any case that
+    still takes work), its role as this case records it, and how many other open cases name it."""
+    found = _target_records(case_id, workspace, target_type, value)
+    strongest = _ranked(found)
+    criticality = _recorded_importance(strongest[1]) if strongest else "unknown"
+    own = _ranked([entry for entry in found if int(entry[0]["case_id"]) == case_id])
+    payload = own[1] if own else strongest[1] if strongest else {}
+    own_rank = IMPORTANCE_RANK.get(_recorded_importance(own[1]), 0) if own else 0
     radius = {
         "target_type": target_type,
         "target": value,
@@ -233,15 +266,16 @@ def _blast_radius(case_id: int, workspace: int, target_type: str, value: str, re
         "assessment": payload.get("assessment"),
         "owner": payload.get("owner"),
         "criticality": criticality,
-        "other_open_cases": int(others),
+        # The importance came from another of the team's open cases; which one is not named (the requester may not see it).
+        "criticality_from_other_case": IMPORTANCE_RANK.get(criticality, 0) > own_rank,
+        "other_open_cases": len({int(row["case_id"]) for row, _ in found if int(row["case_id"]) != case_id}),
     }
     return criticality, radius
 
 
 def _importance(row: sqlite3.Row) -> str:
-    """The higher of the importance recorded with the request and the target's importance in the case now."""
-    current_record = _matching_record(int(row["case_id"]), row["target_value"])
-    current = _blast_radius(int(row["case_id"]), int(row["workspace_id"]), row["target_type"], row["target_value"], current_record)[0]
+    """The higher of the importance recorded with the request and the target's importance across the team now."""
+    current = _blast_radius(int(row["case_id"]), int(row["workspace_id"]), row["target_type"], row["target_value"])[0]
     return max(row["criticality"], current, key=lambda value: IMPORTANCE_RANK.get(value, 0))
 
 
@@ -258,6 +292,8 @@ def _view(row: sqlite3.Row) -> dict[str, Any]:
     spec = connectors.ACTIONS[row["action"]]
     return {
         **{key: value for key, value in dict(row).items() if key not in {"blast_radius", "reference"}},
+        # Whether approving it now asks for the approver's password; the interface shows the field from this alone.
+        "step_up_required": row["state"] == "pending_approval" and step_up_required(row["action"], _importance(row)),
         "dry_run": bool(row["dry_run"]),
         "blast_radius": json.loads(row["blast_radius"]),
         "reference": json.loads(row["reference"]) if row["reference"] else None,
@@ -339,13 +375,13 @@ def request_action(case_id: int):
         # A chosen record must be the target itself, so a low-importance record cannot stand in for a critical asset.
         chosen = (
             get_db()
-            .execute("SELECT id, payload FROM autopsy_records WHERE id = ? AND case_id = ? AND kind IN ('asset', 'indicator')", (record_id, case_id))
+            .execute("SELECT id, kind, payload FROM autopsy_records WHERE id = ? AND case_id = ? AND kind IN ('asset', 'indicator')", (record_id, case_id))
             .fetchone()
         )
         if chosen is None:
             return error_response("RECORD_NOT_FOUND", "الأصل أو المؤشر غير موجود في القضية", 404)
         payload = json.loads(chosen["payload"])
-        if str(payload.get("name") or payload.get("value") or "").lower() != target_value.lower():
+        if not targets.matches(targets.target_identity(str(target_type), target_value), chosen["kind"], payload):
             return error_response("INVALID_CONTAINMENT_REQUEST", "السجل المختار لا يطابق الهدف", 422)
     now = iso_now()
     # The connector, the open-request check and the insert share one write transaction: two requests sent at once for the
@@ -370,8 +406,8 @@ def request_action(case_id: int):
         )
         if duplicate:
             return error_response("CONTAINMENT_DUPLICATE", "يوجد طلب مفتوح للإجراء نفسه على الهدف نفسه", 409, {"action_id": duplicate["id"]})
-        record = _matching_record(case_id, target_value)
-        criticality, radius = _blast_radius(case_id, workspace_id(), str(target_type), target_value, record)
+        record = _matching_record(case_id, workspace_id(), str(target_type), target_value)
+        criticality, radius = _blast_radius(case_id, workspace_id(), str(target_type), target_value)
         action_id = inserted_id(
             get_db().execute(
                 """INSERT INTO containment_actions(workspace_id, case_id, connector, action, target_type, target_value, host, record_id, criticality,
@@ -453,15 +489,8 @@ def cancel_action(action_id: int):
 @containment_api.post("/api/containment/<int:action_id>/decision")
 @login_required
 def decide(action_id: int):
-    """Approve (and start) or reject a request. Never by its requester; a password re-check for high or critical assets."""
-    from ..auth import (
-        _password_matches,
-        _reauthentication_blocked,
-        _reauthentication_failed,
-        _reauthentication_limited,
-        _record_reauthentication,
-        step_up_account,
-    )
+    """Approve (and start) or reject a request. Never by its requester; a password re-check for an important target."""
+    from ..auth import step_up_refusal
 
     user = current_user() or {}
     row = _owned(action_id)
@@ -484,26 +513,26 @@ def decide(action_id: int):
     except ValidationError:
         return error_response("INVALID_CONTAINMENT_DECISION", "اكتب سبب الرفض", 422)
     approve = data["decision"] == "approve"
+    if _case_locked(int(row["case_id"])):
+        # Nothing to confirm on a case that takes no new step; checked again inside the write transaction below.
+        return error_response("CASE_CLOSED", "القضية مغلقة؛ لا يُعتمد أو يُرفض طلب فيها. يمكن إلغاء الطلب", 409)
     importance = _importance(row)
     verified = False
-    if approve and importance in CRITICAL:
+    if approve and step_up_required(row["action"], importance):
         # A linked MSSP manager confirms with the password of their own (home) account, while its grant stands.
-        account, stored = step_up_account(user)
-        if _reauthentication_blocked(account):
-            return _reauthentication_limited(account)
-        if not _password_matches(data.get("current_password"), stored):
-            return _reauthentication_failed(account, "REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
-        _record_reauthentication(account, True)
+        refused = step_up_refusal(user, data.get("current_password"), STEP_UP_MESSAGE)
+        if refused is not None:
+            return refused
         verified = True
     now = iso_now()
     with transaction():
         if _case_locked(int(row["case_id"])):
             return error_response("CASE_CLOSED", "القضية مغلقة؛ لا يُعتمد أو يُرفض طلب فيها. يمكن إلغاء الطلب", 409)
-        # Read again inside the write transaction: the asset's importance and the team's connector as they stand at
+        # Read again inside the write transaction: the target's importance and the team's connector as they stand at
         # the decision, not as they stood before the password check.
         importance = _importance(row)
-        if approve and importance in CRITICAL and not verified:
-            return error_response("REAUTHENTICATION_REQUIRED", "أصل عالي الأهمية: أدخل كلمة مرورك لاعتماد الإجراء", 403)
+        if approve and step_up_required(row["action"], importance) and not verified:
+            return error_response("REAUTHENTICATION_REQUIRED", STEP_UP_MESSAGE, 403)
         # A connector switched off or back to simulation after the request was filed must not run live on an old approval.
         connector = next((item for item in team_connectors(int(row["workspace_id"])) if item["name"] == row["connector"]), None)
         if approve and (connector is None or not connector["enabled"] or row["action"] not in connector["actions"]):

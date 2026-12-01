@@ -25,6 +25,7 @@ ASSET_TYPES = [
     "container",
     "cloud_asset",
     "identity_provider",
+    "user_account",
     "email_gateway",
     "mobile_device",
     "storage",

@@ -219,7 +219,7 @@ CREATE TABLE IF NOT EXISTS detection_matches (
 );
 CREATE TABLE IF NOT EXISTS incident_cases (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    reference TEXT NOT NULL UNIQUE,
+    reference TEXT NOT NULL,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
     title TEXT NOT NULL,
     title_en TEXT NOT NULL DEFAULT '',
@@ -249,6 +249,13 @@ CREATE TABLE IF NOT EXISTS incident_cases (
     closed_at TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     archived_at TEXT
+);
+-- Each team numbers its own cases per year (socify.cases._reference), so no team learns another's case volume.
+CREATE TABLE IF NOT EXISTS case_reference_counters (
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    year INTEGER NOT NULL,
+    last INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, year)
 );
 CREATE TABLE IF NOT EXISTS case_alerts (
     case_id INTEGER NOT NULL REFERENCES incident_cases(id),
@@ -609,6 +616,7 @@ COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
 INDEX_SCHEMA = """
 CREATE INDEX IF NOT EXISTS idx_users_workspace ON users(workspace_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_workspace_reference ON incident_cases(workspace_id, reference);
 CREATE INDEX IF NOT EXISTS idx_events_workspace_time ON security_events(workspace_id, event_time DESC);
 CREATE INDEX IF NOT EXISTS idx_events_source_time ON security_events(workspace_id, source, event_time DESC);
 CREATE INDEX IF NOT EXISTS idx_events_identity ON security_events(workspace_id, source_ip, username, event_time DESC);
@@ -689,6 +697,61 @@ def _rebuild_without_column(connection: sqlite3.Connection, table: str, column: 
     connection.execute(f"ALTER TABLE {staging} RENAME TO {table}")
     for statement in attached:
         connection.execute(statement)
+
+
+def case_reference_rebuild_needed(connection: sqlite3.Connection) -> bool:
+    """Whether incident_cases still makes case references unique across every team (a column UNIQUE constraint, from
+    databases created before references were numbered per team). Removing it needs a table rebuild."""
+    if not _table_exists(connection, "incident_cases"):
+        return False
+    for index in connection.execute("PRAGMA index_list(incident_cases)").fetchall():
+        if index[3] == "u" and [column[2] for column in connection.execute(f'PRAGMA index_info("{index[1]}")')] == ["reference"]:
+            return True
+    return False
+
+
+def number_case_references_per_team(connection: sqlite3.Connection) -> None:
+    """Migration 2: case references become unique per team, not across teams. The table is rebuilt without the column
+    UNIQUE (foreign keys are off for it, see ensure_schema), its indexes and triggers are recreated, the AUTOINCREMENT
+    position is kept, and each team's counter starts after its highest existing reference. No reference changes."""
+    if case_reference_rebuild_needed(connection):
+        definition = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'incident_cases'").fetchone()[0]
+        rebuilt = re.sub(r"\breference\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b", "reference TEXT NOT NULL", definition, count=1)
+        if rebuilt == definition:
+            raise RuntimeError("cannot number case references per team: unexpected incident_cases definition")
+        attached = [
+            row[0]
+            for row in connection.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = 'incident_cases' AND type IN ('index', 'trigger') AND sql IS NOT NULL"
+            )
+        ]
+        columns = ", ".join(str(row[1]) for row in connection.execute("PRAGMA table_info(incident_cases)"))
+        sequence = connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'incident_cases'").fetchone()
+        # The old table steps aside under another name with the legacy rename, which (with foreign keys off) leaves every
+        # child table's reference to "incident_cases" as it is; the new table is then created from the same definition
+        # text, without the UNIQUE, so it is stored exactly as a fresh database stores it.
+        connection.execute("PRAGMA legacy_alter_table = ON")
+        try:
+            connection.execute("ALTER TABLE incident_cases RENAME TO incident_cases_before_team_references")
+        finally:
+            connection.execute("PRAGMA legacy_alter_table = OFF")
+        connection.execute(rebuilt)
+        connection.execute(f"INSERT INTO incident_cases ({columns}) SELECT {columns} FROM incident_cases_before_team_references")  # nosec B608  # column names from the schema
+        connection.execute("DROP TABLE incident_cases_before_team_references")
+        for statement in attached:
+            connection.execute(statement)
+        if sequence is not None:
+            connection.execute("DELETE FROM sqlite_sequence WHERE name = 'incident_cases'")
+            connection.execute(
+                "INSERT INTO sqlite_sequence(name, seq) VALUES ('incident_cases', MAX(?, COALESCE((SELECT MAX(id) FROM incident_cases), 0)))", (sequence[0],)
+            )
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_workspace_reference ON incident_cases(workspace_id, reference)")
+    connection.execute(
+        "INSERT INTO case_reference_counters(workspace_id, year, last) "
+        "SELECT workspace_id, CAST(substr(reference, 6, 4) AS INTEGER), MAX(CAST(substr(reference, 11) AS INTEGER)) FROM incident_cases "
+        "WHERE reference GLOB 'CASE-[0-9][0-9][0-9][0-9]-[0-9]*' GROUP BY workspace_id, substr(reference, 6, 4) "
+        "ON CONFLICT(workspace_id, year) DO UPDATE SET last = MAX(last, excluded.last)"
+    )
 
 
 def _retire_pre_release_schema(connection: sqlite3.Connection) -> None:
@@ -935,22 +998,23 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
 
     # Table rebuilds need foreign keys off, and SQLite only changes that setting outside a transaction.
     retiring = has_pre_release_schema(connection)
-    if retiring:
+    rebuilding = retiring or case_reference_rebuild_needed(connection)
+    if rebuilding:
         connection.execute("PRAGMA foreign_keys = OFF")
     connection.execute("BEGIN IMMEDIATE")
     try:
         if retiring:
             _retire_pre_release_schema(connection)
         apply_migrations(connection)
-        if retiring and connection.execute("PRAGMA foreign_key_check").fetchone():
-            raise RuntimeError("foreign key check failed after upgrading a pre-release database")
+        if rebuilding and connection.execute("PRAGMA foreign_key_check").fetchone():
+            raise RuntimeError("foreign key check failed after rebuilding a table during the upgrade")
         prune_if_due(connection)
         connection.commit()
     except Exception:
         connection.rollback()
         raise
     finally:
-        if retiring:
+        if rebuilding:
             connection.execute("PRAGMA foreign_keys = ON")
 
 

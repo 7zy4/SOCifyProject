@@ -13,6 +13,22 @@ if TYPE_CHECKING:
     from flask import Flask
 
 
+def require_secure_transport(app: "Flask") -> None:
+    """The web service in production serves sessions over TLS: SOCIFY_HTTPS=1 marks the session cookie Secure and sends
+    HSTS. Plain HTTP is accepted only with SOCIFY_ALLOW_PLAIN_HTTP=1, set on purpose for a loopback-only trial, and every
+    start says so. Called by the WSGI entry point (app.py) only: the workers serve no HTTP."""
+    if app.config["ENV_NAME"] != "production" or app.config.get("SESSION_COOKIE_SECURE"):
+        return
+    if not app.config.get("ALLOW_PLAIN_HTTP"):
+        raise RuntimeError(
+            "SOCIFY_HTTPS=1 is required in production (behind your TLS proxy, with SOCIFY_TRUSTED_HOSTS set to its names); "
+            "for a loopback-only trial set SOCIFY_ALLOW_PLAIN_HTTP=1 on purpose"
+        )
+    logging.getLogger("socify").warning(
+        "SOCIFY_ALLOW_PLAIN_HTTP=1: production is served over plain HTTP; session cookies are not marked Secure and HSTS is off"
+    )
+
+
 def create_app(test_config: dict[str, Any] | None = None) -> "Flask":
     from flask import Flask, g, request
     from werkzeug.middleware.proxy_fix import ProxyFix

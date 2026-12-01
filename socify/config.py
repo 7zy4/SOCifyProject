@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,13 +14,25 @@ def _boolean(name: str, default: bool = False) -> bool:
 
 
 def _integer(name: str, default: int) -> int:
+    """A whole number from the environment, or ``default`` when the variable is unset or empty. Anything else that is not
+    an ASCII whole number stops start-up naming the variable: a typo is never replaced by the default in silence."""
     value = os.environ.get(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
-    try:
-        return int(value)
-    except ValueError:
-        return default
+    if not re.fullmatch(r"-?[0-9]{1,18}", value.strip()):
+        raise RuntimeError(f"{name} must be a whole number, not {value.strip()[:40]!r}")
+    return int(value.strip())
+
+
+def bounded_setting(name: str, default: int, low: int, high: int, *, zero_turns_off: bool = False) -> int:
+    """A bounded number. Where ``zero_turns_off`` is set, 0 means the limit is off; nowhere else is 0 accepted, so no
+    setting can mean "refuse everything" by accident (SOCIFY_LOGIN_ATTEMPTS=0 once blocked every sign-in)."""
+    value = _integer(name, default)
+    if zero_turns_off and value == 0:
+        return 0
+    if not low <= value <= high:
+        raise RuntimeError(f"{name} must be {'0 (off) or ' if zero_turns_off else ''}between {low} and {high}")
+    return value
 
 
 def build_config() -> dict[str, object]:
@@ -35,13 +48,11 @@ def build_config() -> dict[str, object]:
     metrics_token = os.environ.get("SOCIFY_METRICS_TOKEN", "").strip() or None
     if metrics_token is not None and len(metrics_token) < 32:
         raise RuntimeError("SOCIFY_METRICS_TOKEN must be at least 32 characters; leave it unset to keep /health/metrics disabled")
-    session_idle = _integer("SOCIFY_SESSION_IDLE_SECONDS", 3600)
-    if session_idle != 0 and session_idle < 300:
-        raise RuntimeError("SOCIFY_SESSION_IDLE_SECONDS must be 0 (no idle limit) or at least 300 seconds")
+    session_idle = bounded_setting("SOCIFY_SESSION_IDLE_SECONDS", 3600, 300, 86400, zero_turns_off=True)
     database = os.environ.get("SOCIFY_DATABASE", str(Path.cwd() / "socify.db"))
     trusted_hosts = [item.strip() for item in os.environ.get("SOCIFY_TRUSTED_HOSTS", "localhost,127.0.0.1").split(",") if item.strip()]
     codespace_name = os.environ.get("CODESPACE_NAME", "").strip()
-    codespace_port = _integer("SOCIFY_PORT", 5000)
+    codespace_port = bounded_setting("SOCIFY_PORT", 5000, 1, 65535)
     codespace_host = None
     if codespace_name and all(char in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in codespace_name) and 1 <= codespace_port <= 65535:
         codespace_host = f"{codespace_name}-{codespace_port}.app.github.dev"
@@ -58,43 +69,38 @@ def build_config() -> dict[str, object]:
         "TESTING": False,
         "WTF_CSRF_ENABLED": True,
         "WTF_CSRF_TIME_LIMIT": 3600,
-        "MAX_CONTENT_LENGTH": _integer("SOCIFY_MAX_UPLOAD_BYTES", 10 * 1024 * 1024),
-        "MAX_IMPORT_ROWS": _integer("SOCIFY_MAX_IMPORT_ROWS", 100000),
+        "MAX_CONTENT_LENGTH": bounded_setting("SOCIFY_MAX_UPLOAD_BYTES", 10 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
+        "MAX_IMPORT_ROWS": bounded_setting("SOCIFY_MAX_IMPORT_ROWS", 100000, 1, 10000000),
         "IMPORT_INLINE_EXECUTION": _boolean("SOCIFY_IMPORT_INLINE_EXECUTION", environment != "production"),
-        "MAX_PENDING_IMPORT_JOBS": _integer("SOCIFY_MAX_PENDING_IMPORT_JOBS", 100),
+        "MAX_PENDING_IMPORT_JOBS": bounded_setting("SOCIFY_MAX_PENDING_IMPORT_JOBS", 100, 1, 10000),
         "SESSION_COOKIE_HTTPONLY": True,
         "SESSION_COOKIE_SAMESITE": "Lax",
         "SESSION_COOKIE_SECURE": _boolean("SOCIFY_HTTPS"),
-        "PERMANENT_SESSION_LIFETIME": _integer("SOCIFY_SESSION_SECONDS", 28800),
+        "ALLOW_PLAIN_HTTP": _boolean("SOCIFY_ALLOW_PLAIN_HTTP"),
+        "PERMANENT_SESSION_LIFETIME": bounded_setting("SOCIFY_SESSION_SECONDS", 28800, 300, 604800),
         "SESSION_IDLE_SECONDS": session_idle,
         "CREDENTIAL_KEY": credential_key or effective_secret,
         "CREDENTIAL_KEY_PREVIOUS": previous_credential_key,
         "METRICS_TOKEN": metrics_token,
         "TRUSTED_HOSTS": trusted_hosts,
-        "TRUSTED_PROXY_HOPS": min(max(_integer("SOCIFY_TRUSTED_PROXIES", 0), 0), 5),
-        "RATE_LIMIT_LOGIN_ATTEMPTS": _integer("SOCIFY_LOGIN_ATTEMPTS", 5),
-        "RATE_LIMIT_LOGIN_IP_ATTEMPTS": _integer("SOCIFY_LOGIN_IP_ATTEMPTS", 50),
-        "RATE_LIMIT_LOGIN_ACCOUNT_ATTEMPTS": _integer("SOCIFY_LOGIN_ACCOUNT_ATTEMPTS", 20),
-        "RATE_LIMIT_REGISTER_ATTEMPTS": _integer("SOCIFY_REGISTER_ATTEMPTS", 20),
-        "RATE_LIMIT_SOURCE_KEY_ATTEMPTS": _integer("SOCIFY_SOURCE_KEY_ATTEMPTS", 20),
-        "RATE_LIMIT_LOGIN_WINDOW_SECONDS": _integer("SOCIFY_LOGIN_WINDOW_SECONDS", 900),
-        "RATE_LIMIT_REAUTH_ATTEMPTS": _integer("SOCIFY_REAUTH_ATTEMPTS", 5),
+        "TRUSTED_PROXY_HOPS": bounded_setting("SOCIFY_TRUSTED_PROXIES", 0, 0, 5),
+        # Sign-in limits. The per-account-and-address limit is always on; the others may be turned off with 0.
+        "RATE_LIMIT_LOGIN_ATTEMPTS": bounded_setting("SOCIFY_LOGIN_ATTEMPTS", 5, 1, 100),
+        "RATE_LIMIT_LOGIN_IP_ATTEMPTS": bounded_setting("SOCIFY_LOGIN_IP_ATTEMPTS", 50, 1, 100000, zero_turns_off=True),
+        "RATE_LIMIT_LOGIN_ACCOUNT_ATTEMPTS": bounded_setting("SOCIFY_LOGIN_ACCOUNT_ATTEMPTS", 20, 1, 1000, zero_turns_off=True),
+        "RATE_LIMIT_REGISTER_ATTEMPTS": bounded_setting("SOCIFY_REGISTER_ATTEMPTS", 20, 1, 10000, zero_turns_off=True),
+        "RATE_LIMIT_SOURCE_KEY_ATTEMPTS": bounded_setting("SOCIFY_SOURCE_KEY_ATTEMPTS", 20, 1, 10000, zero_turns_off=True),
+        "RATE_LIMIT_LOGIN_WINDOW_SECONDS": bounded_setting("SOCIFY_LOGIN_WINDOW_SECONDS", 900, 60, 86400),
+        "RATE_LIMIT_REAUTH_ATTEMPTS": bounded_setting("SOCIFY_REAUTH_ATTEMPTS", 5, 1, 100, zero_turns_off=True),
         "EGRESS_ENABLED": _boolean("SOCIFY_EGRESS_ENABLED", False),
-        "INTAKE_GROUP_SECONDS": min(max(_integer("SOCIFY_INTAKE_GROUP_SECONDS", 3600), 0), 86400),
+        "INTAKE_GROUP_SECONDS": bounded_setting("SOCIFY_INTAKE_GROUP_SECONDS", 3600, 0, 86400),
         "OUTBOX_DATABASE": os.environ.get("SOCIFY_OUTBOX_DATABASE", str(Path(database).with_name("outbox.db"))),
         "REAUTH_REVOKE_SESSION": _boolean("SOCIFY_REAUTH_REVOKE_SESSION", True),
         **ai_settings(),
         "CONTAINMENT_CONNECTORS": containment_catalog(),
         "ENRICHMENT_PROVIDERS": enrichment_providers(),
-        "ENRICHMENT_TTL_HOURS": _bounded("SOCIFY_ENRICHMENT_TTL_HOURS", 24, 1, 720),
+        "ENRICHMENT_TTL_HOURS": bounded_setting("SOCIFY_ENRICHMENT_TTL_HOURS", 24, 1, 720),
     }
-
-
-def _bounded(name: str, default: int, low: int, high: int) -> int:
-    value = _integer(name, default)
-    if not low <= value <= high:
-        raise RuntimeError(f"{name} must be between {low} and {high}")
-    return value
 
 
 def enrichment_providers() -> list[str]:
@@ -159,9 +165,7 @@ def ai_settings() -> dict[str, object]:
     model = os.environ.get("SOCIFY_AI_MODEL", "").strip()
     if provider == "local" and (not endpoint or not model):
         raise RuntimeError("SOCIFY_AI_ENDPOINT and SOCIFY_AI_MODEL are required when SOCIFY_AI_PROVIDER=local")
-    timeout = _integer("SOCIFY_AI_TIMEOUT_SECONDS", 90)
-    if not 5 <= timeout <= 600:
-        raise RuntimeError("SOCIFY_AI_TIMEOUT_SECONDS must be between 5 and 600")
+    timeout = bounded_setting("SOCIFY_AI_TIMEOUT_SECONDS", 90, 5, 600)
     return {
         "AI_PROVIDER": provider,
         "AI_ENDPOINT": endpoint,
@@ -192,9 +196,7 @@ def backup_settings() -> BackupSettings:
         interval = -1.0
     if not 1 <= interval <= 720:
         raise RuntimeError("SOCIFY_BACKUP_INTERVAL_HOURS must be between 1 and 720")
-    keep = _integer("SOCIFY_BACKUP_KEEP", 14)
-    if not 1 <= keep <= 1000:
-        raise RuntimeError("SOCIFY_BACKUP_KEEP must be between 1 and 1000")
+    keep = bounded_setting("SOCIFY_BACKUP_KEEP", 14, 1, 1000)
     key = os.environ.get("SOCIFY_BACKUP_KEY", "").strip() or None
     if key is not None and len(key) < 32:
         raise RuntimeError("SOCIFY_BACKUP_KEY must be at least 32 characters; leave it unset to keep backups unencrypted")
@@ -235,15 +237,13 @@ def egress_settings() -> EgressSettings:
     secrets_by_name = {
         name: value for name in webhooks if (value := os.environ.get(f"SOCIFY_EGRESS_WEBHOOK_SECRET_{name.upper().replace('-', '_')}", "").strip())
     }
-    max_attempts = _integer("SOCIFY_EGRESS_MAX_ATTEMPTS", 8)
-    if not 1 <= max_attempts <= 50:
-        raise RuntimeError("SOCIFY_EGRESS_MAX_ATTEMPTS must be between 1 and 50")
+    max_attempts = bounded_setting("SOCIFY_EGRESS_MAX_ATTEMPTS", 8, 1, 50)
     tls = os.environ.get("SOCIFY_SMTP_TLS", "starttls").strip().lower()
     if tls not in {"starttls", "ssl"}:
         raise RuntimeError("SOCIFY_SMTP_TLS must be starttls or ssl; unencrypted SMTP is not supported")
     smtp: dict[str, object] = {
         "host": os.environ.get("SOCIFY_SMTP_HOST", "").strip().lower(),
-        "port": _integer("SOCIFY_SMTP_PORT", 465 if tls == "ssl" else 587),
+        "port": bounded_setting("SOCIFY_SMTP_PORT", 465 if tls == "ssl" else 587, 1, 65535),
         "username": os.environ.get("SOCIFY_SMTP_USERNAME", ""),
         "password": os.environ.get("SOCIFY_SMTP_PASSWORD", ""),
         "sender": os.environ.get("SOCIFY_SMTP_FROM", "").strip(),
@@ -260,7 +260,7 @@ def egress_settings() -> EgressSettings:
         max_attempts=max_attempts,
         smtp=smtp,
         relay_token=relay_token,
-        relay_port=_integer("SOCIFY_EGRESS_RELAY_PORT", 8081),
+        relay_port=bounded_setting("SOCIFY_EGRESS_RELAY_PORT", 8081, 1, 65535),
         connectors=connector_configs(),
         enrichment_keys=enrichment_keys(),
     )

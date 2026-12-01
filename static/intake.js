@@ -82,6 +82,8 @@ window.SOCifyIntake = (() => {
       try { await action(); } catch (error) { fail(error); } finally { control.disabled = false; }
     };
     const mine = alert.claimed_by === state.user?.id;
+    // An alert a colleague holds is theirs to case, link, dismiss or release; only a manager acts on it (the server refuses too).
+    const heldByColleague = Boolean(alert.claimed_by) && !mine && !["admin", "soc_manager"].includes(state.user?.role);
     const owner = alert.claimed_by_name
       ? node("p", { class: "intake-owner" }, [node("span", { text: t("يتولاه") }), personChip(alert.claimed_by_name), timeNode(alert.claimed_at, { class: "cell-meta" })])
       : null;
@@ -112,7 +114,7 @@ window.SOCifyIntake = (() => {
     dismissForm.addEventListener("submit", busy(dismissSubmit, async () => { await api(`/api/intake/alerts/${alert.id}/dismiss`, { method: "POST", body: { reason: reason.value.trim() } }); done(); }));
     const dismiss = button(t("استبعاد"), () => reveal(dismissForm));
 
-    holder.append(...[owner, node("div", { class: "action-row" }, [create, link, dismiss, take]), slot, errors].filter(Boolean));
+    holder.append(...[owner, heldByColleague ? null : node("div", { class: "action-row" }, [create, link, dismiss, take]), slot, errors].filter(Boolean));
     return holder;
   }
 

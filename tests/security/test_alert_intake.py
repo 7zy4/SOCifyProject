@@ -366,3 +366,60 @@ def test_rule_errors_answer_with_a_public_message_only(client, login_as):
     refused = client.post("/api/intake/integrations", json={"kind": "generic", "name": "Lab SIEM", "auth_mode": "hmac", "auto_case": {"script": "x"}})
     assert refused.status_code == 422
     assert refused.json["error"]["message"] == "قواعد الإنشاء التلقائي تقبل الحد الأدنى للخطورة والمسؤول فقط"
+
+
+# The public intake endpoint read its signature headers loosely; "²" passed str.isdigit() and
+# then crashed int(), a non-ASCII signature crashed hmac.compare_digest, and neither crash was counted as a failure.
+
+
+def _failures(database):
+    return database.execute("SELECT COUNT(*) FROM login_attempts WHERE succeeded = 0").fetchone()[0]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-SOCify-Timestamp": "²", "X-SOCify-Signature": "sha256=" + "0" * 64},
+        {"X-SOCify-Timestamp": "1" * 13, "X-SOCify-Signature": "sha256=" + "0" * 64},
+        {"X-SOCify-Signature": "sha256=é"},
+        {"X-SOCify-Signature": "sha256=00"},
+        {"X-SOCify-Signature": "sha256=" + "A" * 64},
+        {"X-SOCify-Signature": "sha256=" + "0" * 64 + " "},
+    ],
+)
+def test_malformed_signature_headers_are_refused_and_counted(client, database, integration, headers):
+    created = integration()
+    body = b'{"alerts": []}'
+    sent = {"X-SOCify-Timestamp": str(int(time.time())), "Content-Type": "application/json", **headers}
+    before = _failures(database)
+    answer = client.post(created["item"]["endpoint"], data=body, headers=sent)
+    assert (answer.status_code, answer.json["error"]["code"]) == (401, "INTAKE_AUTHENTICATION_FAILED")
+    assert _failures(database) == before + 1
+
+
+def test_malformed_headers_reach_the_attempt_limit(app, client, integration):
+    app.config.update(RATE_LIMIT_SOURCE_KEY_ATTEMPTS=3)
+    created = integration()
+    body = _fixture("generic")
+    for _ in range(3):
+        assert (
+            _post(client, created, body, {"X-SOCify-Timestamp": "²", "X-SOCify-Signature": "sha256=é", "Content-Type": "application/json"}).status_code == 401
+        )
+    assert _post(client, created, body, _signed(created["hmac_secret"], body)).status_code == 429
+
+
+def test_a_secret_the_key_cannot_open_answers_a_stable_refusal(client, database, integration, caplog):
+    created = integration()
+    database.execute("UPDATE intake_integrations SET hmac_secret_ciphertext = 'not-a-fernet-token' WHERE id = ?", (created["item"]["id"],))
+    body = _fixture("generic")
+    before = _failures(database)
+    answer = _post(client, created, body, _signed(created["hmac_secret"], body))
+    assert (answer.status_code, answer.json["error"]["code"]) == (503, "INTAKE_SECRET_UNAVAILABLE")
+    assert _failures(database) == before + 1
+    assert any("cannot be decrypted" in record.getMessage() for record in caplog.records)
+
+
+def test_queue_filters_read_ascii_digits_only(client, login_as):
+    login_as("analyst")
+    assert client.get("/api/intake/alerts?integration_id=²").json["error"]["code"] == "INVALID_INTAKE_FILTER"
+    assert client.get("/api/intake/alerts?page=²").json["page"] == 1

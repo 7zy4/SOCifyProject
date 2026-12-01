@@ -13,6 +13,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import re
 import smtplib
 import socket
 import ssl
@@ -292,7 +293,7 @@ def relay_handler(settings: EgressSettings):
                 self._answer(401, {"error": "unauthorized"})
                 return
             declared = self.headers.get("Content-Length", "")
-            length = int(declared) if declared.isdigit() else 0
+            length = int(declared) if re.fullmatch(r"[0-9]{1,9}", declared) else 0
             if not 0 < length <= RELAY_BODY_LIMIT:
                 self._answer(413, {"error": "request too large"})
                 return

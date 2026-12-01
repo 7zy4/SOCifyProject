@@ -31,6 +31,28 @@ DELEGATE_GRANT_MESSAGE = "سحب وصول حساب مرتبط لمدير الأ�
 HANDOFF_MESSAGE = "حدد بديلًا قبل سحب الوصول والمهام"
 
 
+DELEGATE_TEAM_MESSAGE = "الحساب المرتبط لا يدعو أعضاء ولا يغير أدوارهم أو صلاحياتهم ولا يوقفهم؛ يتولى ذلك مدير الأمن السيبراني في الفريق"
+MANAGEMENT_ROLES = frozenset({"soc_manager", "admin"})
+
+
+def delegate_persistence_refused(actor):
+    """A linked MSSP account lasts only as long as its provider's grant, so it may not create or change anything about
+    the team's own members that would outlive the grant: an invitation, a member's role or activation, or the team's
+    role policy (API tokens are refused for the same reason, socify.api_tokens). Those stay with the team's own
+    managers. Returns the refusal, or None for anyone else. Every such endpoint applies it."""
+    if (actor or {}).get("delegate_of"):
+        return error_response("DELEGATE_ACCOUNT_MANAGED", DELEGATE_TEAM_MESSAGE, 403)
+    return None
+
+
+def member_change_needs_step_up(member, updates) -> bool:
+    """A change that hands out or takes away management: promoting a member to manager or administrator, or switching
+    off a manager or administrator. The acting manager confirms it with their password (socify.auth.step_up_refusal)."""
+    promoted = updates.get("role") in MANAGEMENT_ROLES and updates.get("role") != member["role"]
+    switched_off = updates.get("is_active") == 0 and bool(member["is_active"]) and member["role"] in MANAGEMENT_ROLES
+    return bool(promoted or switched_off)
+
+
 def delegate_withdrawal_refused(member, actor) -> bool:
     """The team's own manager may withdraw a linked MSSP account at once; another linked account may not, since its
     authority comes from the same provider whose grant it would end. Every way of deactivating a member applies it."""
@@ -148,7 +170,10 @@ def team_detail():
     from .autopsy_pipeline import job_visible
 
     assignments = [assignment for assignment in assignments if job_visible(assignment["job_id"])]
-    return jsonify({"members": members, "roles": roles, "assignments": assignments, "can_manage": manager()})
+    # can_manage covers the team's work (assignments, handoffs); its membership (invitations, roles, role policy,
+    # deactivation) is for the team's own managers only, never a linked MSSP account (delegate_persistence_refused).
+    can_members = manager() and delegate_persistence_refused(current_user()) is None
+    return jsonify({"members": members, "roles": roles, "assignments": assignments, "can_manage": manager(), "can_manage_members": can_members})
 
 
 @teams_api.get("/api/team/assignments")
@@ -215,6 +240,9 @@ def invite_member():
 
     if not manager():
         return error_response("PERMISSION_DENIED", "إدارة الدعوات للمدير فقط", 403)
+    refused = delegate_persistence_refused(current_user())
+    if refused is not None:
+        return refused
     data = request.get_json(silent=True)
     if (
         not isinstance(data, dict)
@@ -241,22 +269,44 @@ def invite_member():
 def change_member(user_id):
     if not manager():
         return error_response("PERMISSION_DENIED", "تغيير الأدوار للمدير فقط", 403)
+    from .auth import end_person_sessions, step_up_refusal
+
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not isinstance(data.get("role"), str) or data["role"] not in allowed_roles() or set(data) != {"role"}:
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("role"), str)
+        or data["role"] not in allowed_roles()
+        or not {"role"} <= set(data) <= {"role", "current_password"}
+    ):
         return error_response("INVALID_ROLE", "الدور غير مسموح", 422)
+    member_query = "SELECT role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    before = get_db().execute(member_query, (user_id, workspace_id())).fetchone()
+    verified = False
+    if before is not None and before["delegate_of"] is None and before["role"] != "admin":
+        refused = delegate_persistence_refused(current_user())
+        if refused is None and member_change_needs_step_up(before, {"role": data["role"]}):
+            # A promotion to manager is confirmed with the acting manager's password, before the write transaction.
+            refused = step_up_refusal(current_user() or {}, data.get("current_password"), "ترقية إلى مدير: أدخل كلمة مرورك للمتابعة")
+            verified = refused is None
+        if refused is not None:
+            return refused
     with transaction():
-        member = (
-            get_db().execute("SELECT role, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (user_id, workspace_id())).fetchone()
-        )
+        member = get_db().execute(member_query, (user_id, workspace_id())).fetchone()
         if not member or member["role"] == "admin":
             return error_response("MEMBER_NOT_FOUND", "العضو غير متاح", 404)
         if member["delegate_of"] is not None:
             return error_response("DELEGATE_ROLE_MANAGED", DELEGATE_ROLE_MESSAGE, 409)
+        refused = delegate_persistence_refused(current_user())
+        if refused is not None:
+            return refused
+        if member_change_needs_step_up(member, {"role": data["role"]}) and not verified:
+            return error_response("REAUTHENTICATION_REQUIRED", "ترقية إلى مدير: أدخل كلمة مرورك للمتابعة", 403)
         if member["role"] == "soc_manager" and data["role"] != "soc_manager" and native_managers(workspace_id(), excluding=user_id) < 1:
             return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
         get_db().execute("UPDATE users SET role = ? WHERE id = ?", (data["role"], user_id))
         get_db().execute("UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (data["role"], workspace_id(), user_id))
-        get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
+        # Sessions opened under the old role end, with the person's linked accounts in client teams.
+        end_person_sessions(user_id, "role_changed")
         record_audit(get_db(), "role_change", "user", user_id, details={"from": member["role"], "to": data["role"]})
     return jsonify({"updated": True})
 
@@ -268,6 +318,9 @@ def role_policy(role):
 
     if not manager():
         return error_response("PERMISSION_DENIED", "إدارة الصلاحيات للمدير فقط", 403)
+    refused = delegate_persistence_refused(current_user())
+    if refused is not None:
+        return refused
     data = request.get_json(silent=True)
     permissions = data.get("permissions") if isinstance(data, dict) else None
     if (
@@ -433,9 +486,11 @@ def deactivate_member(user_id: int):
 
     if not manager():
         return error_response("PERMISSION_DENIED", "إيقاف عضو وتسليم مسؤولياته للمدير فقط", 403)
+    from .auth import end_person_sessions, step_up_refusal
+
     data = request.get_json(silent=True)
     try:
-        if not isinstance(data, dict) or set(data) - {"handoff_to", "reason"}:
+        if not isinstance(data, dict) or set(data) - {"handoff_to", "reason", "current_password"}:
             raise ValidationError("حدد سبب الإيقاف والبديل إن كانت هناك مسؤوليات")
         reason = text_value(data.get("reason"), 1000, True)
         target = data.get("handoff_to")
@@ -443,16 +498,30 @@ def deactivate_member(user_id: int):
             raise ValidationError("حدد عضوًا آخر لتسليم المسؤوليات")
     except ValueError as exc:
         return error_response("INVALID_HANDOFF", public_error_message(exc, "تحقق من أعضاء التسليم والمسؤوليات"), 422)
+    member_query = "SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    before = get_db().execute(member_query, (user_id, workspace_id())).fetchone()
+    verified = False
+    if before is not None and before["delegate_of"] is None and before["role"] != "admin":
+        refused = delegate_persistence_refused(current_user())
+        if refused is None and member_change_needs_step_up(before, {"is_active": 0}):
+            # Switching off a manager is confirmed with the acting manager's password, before the write transaction.
+            refused = step_up_refusal(current_user() or {}, data.get("current_password"), "إيقاف مدير: أدخل كلمة مرورك للمتابعة")
+            verified = refused is None
+        if refused is not None:
+            return refused
     with transaction():
-        member = (
-            get_db()
-            .execute("SELECT id, role, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (user_id, workspace_id()))
-            .fetchone()
-        )
+        member = get_db().execute(member_query, (user_id, workspace_id())).fetchone()
         if not member or member["role"] == "admin":
             return error_response("MEMBER_NOT_FOUND", "العضو غير متاح", 404)
         if delegate_withdrawal_refused(member, current_user()):
             return error_response("DELEGATE_GRANT_MANAGED", DELEGATE_GRANT_MESSAGE, 403)
+        if member["delegate_of"] is None:
+            # A linked account never switches off one of the team's own members (it would outlast the grant).
+            refused = delegate_persistence_refused(current_user())
+            if refused is not None:
+                return refused
+            if member_change_needs_step_up(member, {"is_active": 0}) and not verified:
+                return error_response("REAUTHENTICATION_REQUIRED", "إيقاف مدير: أدخل كلمة مرورك للمتابعة", 403)
         if member["role"] == "soc_manager" and member["delegate_of"] is None and native_managers(workspace_id(), excluding=user_id) < 1:
             return error_response("LAST_MANAGER", "لا يمكن إيقاف آخر مدير", 409)
         cases, open_work = member_open_work(workspace_id(), user_id)
@@ -523,7 +592,7 @@ def deactivate_member(user_id: int):
             # A provider member leaving their home team leaves every client too: no linked account outlives its owner.
             grants_ended = revoke_member_grants(user_id, actor_id(), reason)
         get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
-        get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id))
+        end_person_sessions(user_id, "deactivated")
         details = {"handoff_to": target, "reason": reason, "cases": len(cases)}
         if member["delegate_of"] is not None or grants_ended:
             details["grants_revoked"] = grants_ended

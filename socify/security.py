@@ -208,14 +208,10 @@ def authentication_required():
     return error_response("AUTHENTICATION_REQUIRED", "يلزم تسجيل الدخول للوصول إلى هذا المورد", 401, details)
 
 
-def current_user() -> dict[str, Any] | None:
-    """The signed-in user for this request with their team's role permissions, or None when there is no valid server-side session."""
-    cached = getattr(g, "current_user", None)
-    if isinstance(cached, dict):
-        return cached
-    user_id = session.get("user_id")
-    if not isinstance(user_id, int) or not _session_valid(user_id):
-        return None
+def load_principal(user_id: int) -> dict[str, Any] | None:
+    """An active account as every request sees it: its row and its team's policy for its role (``role_permissions``), or
+    None. The one loader behind a session (current_user), an API token and an integration acting for its creator, so
+    no path builds a principal that skips the team policy or the linked-account marker."""
     row = (
         get_db()
         .execute(
@@ -226,17 +222,31 @@ def current_user() -> dict[str, Any] | None:
     )
     if not row:
         return None
-    from .mssp import delegate_allowed
-
-    # A linked MSSP account acts only inside a session its owner started, while the grant stands.
-    if not delegate_allowed(row):
-        return None
     user = dict(row)
     policy = (
         get_db().execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (user["workspace_id"], user["role"])).fetchone()
     )
     if policy:
         user["role_permissions"] = json.loads(policy["permissions"])
+    return user
+
+
+def current_user() -> dict[str, Any] | None:
+    """The signed-in user for this request with their team's role permissions, or None when there is no valid server-side session."""
+    cached = getattr(g, "current_user", None)
+    if isinstance(cached, dict):
+        return cached
+    user_id = session.get("user_id")
+    if not isinstance(user_id, int) or not _session_valid(user_id):
+        return None
+    user = load_principal(user_id)
+    if user is None:
+        return None
+    from .mssp import delegate_allowed
+
+    # A linked MSSP account acts only inside a session its owner started, while the grant stands.
+    if not delegate_allowed(user):
+        return None
     g.current_user = user
     return user
 
@@ -369,14 +379,29 @@ def totp_code(secret: str, moment: int | None = None) -> str:
     return f"{value:06d}"
 
 
-def matching_totp_counter(secret: str, candidate: str, moment: int | None = None) -> int | None:
-    """Return the 30-second counter the code belongs to, so a caller can refuse to accept it twice."""
-    if not re.fullmatch(r"\d{6}", candidate):
+# Arabic-Indic (U+0660-0669) and Extended Arabic-Indic (U+06F0-06F9) digits, as an Arabic or Persian keyboard types them.
+EASTERN_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def normalize_code(value: object) -> str | None:
+    """A one-time code as the person typed it, read the way every code check reads it: Arabic-Indic and Extended
+    Arabic-Indic digits become 0-9 and all white space is removed (codes are often grouped). None when it is not text.
+    Every code entry (sign-in, MFA set-up and removal, recovery codes) passes through this one function."""
+    if not isinstance(value, str):
         return None
+    return "".join(value.translate(EASTERN_DIGITS).split())
+
+
+def matching_totp_counter(secret: str, candidate: object, moment: int | None = None) -> int | None:
+    """Return the 30-second counter the code belongs to, so a caller can refuse to accept it twice."""
+    code = normalize_code(candidate)
+    if code is None or not re.fullmatch(r"[0-9]{6}", code):
+        return None
+    supplied = code.encode("ascii")
     base = int(time.time() if moment is None else moment)
     matched = None
     for offset in (-1, 0, 1):
-        if hmac.compare_digest(totp_code(secret, base + offset * 30), candidate):
+        if hmac.compare_digest(totp_code(secret, base + offset * 30).encode("ascii"), supplied):
             matched = (base + offset * 30) // 30
     return matched
 

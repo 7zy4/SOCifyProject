@@ -66,7 +66,7 @@ def test_an_unreadable_evidence_pack_fails_its_run_and_the_queue_goes_on(offline
     assert states[first] == ("failed", "AI_PACK_UNREADABLE") and states[second] == ("completed", None)
 
 
-@pytest.mark.parametrize("status", ["closed", "cancelled"])
+@pytest.mark.parametrize("status", ["closed", "cancelled", "false_positive"])
 def test_a_terminal_case_takes_no_new_triage(offline, client, login_as, autopsy_case, database, status):
     database.execute("UPDATE incident_cases SET status = ? WHERE id = ?", (status, autopsy_case))
     login_as("analyst")

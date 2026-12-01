@@ -21,6 +21,7 @@ from typing import Any
 from flask import Blueprint, current_app, jsonify, request
 
 from ..audit import record_audit
+from ..case_states import NO_NEW_WORK
 from ..db import get_db, transaction
 from ..security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from ..timeutils import iso_now, parse_timestamp, utc_now
@@ -34,7 +35,8 @@ MAX_VALUES_PER_REQUEST = 25
 PENDING_RETRY_AFTER = timedelta(hours=1)
 # A KEV sync still pending after this long is treated as lost (the egress service retries for well under an hour).
 KEV_PENDING_TIMEOUT = timedelta(hours=1)
-CLOSED_STATUSES = frozenset({"closed", "cancelled"})
+# A case that takes no new work takes no enrichment request either (socify.case_states).
+CLOSED_STATUSES = NO_NEW_WORK
 KEV_UPLOAD_LIMIT = 16 * 1024 * 1024
 DOMAIN_SUFFIX = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 

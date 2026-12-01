@@ -28,8 +28,15 @@ def _baseline(connection: sqlite3.Connection) -> None:
     baseline_schema(connection)
 
 
+def _team_case_references(connection: sqlite3.Connection) -> None:
+    from .schema import number_case_references_per_team
+
+    number_case_references_per_team(connection)
+
+
 MIGRATIONS: list[tuple[int, str, Step]] = [
     (1, "Baseline schema and start-up reconciliation", _baseline),
+    (2, "Number case references per team", _team_case_references),
 ]
 
 

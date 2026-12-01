@@ -31,7 +31,9 @@ def _tree_archive() -> bytes:
         environment = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
         # safecrlf off: the scratch index stores normalised blobs; the warnings about the working copy are noise here.
         subprocess.run(["git", "-c", "core.safecrlf=false", "add", "--all"], cwd=ROOT, env=environment, check=True)  # noqa: S603, S607 # nosec B603 B607  # git with fixed arguments
-        tree = subprocess.run(["git", "write-tree"], cwd=ROOT, env=environment, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603, S607 # nosec B603 B607  # git with fixed arguments
+        # One call per line: bandit matches a suppression to the line of each call it sees, and .strip() is a call too.
+        written = subprocess.run(["git", "write-tree"], cwd=ROOT, env=environment, check=True, capture_output=True, text=True)  # noqa: S603, S607 # nosec B603 B607  # git with fixed arguments
+        tree = written.stdout.strip()
     return subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=tar", tree], cwd=ROOT, check=True, capture_output=True).stdout  # noqa: S603, S607 # nosec B603 B607  # git with fixed arguments
 
 

@@ -16,13 +16,14 @@ from flask import current_app
 
 from .analysis_transport import AnalysisUnavailableError
 from .autopsy_domain import canonical, custody
+from .case_states import NO_NEW_WORK
 from .db import database_is_busy, get_db, transaction
 from .operational import case_visible
 from .security import cipher, has_permission
 from .timeutils import iso_now, parse_timestamp, utc_now
 
 # The isolated renderer's budgets. Operators on slow hardware or with very large cases raise them; the bounds keep a
-# typo from disabling the limit (a value outside them, or not a number, falls back to the default).
+# typo from disabling the limit (a value outside them, or not a number, stops the analysis service at start, naming it).
 ANALYSIS_LIMITS = {
     "SOCIFY_ANALYSIS_TIMEOUT_SECONDS": (50, 20, 600),  # wall clock for one report, seconds
     "SOCIFY_ANALYSIS_CPU_SECONDS": (40, 15, 600),  # CPU seconds the report process may use
@@ -30,12 +31,10 @@ ANALYSIS_LIMITS = {
 
 
 def analysis_limit(name: str) -> int:
+    from .config import bounded_setting
+
     default, low, high = ANALYSIS_LIMITS[name]
-    try:
-        value = int(os.environ.get(name, default))
-    except ValueError:
-        return default
-    return value if low <= value <= high else default
+    return bounded_setting(name, default, low, high)
 
 
 def report_timeout() -> int:
@@ -266,7 +265,7 @@ def job_authorized(job):
         return False
     if job["kind"] == "sample":
         status = get_db().execute("SELECT status FROM incident_cases WHERE id=?", (job["case_id"],)).fetchone()
-        return bool(status) and status["status"] not in {"closed", "cancelled"} and has_permission(principal, "cases.update")
+        return bool(status) and status["status"] not in NO_NEW_WORK and has_permission(principal, "cases.update")
     if job["kind"] == "detection":
         return has_permission(principal, "cases.update")
     report = (

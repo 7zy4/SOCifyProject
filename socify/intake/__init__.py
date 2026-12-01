@@ -12,6 +12,8 @@ the alert's first-seen time), link it to an existing case, or dismiss it with a 
 import hashlib
 import hmac
 import json
+import logging
+import re
 import secrets
 import sqlite3
 import time
@@ -22,20 +24,23 @@ from flask import Blueprint, current_app, g, jsonify, request
 
 from ..api_tokens import accepts_token
 from ..audit import record_audit
+from ..case_states import EVIDENCE_LOCKED
 from ..db import get_db, inserted_id, transaction
-from ..security import actor_id, current_user, decrypt_secret, encrypt_secret, error_response, has_permission, require_permission
+from ..security import actor_id, current_user, decrypt_secret, encrypt_secret, error_response, has_permission, load_principal, require_permission
 from ..timeutils import iso_now, parse_timestamp, utc_now
-from ..validation import ValidationError, public_error_message
+from ..validation import ValidationError, ascii_integer, public_error_message
 from . import elastic, generic, sentinel, splunk, wazuh
 from .common import SEVERITIES, text
 
 intake_api = Blueprint("intake", __name__)
+logger = logging.getLogger(__name__)
 
 ADAPTERS = {"wazuh": wazuh, "elastic": elastic, "splunk": splunk, "sentinel": sentinel, "generic": generic}
 STATUSES = ("new", "triaging", "linked", "dismissed")
 MAX_BODY = 1024 * 1024
 MAX_BATCH = 100
 SIGNATURE_SKEW_SECONDS = 300
+SIGNATURE = re.compile(r"sha256=[0-9a-f]{64}")
 MANAGER_ROLES = {"soc_manager", "admin"}
 CASE_SEVERITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "info": "low"}
 HASH_TYPES = {32: "md5", 40: "sha1", 64: "sha256"}
@@ -239,15 +244,24 @@ def update_integration(integration_id: int):
 
 
 def _signature_refusal(integration: sqlite3.Row, raw: bytes):
-    """Check X-SOCify-Timestamp and X-SOCify-Signature; None when valid, else the refusal."""
+    """Check X-SOCify-Timestamp and X-SOCify-Signature; None when valid, else the refusal (the caller counts every
+    refusal toward the integration's failed-attempt limit). Both headers are read as strict ASCII before anything else:
+    the timestamp as 1 to 12 digits, the signature as "sha256=" and 64 lowercase hex digits, compared as bytes."""
     supplied_time = request.headers.get("X-SOCify-Timestamp", "")
     supplied = request.headers.get("X-SOCify-Signature", "")
-    if integration["auth_mode"] != "hmac" or not supplied_time.isdigit() or not supplied.startswith("sha256="):
+    moment = ascii_integer(supplied_time, 12)
+    if integration["auth_mode"] != "hmac" or moment is None or not SIGNATURE.fullmatch(supplied):
         return error_response("INTAKE_AUTHENTICATION_FAILED", "مصادقة التكامل غير صالحة", 401)
-    if abs(time.time() - int(supplied_time)) > SIGNATURE_SKEW_SECONDS:
+    if abs(time.time() - moment) > SIGNATURE_SKEW_SECONDS:
         return error_response("INTAKE_SIGNATURE_EXPIRED", "توقيت التوقيع خارج النافذة المسموحة (5 دقائق)", 401)
-    expected = hmac.new(decrypt_secret(integration["hmac_secret_ciphertext"]).encode(), supplied_time.encode() + b"." + raw, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(supplied[len("sha256=") :], expected):
+    try:
+        secret = decrypt_secret(integration["hmac_secret_ciphertext"])
+    except ValueError:
+        # The stored secret was written with another key (a rotation left unfinished): the operator must fix the key.
+        logger.error("intake integration %s: its HMAC secret cannot be decrypted with the configured credential key", integration["id"])
+        return error_response("INTAKE_SECRET_UNAVAILABLE", "تعذر التحقق من توقيع التكامل الآن؛ أبلغ مسؤول الخادم", 503)
+    expected = hmac.new(secret.encode(), supplied_time.encode("ascii") + b"." + raw, hashlib.sha256).hexdigest().encode("ascii")
+    if not hmac.compare_digest(supplied[len("sha256=") :].encode("ascii"), expected):
         return error_response("INTAKE_AUTHENTICATION_FAILED", "مصادقة التكامل غير صالحة", 401)
     digest = hashlib.sha256(supplied.encode()).hexdigest()
     cutoff = _stamp(utc_now() - timedelta(seconds=2 * SIGNATURE_SKEW_SECONDS))
@@ -363,12 +377,31 @@ def receive_alerts(integration_id: int):
             actor=principal["id"] if principal else None,
             workspace=int(integration["workspace_id"]),
         )
-    _apply_auto_case(integration, [item["id"] for item in results if item["status"] == "created"])
-    _notify_severe(integration, [item["id"] for item in results if item["status"] == "created"])
     from ..ai_triage import auto_queue
 
-    auto_queue(integration, [item["id"] for item in results if item["status"] == "created"])
+    created = [item["id"] for item in results if item["status"] == "created"]
+    # The batch is stored and will be acknowledged: what follows (cases from rules, notifications, AI triage) may fail
+    # alone, recorded for the team's managers, but never turns an accepted batch into an error the sender would retry.
+    for step in (_apply_auto_case, _notify_severe, auto_queue):
+        _after_storing(step, integration, created)
     return jsonify({"accepted": len(results), "items": results}), 202
+
+
+def _after_storing(step, integration: sqlite3.Row, alert_ids: list[int]) -> None:
+    try:
+        step(integration, alert_ids)
+    except Exception:  # noqa: BLE001 - one failed follow-up step must not fail an accepted batch
+        logger.exception("intake integration %s: %s failed after the batch was stored", integration["id"], step.__name__)
+        with transaction():
+            record_audit(
+                get_db(),
+                "intake_follow_up_failed",
+                "intake_integration",
+                integration["id"],
+                "failure",
+                {"step": step.__name__.strip("_"), "alerts": len(alert_ids)},
+                workspace=int(integration["workspace_id"]),
+            )
 
 
 def _notify_severe(integration: sqlite3.Row, alert_ids: list[int]) -> None:
@@ -395,29 +428,63 @@ def _notify_severe(integration: sqlite3.Row, alert_ids: list[int]) -> None:
             )
 
 
+def auto_case_actor(integration: sqlite3.Row) -> dict[str, Any] | None:
+    """The member an integration's rules open cases as: its creator, loaded as any request loads a principal, and only
+    while still an active manager of the integration's team whose permissions include cases.create (a linked MSSP
+    account also needs its grant to stand). Anyone else, a demoted or deactivated creator say, opens nothing."""
+    from ..mssp import grant_active
+
+    principal = load_principal(int(integration["created_by"]))
+    if principal is None or int(principal["workspace_id"]) != int(integration["workspace_id"]):
+        return None
+    if principal["role"] not in MANAGER_ROLES or not has_permission(principal, "cases.create"):
+        return None
+    if principal.get("delegate_of") is not None and not grant_active(int(principal["id"]), int(principal["delegate_of"])):
+        return None
+    return principal
+
+
 def _apply_auto_case(integration: sqlite3.Row, alert_ids: list[int]) -> None:
     rules = json.loads(integration["auto_case_rules"])
     if not rules.get("min_severity") or not alert_ids:
         return
-    actor = get_db().execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (integration["created_by"],)).fetchone()
-    if actor is None:
+    eligible = [
+        row
+        for row in (get_db().execute("SELECT * FROM intake_alerts WHERE id = ?", (alert_id,)).fetchone() for alert_id in alert_ids)
+        if _rank(row["severity"]) >= _rank(rules["min_severity"])
+    ]
+    if not eligible:
         return
-    for alert_id in alert_ids:
-        row = get_db().execute("SELECT * FROM intake_alerts WHERE id = ?", (alert_id,)).fetchone()
-        if _rank(row["severity"]) >= _rank(rules["min_severity"]):
-            # The alerts are already stored and acknowledged; a rule that cannot open a case leaves the alert in the queue.
-            try:
-                with acting_as(int(actor["id"])):
-                    created = create_case_from_alert(row, assignee=rules.get("assignee"))
-                failed = (created[1] if isinstance(created, tuple) else created.status_code) != 201
-            except (ValidationError, sqlite3.Error, ValueError):
-                failed = True
-            if failed:
+    actor = auto_case_actor(integration)
+    if actor is None:
+        # The alerts stay in the queue for a person to triage; the team's managers see why no case was opened.
+        with transaction():
+            record_audit(
+                get_db(),
+                "auto_case_actor_invalid",
+                "intake_integration",
+                integration["id"],
+                "denied",
+                {"creator": int(integration["created_by"]), "alerts": len(eligible)},
+                workspace=int(integration["workspace_id"]),
+            )
+        return
+    for row in eligible:
+        # The alerts are already stored and acknowledged; a rule that cannot open a case leaves the alert in the queue.
+        try:
+            with acting_as(actor):
+                created = create_case_from_alert(row, assignee=rules.get("assignee"))
+            failed = (created[1] if isinstance(created, tuple) else created.status_code) != 201
+        except Exception:  # noqa: BLE001 - one alert's failure must not stop the others or the accepted batch
+            logger.exception("intake integration %s: no case for alert %s", integration["id"], row["id"])
+            failed = True
+        if failed:
+            with transaction():
                 record_audit(
                     get_db(),
                     "auto_case_failed",
                     "intake_alert",
-                    alert_id,
+                    row["id"],
                     "failure",
                     {"integration_id": integration["id"]},
                     workspace=int(integration["workspace_id"]),
@@ -425,22 +492,14 @@ def _apply_auto_case(integration: sqlite3.Row, alert_ids: list[int]) -> None:
 
 
 class acting_as:  # noqa: N801 - used as a context manager like a function
-    """Run case creation as a given member when no one is signed in (an integration acting on its rules)."""
+    """Run case creation as a checked member (auto_case_actor) when no one is signed in: an integration on its rules."""
 
-    def __init__(self, user_id: int):
-        self.user_id = user_id
+    def __init__(self, principal: dict[str, Any]):
+        self.principal = principal
 
     def __enter__(self):
         self.saved = getattr(g, "current_user", None)
-        row = (
-            get_db()
-            .execute(
-                "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, name AS account_name, name_ar, name_en, role, team, workspace_id, leaderboard_opt_in, is_active FROM users WHERE id = ?",
-                (self.user_id,),
-            )
-            .fetchone()
-        )
-        g.current_user = dict(row)
+        g.current_user = self.principal
         return self
 
     def __exit__(self, *_):
@@ -516,10 +575,11 @@ def list_alerts():
         values.append(severity)
     integration = request.args.get("integration_id", "")
     if integration:
-        if not integration.isdigit():
+        integration_id = ascii_integer(integration)
+        if integration_id is None:
             return error_response("INVALID_INTAKE_FILTER", "مرشح التكامل غير صالح", 422)
         clauses.append("a.integration_id = ?")
-        values.append(int(integration))
+        values.append(integration_id)
     query = (request.args.get("q") or "").strip()
     if len(query) > 200:
         return error_response("INVALID_INTAKE_FILTER", "نص البحث أطول من 200 محرف", 422)
@@ -541,8 +601,8 @@ def list_alerts():
         except ValueError:
             return error_response("INVALID_INTAKE_FILTER", "مرشح الوقت غير صالح", 422)
         clauses.append("a.last_seen >= ?")
-    page = request.args.get("page", "1")
-    number = int(page) if page.isdigit() and 1 <= int(page) <= 100000 else 1
+    page = ascii_integer(request.args.get("page", "1"), 6)
+    number = page if page is not None and 1 <= page <= 100000 else 1
     where = " AND ".join(clauses)
     total = get_db().execute(f"SELECT COUNT(*) FROM intake_alerts a WHERE {where}", values).fetchone()[0]
     rows = (
@@ -656,7 +716,7 @@ def _attach(case_id: int, row: sqlite3.Row, *, detection: bool) -> int:
     return evidence_id
 
 
-def create_case_from_alert(row: sqlite3.Row, *, title: str | None = None, assignee: int | None = None):
+def create_case_from_alert(row: sqlite3.Row, *, title: str | None = None, assignee: int | None = None, claimant: int | None = None):
     from ..cases import _create_case
 
     integration = get_db().execute("SELECT name, kind FROM intake_integrations WHERE id = ?", (row["integration_id"],)).fetchone()
@@ -671,7 +731,9 @@ def create_case_from_alert(row: sqlite3.Row, *, title: str | None = None, assign
     detailed = get_db().execute(f"{ALERT_SELECT} WHERE a.id = ?", (row["id"],)).fetchone()
 
     def link(case_id: int) -> None:
-        _close_alert(row["id"], "UPDATE intake_alerts SET status = 'linked', case_id = ?, updated_at = ? WHERE id = ?", (case_id, iso_now(), row["id"]))
+        _close_alert(
+            row["id"], "UPDATE intake_alerts SET status = 'linked', case_id = ?, updated_at = ? WHERE id = ?", (case_id, iso_now(), row["id"]), claimant
+        )
         _attach(case_id, detailed, detection=True)
         from ..ai_triage import carry_to_case
 
@@ -682,6 +744,8 @@ def create_case_from_alert(row: sqlite3.Row, *, title: str | None = None, assign
         response = _create_case(data, then=link)
     except AlertClosed:
         return _closed()
+    except AlertClaimed:
+        return _claimed()
     body, status = (response[0], response[1]) if isinstance(response, tuple) else (response, response.status_code)
     if status != 201:
         return response
@@ -692,13 +756,40 @@ class AlertClosed(Exception):
     """The alert was linked or dismissed by someone else after it was read; the surrounding transaction rolls back."""
 
 
-def _close_alert(alert_id: int, statement: str, values: tuple[Any, ...]) -> None:
-    if get_db().execute(statement + " AND status IN ('new', 'triaging')", values).rowcount != 1:
+class AlertClaimed(Exception):
+    """A colleague took the alert for triage after it was read; the surrounding transaction rolls back."""
+
+
+def _close_alert(alert_id: int, statement: str, values: tuple[Any, ...], claimant: int | None = None) -> None:
+    """Write the alert's outcome only while it is still open and, when ``claimant`` is given (anyone but a manager),
+    only while nobody else holds it: the check and the write are one statement inside the caller's transaction."""
+    guard, parameters = " AND status IN ('new', 'triaging')", values
+    if claimant is not None:
+        guard, parameters = guard + " AND (claimed_by IS NULL OR claimed_by = ?)", (*values, claimant)
+    if get_db().execute(statement + guard, parameters).rowcount != 1:
+        current = get_db().execute("SELECT status FROM intake_alerts WHERE id = ?", (alert_id,)).fetchone()
+        if claimant is not None and current is not None and current["status"] in {"new", "triaging"}:
+            raise AlertClaimed
         raise AlertClosed
 
 
 def _closed():
     return error_response("INTAKE_ALERT_CLOSED", "التنبيه مربوط بقضية أو مستبعد مسبقًا", 409)
+
+
+def _claimed():
+    return error_response("INTAKE_ALERT_CLAIMED", "يتولى زميل فرز هذا التنبيه", 409)
+
+
+def _claimant(row: sqlite3.Row | None = None):
+    """Who must hold the alert for this person to act on it (case, link, dismiss, release): None for a manager, who may
+    act on any alert, else the person's own id. With ``row``, also the refusal when a colleague holds it already."""
+    user = current_user() or {}
+    if user.get("role") in MANAGER_ROLES:
+        return None, None
+    if row is not None and row["claimed_by"] not in {None, user["id"]}:
+        return int(user["id"]), _claimed()
+    return int(user["id"]), None
 
 
 def _open(alert_id: int):
@@ -718,6 +809,9 @@ def alert_to_case(alert_id: int):
     row, refusal = _open(alert_id)
     if refusal is not None:
         return refusal
+    claimant, refusal = _claimant(row)
+    if refusal is not None:
+        return refusal
     data = request.get_json(silent=True) or {}
     if (
         not isinstance(data, dict)
@@ -725,7 +819,7 @@ def alert_to_case(alert_id: int):
         or ("title" in data and not (isinstance(data["title"], str) and 3 <= len(data["title"].strip()) <= 255))
     ):
         return error_response("INVALID_INTAKE_ACTION", "عنوان القضية من 3 إلى 255 محرفًا", 422)
-    return create_case_from_alert(row, title=data.get("title"))
+    return create_case_from_alert(row, title=data.get("title"), claimant=claimant)
 
 
 @intake_api.post("/api/intake/alerts/<int:alert_id>/link")
@@ -738,20 +832,28 @@ def alert_to_existing_case(alert_id: int):
     row, refusal = _open(alert_id)
     if refusal is not None:
         return refusal
+    claimant, refusal = _claimant(row)
+    if refusal is not None:
+        return refusal
     data = request.get_json(silent=True)
     case_id = data.get("case_id") if isinstance(data, dict) else None
     case = _case_row(case_id) if type(case_id) is int and 1 <= case_id <= 9223372036854775807 else None
     if case is None:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] == "closed":
+    # Linking adds evidence, so the evidence rule decides (socify.case_states): a false positive may still take it.
+    if case["status"] in EVIDENCE_LOCKED:
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق القضية", 409)
     try:
         with transaction():
-            _close_alert(alert_id, "UPDATE intake_alerts SET status = 'linked', case_id = ?, updated_at = ? WHERE id = ?", (case_id, iso_now(), alert_id))
+            _close_alert(
+                alert_id, "UPDATE intake_alerts SET status = 'linked', case_id = ?, updated_at = ? WHERE id = ?", (case_id, iso_now(), alert_id), claimant
+            )
             evidence_id = _attach(int(case["id"]), row, detection=False)
             record_audit(get_db(), "link_intake_alert", "case", case_id, details={"intake_alert_id": alert_id, "evidence_id": evidence_id})
     except AlertClosed:
         return _closed()
+    except AlertClaimed:
+        return _claimed()
     return jsonify({"case_id": case_id, "alert_id": alert_id, "evidence_id": evidence_id})
 
 
@@ -761,6 +863,9 @@ def dismiss_alert(alert_id: int):
     row, refusal = _open(alert_id)
     if refusal is not None:
         return refusal
+    claimant, refusal = _claimant(row)
+    if refusal is not None:
+        return refusal
     data = request.get_json(silent=True)
     reason = text(data.get("reason"), 500) if isinstance(data, dict) else None
     if not reason or len(reason) < 5:
@@ -768,11 +873,16 @@ def dismiss_alert(alert_id: int):
     try:
         with transaction():
             _close_alert(
-                alert_id, "UPDATE intake_alerts SET status = 'dismissed', dismissed_reason = ?, updated_at = ? WHERE id = ?", (reason, iso_now(), alert_id)
+                alert_id,
+                "UPDATE intake_alerts SET status = 'dismissed', dismissed_reason = ?, updated_at = ? WHERE id = ?",
+                (reason, iso_now(), alert_id),
+                claimant,
             )
             record_audit(get_db(), "dismiss", "intake_alert", alert_id, details={"reason": reason})
     except AlertClosed:
         return _closed()
+    except AlertClaimed:
+        return _claimed()
     return jsonify({"alert_id": alert_id, "status": "dismissed"})
 
 
@@ -823,14 +933,30 @@ def release_alert(alert_id: int):
     if refusal is not None:
         return refusal
     user = current_user() or {}
-    if row["claimed_by"] != user["id"] and user.get("role") not in MANAGER_ROLES:
-        return error_response("INTAKE_ALERT_CLAIMED", "يتولى زميل فرز هذا التنبيه", 409)
-    try:
-        with transaction():
-            _close_alert(
-                alert_id, "UPDATE intake_alerts SET status = 'new', claimed_by = NULL, claimed_at = NULL, updated_at = ? WHERE id = ?", (iso_now(), alert_id)
+    manager = user.get("role") in MANAGER_ROLES
+    if row["claimed_by"] != user["id"] and not manager:
+        return _claimed()
+    with transaction():
+        # Read and written in one write transaction, written only if the holder is still the one read (as in claiming):
+        # a release can never wipe a manager's takeover made a moment earlier.
+        current = (
+            get_db().execute("SELECT status, claimed_by FROM intake_alerts WHERE id = ? AND workspace_id = ?", (alert_id, int(user["workspace_id"]))).fetchone()
+        )
+        if current is None or current["status"] not in {"new", "triaging"}:
+            return _closed()
+        previous = current["claimed_by"]
+        if previous != user["id"] and not manager:
+            return _claimed()
+        changed = (
+            get_db()
+            .execute(
+                "UPDATE intake_alerts SET status = 'new', claimed_by = NULL, claimed_at = NULL, updated_at = ? "
+                "WHERE id = ? AND workspace_id = ? AND status IN ('new', 'triaging') AND claimed_by IS ?",
+                (iso_now(), alert_id, int(user["workspace_id"]), previous),
             )
-            record_audit(get_db(), "release", "intake_alert", alert_id, details={"previous": row["claimed_by"]})
-    except AlertClosed:
-        return _closed()
+            .rowcount
+        )
+        if changed != 1:
+            return _claimed()
+        record_audit(get_db(), "release", "intake_alert", alert_id, details={"previous": previous})
     return jsonify(_alert_view(_alert(alert_id) or row))

@@ -14,6 +14,7 @@ from typing import Any
 
 from flask import Blueprint, jsonify, request
 
+from .case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
 from .db import get_db, transaction
 from .operational import case_scope
 from .security import current_user, error_response, has_permission, login_required
@@ -178,7 +179,7 @@ def case_transition(case: sqlite3.Row, target: str, actor: int | None) -> None:
     workspace = int(case["workspace_id"])
     if target == "awaiting_review":
         notify(None, "review_requested", workspace=workspace, case_id=int(case["id"]), actor=actor, permission="reports.approve")
-    elif case["status"] == "awaiting_review" and target not in {"closed", "cancelled"}:
+    elif case["status"] == "awaiting_review" and target not in NO_NEW_WORK:
         notify(case_people(int(case["id"])), "case_returned", workspace=workspace, case_id=int(case["id"]), actor=actor)
 
 
@@ -194,7 +195,7 @@ def check_sla_deadlines(now=None) -> int:
     rows = (
         get_db()
         .execute(
-            """SELECT * FROM incident_cases WHERE archived_at IS NULL AND status NOT IN ('closed', 'cancelled')
+            f"""SELECT * FROM incident_cases WHERE archived_at IS NULL AND status NOT IN {SQL_NO_NEW_WORK}
         AND sla_due_at IS NOT NULL AND sla_paused_at IS NULL ORDER BY id"""
         )
         .fetchall()

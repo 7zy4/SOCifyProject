@@ -26,7 +26,7 @@ from .security import (
     workspace_id,
 )
 from .timeutils import iso_now
-from .validation import ValidationError, public_error_message
+from .validation import ValidationError, ascii_integer, public_error_message
 
 sources_api = Blueprint("sources", __name__)
 
@@ -582,7 +582,7 @@ def source_webhook_ingest(source_id: int):
     target_case = row["default_case_id"]
     query_case = request.args.get("case_id")
     if query_case:
-        if len(query_case) > 19 or not query_case.isdecimal():
+        if ascii_integer(query_case) is None:
             return error_response("INVALID_CASE", "معرف القضية غير صالح", 422)
         if target_case is None or int(query_case) != target_case:
             return error_response("SOURCE_CASE_MISMATCH", "مفتاح المصدر لا يخول الإرسال إلى هذه القضية", 403)

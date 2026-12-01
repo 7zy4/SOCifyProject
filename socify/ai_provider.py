@@ -20,6 +20,7 @@ import socket
 from typing import Any
 from urllib.parse import urlsplit
 
+from .outbound import ExternalTarget, pinned_connection
 from .triage_knowledge import static_risk
 from .validation import TECHNIQUE_IN_TEXT
 
@@ -79,13 +80,17 @@ def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
     if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.password:
         raise ProviderError("AI_ENDPOINT_INVALID")
     port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    # The name is resolved once. The addresses checked as local are the ones the connection uses (outbound pins them),
+    # so a DNS answer that changes between the check and the connection cannot send case data elsewhere.
+    try:
+        addresses = tuple(socket.getaddrinfo(endpoint.hostname, port, type=socket.SOCK_STREAM))
+    except OSError as exc:
+        raise ProviderError("AI_ENDPOINT_UNRESOLVED") from exc
+    if not addresses:
+        raise ProviderError("AI_ENDPOINT_UNRESOLVED")
     if not config.get("AI_ALLOW_REMOTE"):
-        try:
-            addresses = {info[4][0] for info in socket.getaddrinfo(endpoint.hostname, port, type=socket.SOCK_STREAM)}
-        except OSError as exc:
-            raise ProviderError("AI_ENDPOINT_UNRESOLVED") from exc
         for address in addresses:
-            ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+            ip = ipaddress.ip_address(str(address[4][0]).split("%", 1)[0])
             if not (ip.is_private or ip.is_loopback or ip.is_link_local):
                 raise ProviderError("AI_ENDPOINT_NOT_LOCAL")
     body = json.dumps(
@@ -105,11 +110,9 @@ def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
     if config.get("AI_API_KEY"):
         headers["Authorization"] = f"Bearer {config['AI_API_KEY']}"
     timeout = float(config.get("AI_TIMEOUT_SECONDS") or 90)
-    connection: http.client.HTTPConnection
-    if endpoint.scheme == "https":
-        connection = http.client.HTTPSConnection(endpoint.hostname, port, timeout=timeout)
-    else:
-        connection = http.client.HTTPConnection(endpoint.hostname, port, timeout=timeout)
+    target = ExternalTarget(endpoint.hostname, port, path, addresses)
+    # TLS still checks the certificate against the host name; one deadline covers the whole exchange.
+    connection = pinned_connection(target, endpoint.scheme, timeout)
     try:
         connection.request("POST", path, body=body, headers=headers)
         response = connection.getresponse()

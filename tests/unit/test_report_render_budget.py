@@ -234,10 +234,7 @@ def test_the_analysis_service_prepares_and_stops_report_processes(monkeypatch):
     assert source.index("clear_scratch(scratch_roots)\n                        waiting = prepared_report_process()") > 0
 
 
-@pytest.mark.parametrize(
-    ("value", "timeout", "cpu"),
-    [(None, 50, 40), ("120", 120, 120), ("14", 50, 40), ("601", 50, 40), ("abc", 50, 40), ("20", 20, 20), ("600", 600, 600)],
-)
+@pytest.mark.parametrize(("value", "timeout", "cpu"), [(None, 50, 40), ("120", 120, 120), ("20", 20, 20), ("600", 600, 600)])
 def test_budgets_are_configurable_within_bounds(monkeypatch, value, timeout, cpu):
     for name in ("SOCIFY_ANALYSIS_TIMEOUT_SECONDS", "SOCIFY_ANALYSIS_CPU_SECONDS"):
         if value is None:
@@ -248,6 +245,19 @@ def test_budgets_are_configurable_within_bounds(monkeypatch, value, timeout, cpu
     assert analysis_limit("SOCIFY_ANALYSIS_CPU_SECONDS") == cpu
     # The sandboxed process reads the CPU budget the coordinator passes it, with the same bounds.
     assert analysis_sandbox.cpu_budget() == cpu
+
+
+@pytest.mark.parametrize("value", ["14", "601", "abc", "1e3", "٣٠"])
+def test_a_budget_outside_its_bounds_stops_the_analysis_service_naming_it(monkeypatch, value):
+    """A typo once fell back to the default in silence; now it stops start-up."""
+    monkeypatch.setenv("SOCIFY_ANALYSIS_TIMEOUT_SECONDS", value)
+    with pytest.raises(RuntimeError, match="SOCIFY_ANALYSIS_TIMEOUT_SECONDS"):
+        report_timeout()
+    service = (ROOT / "scripts" / "run_analysis_service.py").read_text(encoding="utf-8")
+    assert service.index("analysis_limit(name)") < service.index("scratch_roots = verify_container()")
+    # The sandboxed process itself only ever receives a value the coordinator checked; it keeps its own default.
+    monkeypatch.setenv("SOCIFY_ANALYSIS_CPU_SECONDS", value)
+    assert analysis_sandbox.cpu_budget() == 40
 
 
 def test_the_sandbox_receives_the_cpu_budget_in_its_minimal_environment():

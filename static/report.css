@@ -9,6 +9,9 @@ html[lang="en"] { line-height: 1.55; }
 body { max-width: 595pt; margin: 24pt auto; padding: 36pt 40pt; background: #FFFFFF; border: 1pt solid var(--line-soft); border-radius: 4pt; overflow-wrap: anywhere; }
 h1, h2, h3 { font-family: "Kufam", "IBM Plex Sans Arabic", sans-serif; font-weight: 700; line-height: 1.45; color: var(--paper-text); margin: 0 0 10pt; letter-spacing: 0; }
 h1 { font-size: 20pt; }
+/* Kufam is an Arabic display face: its Latin letters (a case reference such as INV-042 inside an Arabic title) are
+   drawn by the text face, whose Latin is complete, at the heading's own weight. */
+h1 bdi[dir="ltr"], h2 bdi[dir="ltr"], h3 bdi[dir="ltr"] { font-family: "IBM Plex Sans Arabic", sans-serif; }
 h2 { font-size: 14pt; margin-block-start: 20pt; padding-block-end: 6pt; border-block-end: 1pt solid var(--line); break-after: avoid; }
 h3 { font-size: 12pt; }
 p { margin: 0 0 10pt; }

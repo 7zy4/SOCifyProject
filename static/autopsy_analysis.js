@@ -234,7 +234,7 @@ window.SOCifyAutopsy.analysis = async (caseId) => {
       jobViews.get(row.id)?.replaceChildren(autopsySampleJob(caseId,job));
       autopsyModal(SOCifyLocale.text("التحليل المحلي"),autopsySampleJob(caseId,job));
     } catch (error) { handleError(error); }
-  }) : "—" }, { label: SOCifyLocale.text("الأصل المحجور"), value: (row) => permission("samples.download") ? linkedButton(SOCifyLocale.text("تنزيل ثنائي للمتخصص المصرح"), `/api/cases/${caseId}/samples/${row.id}/download`) : SOCifyLocale.text("تنزيل الأصل مقيد بدور مستقل") }], samples.items));
+  }) : "—" }, { label: SOCifyLocale.text("الأصل المحجور"), value: (row) => permission("samples.download") ? node("span", { class: "cell-title" }, [linkedButton(SOCifyLocale.text("تنزيل أرشيف محمي"), `/api/cases/${caseId}/samples/${row.id}/download`), node("small", { class: "cell-meta" }, metaPair(SOCifyLocale.text("كلمة مرور الأرشيف"), node("bdi", { dir: "ltr", text: "infected" })))]) : SOCifyLocale.text("تنزيل الأصل مقيد بدور مستقل") }], samples.items));
   root.append(panel(SOCifyLocale.text("العينات والتحليل الساكن"), body, true));
   if (autopsy.current.can_update && autopsy.current.status !== "closed") {
     const choices = [...samples.items.map((sample) => ({ value: `sample_id:${sample.id}`, label: SOCifyLocale.template`عينة: ${sample.filename} | ${sample.sha256}` })), ...indicators.filter((item) => item.payload.type === "sha256").map((item) => ({ value: `indicator_id:${item.id}`, label: SOCifyLocale.template`مؤشر SHA-256: ${item.payload.value}` }))];

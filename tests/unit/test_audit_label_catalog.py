@@ -66,6 +66,10 @@ EXTRA_DETAIL_KEYS = {
     "open_assignments",
     "open_corrective",
     "open_escalations",
+    # socify.mssp.revoke (invitations a linked account left) and socify.auth.revoke_session (whose session ended).
+    "invitations_withdrawn",
+    "session_user_id",
+    "linked",
 }
 # Enumerated detail values the audit page shows as words.
 DETAIL_VALUES = {"client", "provider", "approved", "accepted", "dismissed", "rejected", "success", "denied", "failure", "error"}

@@ -9,6 +9,16 @@ TECHNIQUE_ID = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")
 TECHNIQUE_IN_TEXT = re.compile(r"\bT[0-9]{4}(?:\.[0-9]{3})?\b")
 
 
+def ascii_integer(value: object, digits: int = 19) -> int | None:
+    """``value`` as a non-negative integer when it is text of 1 to ``digits`` ASCII digits, else None.
+
+    Request text is checked against [0-9] only: str.isdigit() and str.isdecimal() also accept superscripts and other
+    scripts' digits, and int() then either fails on them (an unhandled error) or silently reads them."""
+    if not isinstance(value, str) or not re.fullmatch(rf"[0-9]{{1,{int(digits)}}}", value):
+        return None
+    return int(value)
+
+
 class ValidationError(ValueError):
     def __init__(self, message: str):
         super().__init__(message)

@@ -2,6 +2,7 @@ import ctypes
 import errno
 import json
 import os
+import re
 import sys
 import sysconfig
 from pathlib import Path
@@ -108,6 +109,27 @@ def restrict_filesystem(directory: Path) -> int:
     return abi
 
 
+# Syscalls the filter must name: if libseccomp cannot resolve one, the boundary is incomplete and the sandbox refuses
+# to start rather than run without it.
+REQUIRED_DENIALS = frozenset(
+    {
+        "fchmodat2",
+        "io_uring_setup",
+        "pidfd_getfd",
+        "process_vm_readv",
+        "process_vm_writev",
+        "fsopen",
+        "fsconfig",
+        "fsmount",
+        "fspick",
+        "move_mount",
+        "open_tree",
+        "mount_setattr",
+        "personality",
+    }
+)
+
+
 def restrict_syscalls() -> None:
     library = ctypes.CDLL("libseccomp.so.2", use_errno=True)
     library.seccomp_init.argtypes = [ctypes.c_uint32]
@@ -151,6 +173,15 @@ def restrict_syscalls() -> None:
         "setns",
         "mount",
         "umount2",
+        # The newer mount API and execution-domain changes: nothing the renderer needs, and each a way around the rest.
+        "fsopen",
+        "fsconfig",
+        "fsmount",
+        "fspick",
+        "move_mount",
+        "open_tree",
+        "mount_setattr",
+        "personality",
         "pivot_root",
         "chroot",
         "bpf",
@@ -196,7 +227,7 @@ def restrict_syscalls() -> None:
     try:
         for name in denied:
             identifier = library.seccomp_syscall_resolve_name(name.encode())
-            if identifier < 0 and name in {"fchmodat2", "io_uring_setup", "pidfd_getfd", "process_vm_readv", "process_vm_writev"}:
+            if identifier < 0 and name in REQUIRED_DENIALS:
                 raise RuntimeError("libseccomp cannot resolve a required security boundary syscall")
             if identifier >= 0 and library.seccomp_rule_add(context, 0x00050000 | errno.EPERM, identifier, 0) != 0:
                 raise RuntimeError("Unable to install a required syscall rule")
@@ -215,10 +246,8 @@ def restrict_syscalls() -> None:
 
 def cpu_budget() -> int:
     """CPU seconds for this process: SOCIFY_ANALYSIS_CPU_SECONDS as the coordinator passed it, within 15 to 600, else 40."""
-    try:
-        value = int(os.environ.get("SOCIFY_ANALYSIS_CPU_SECONDS", "40"))
-    except ValueError:
-        return 40
+    raw = os.environ.get("SOCIFY_ANALYSIS_CPU_SECONDS", "40")
+    value = int(raw) if re.fullmatch(r"[0-9]{1,4}", raw) else 40
     return value if 15 <= value <= 600 else 40
 
 

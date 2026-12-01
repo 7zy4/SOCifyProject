@@ -8,6 +8,7 @@ from flask import Blueprint, jsonify, request
 
 from .audit import record_audit
 from .autopsy_domain import canonical, custody, text_value, touch_case
+from .case_states import NO_NEW_WORK
 from .cases import _case_row
 from .db import get_db, inserted_id, transaction
 from .detection import evaluate_rules
@@ -305,7 +306,7 @@ def run_detection_job(job):
         if not current_job_claim(job):
             raise JobClaimLostError("Detection claim is no longer current")
         case = get_db().execute("SELECT * FROM incident_cases WHERE id=?", (job["case_id"],)).fetchone()
-        if not job_authorized(job) or case["status"] in {"closed", "cancelled"} or case["version"] != parameters["case_version"]:
+        if not job_authorized(job) or case["status"] in NO_NEW_WORK or case["version"] != parameters["case_version"]:
             raise PermissionError("Detection scope changed before execution")
         events = (
             get_db()
