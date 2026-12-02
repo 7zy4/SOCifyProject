@@ -38,7 +38,7 @@ SOCify ships no data from these services. When a team enables one, lookups use t
 
 ## python-evtx fixture
 
-`fixtures/windows/sysmon-sample.evtx.b64` is derived from `tests/data/issue_38.evtx` in `williballenthin/python-evtx`, distributed under the Apache License 2.0. The fixture is used solely to verify defensive parsing.
+`tests/fixtures/windows/sysmon-sample.evtx.b64` is derived from `tests/data/issue_38.evtx` in `williballenthin/python-evtx`, distributed under the Apache License 2.0. The fixture is used solely to verify defensive parsing.
 
 ## Python dependencies
 

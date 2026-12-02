@@ -758,8 +758,8 @@ def brand_cover(payload, cover):
     logo = brand.get("logo")
     image = f'<img class="report-logo" src="{logo}" alt="{name}">' if isinstance(logo, str) and LOGO_URL.fullmatch(logo) else ""
     cover = cover.replace(
-        '<p class="report-wordmark" lang="en" dir="ltr">SOCify</p>',
-        f'<div class="report-brand">{image}<p class="report-wordmark" dir="auto">{name}</p></div>',
+        '<p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p>',
+        f'<div class="report-brand">{image}<p class="report-wordmark" translate="no"><bdi dir="auto">{name}</bdi></p></div>',
         1,
     )
     accent = brand.get("accent")
@@ -892,13 +892,15 @@ def _regulatory_html(payload, model, print_fonts) -> str:
         else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة."
     )
     cover = (
-        f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p class="report-type">{html.escape(template_title(template, language))}</p>'
+        f'<header class="report-cover"><p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p><p class="report-type">{html.escape(template_title(template, language))}</p>'
         f'<h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1>{cover_meta(case["reference"], revision)}</header>'
         f'<p class="report-note">{html.escape(note)}</p>'
     )
     cover, footer = brand_cover(payload, cover)
     heading, explanation = verification_text(language)
-    verification = f'<section class="report-verification"><h2>{heading}</h2><p>{html.escape(explanation)}</p><code>SHA-256: {digest}</code></section>'
+    verification = (
+        f'<section class="report-verification"><h2>{directional_html(heading)}</h2><p>{html.escape(explanation)}</p><code>SHA-256: {digest}</code></section>'
+    )
     style = report_style(print_fonts) + REGULATORY_STYLE
     direction = "ltr" if english else "rtl"
     return (
@@ -953,7 +955,7 @@ def _render_html(payload, model, print_fonts) -> str:
         primary, secondary = say(REDACTED_TITLE, language), None
     title_class = ' class="report-title-long"' if len(primary) > 100 else ""
     other = ("ar", "rtl") if english else ("en", "ltr")
-    second_title = f'<p class="report-title-en" lang="{other[0]}" dir="{other[1]}">{html.escape(secondary)}</p>' if secondary else ""
+    second_title = f'<p class="report-title-en"><bdi lang="{other[0]}" dir="{other[1]}">{html.escape(secondary)}</bdi></p>' if secondary else ""
     subtitle = "Security incident triage and rapid investigation report" if english else "تقرير فرز وتحقيق سريع في حادثة أمنية"
     revision = f"Revision {payload['revision']}" if english else f"الإصدار {payload['revision']}"
     note = (
@@ -961,9 +963,9 @@ def _render_html(payload, model, print_fonts) -> str:
         if english
         else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF."
     )
-    cover = f'<header class="report-cover"><p class="report-wordmark" lang="en" dir="ltr">SOCify</p><p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}{cover_meta(case["reference"], revision)}</header><p class="report-note">{html.escape(note)}</p><p dir="ltr">SHA-256: <bdi>{digest}</bdi></p>'
+    cover = f'<header class="report-cover"><p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p><p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}{cover_meta(case["reference"], revision)}</header><p class="report-note">{html.escape(note)}</p><p class="report-digest"><bdi dir="ltr">SHA-256: {digest}</bdi></p>'
     contents = ("Report sections", "Contents") if language == "en" else ("أقسام التقرير", "محتويات التقرير")
-    navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{contents[1]}</h2><ul>' + "".join(outline) + "</ul></nav>"
+    navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{directional_html(contents[1])}</h2><ul>' + "".join(outline) + "</ul></nav>"
     cover, footer = brand_cover(payload, cover)
     style = (
         report_style(print_fonts)

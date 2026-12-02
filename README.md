@@ -1,5 +1,7 @@
 <h1 align="center"><img src="docs/assets/brand-lockup.svg" width="308" alt="SOCify"></h1>
 
+<p align="center"><b>العربية</b> | <a href="README.en.md">English</a></p>
+
 <p align="center">
   <a href="https://github.com/7zy4/SOCifyProject/actions/workflows/enterprise-quality.yml"><img alt="Quality gates" src="https://img.shields.io/github/actions/workflow/status/7zy4/SOCifyProject/enterprise-quality.yml?branch=final&label=quality%20gates&logo=githubactions&logoColor=white"></a>
   <a href="https://github.com/7zy4/SOCifyProject/security/code-scanning"><img alt="CodeQL" src="https://img.shields.io/github/actions/workflow/status/7zy4/SOCifyProject/github-code-scanning%2Fcodeql?branch=final&label=CodeQL&logo=github&logoColor=white"></a>
@@ -84,7 +86,7 @@
 - **فرق مراكز العمليات والاستجابة للحوادث الصغيرة والمتوسطة** التي توثّق تحقيقاتها في جداول وملفات Word، وتريد مكانًا واحدًا من السجل الخام حتى التقرير المعتمد.
 - **الجهات التي يجب أن تبقى بياناتها داخلها**، كالجهات الحكومية والقطاعات المنظمة: تعمل على خادم الفريق، والأدلة مشفّرة، والتحليل معزول، ولا يُرسل شيء إلى خدمة خارجية افتراضيًا.
 - **الفرق العربية**: الواجهة والتقارير بالعربية أصلًا، وبالإنجليزية بجانبها.
-- **التدريب والجامعات**: بيئة عرض جاهزة في Codespaces وعينات سجلات في `fixtures/import`.
+- **التدريب والجامعات**: بيئة عرض جاهزة في Codespaces ببيانات اصطناعية تُنشأ عند تشغيلها.
 
 ما تحافظ عليه المنصة:
 
@@ -106,47 +108,68 @@
 
 ```text
 browser ──► ingress ──► socify ──► analysis
-                           │
-              ┌────────────┴────────────┐
-              ▼                         ▼
-         socify-data              socify-outbox ──► egress ──► allow-listed HTTPS, SMTP
-              ▲
+                          │
+              ┌───────────┴───────────┐
+              ▼                       ▼
+         socify-data            socify-outbox
+              ▲                       │
+              │                       ▼
+              │                    egress ──► allow-listed HTTPS, SMTP
               │
- import-worker · autopsy-worker · backup · ai-worker ──► local model server
+import-worker · autopsy-worker · backup · ai-worker ──► local model server
 ```
 
 </div>
 
-- `ingress` مدخل NGINX ينشر المنفذ على loopback وحده، و`socify` يقدم الواجهة وAPI عبر Gunicorn على شبكة داخلية بلا خروج إلى الإنترنت.
-- `analysis` يفحص الملفات ويخرج المستندات بلا شبكة ولا قاعدة ولا مفاتيح التطبيق، والعمال `import-worker` و`autopsy-worker` و`backup` بلا شبكة أصلًا.
-- `ai-worker` و`egress` معطّلان افتراضيًا: الأول يصل إلى شبكة خادم النموذج وحدها، والثاني الخدمة الوحيدة المتصلة بالإنترنت، ويسلّم ما في صندوق الإرسال إلى مضيفات قائمة السماح.
-- كل خدمة بنظام ملفات للقراءة فقط ودون صلاحيات نظام (`cap_drop: ALL` و`no-new-privileges`). التفاصيل في [دليل التشغيل](docs/operations.md#docker-compose) و[نموذج التهديد](docs/threat-model.md).
+| الخدمة | الدور والعزل |
+|---|---|
+| `ingress` | مدخل NGINX ينشر المنفذ على loopback وحده |
+| `socify` | يقدم الواجهة وAPI عبر Gunicorn على شبكة داخلية بلا خروج إلى الإنترنت |
+| `analysis` | يفحص الملفات ويخرج المستندات بلا شبكة ولا قاعدة ولا مفاتيح التطبيق |
+| `import-worker` | يعالج الاستيرادات بلا شبكة |
+| `autopsy-worker` | يدير التحليل والتقارير عبر خدمة التحليل، بلا شبكة |
+| `backup` | نسخ احتياطي مجدول للقاعدة، بلا شبكة ولا مفتاح اعتماد |
+| `ai-worker` | معطّل افتراضيًا، ويصل إلى شبكة خادم النموذج وحدها |
+| `egress` | معطّل افتراضيًا، وهو الخدمة الوحيدة المتصلة بالإنترنت: يسلّم ما في صندوق الإرسال إلى مضيفات قائمة السماح |
+
+كل خدمة بنظام ملفات للقراءة فقط ودون صلاحيات نظام (`cap_drop: ALL` و`no-new-privileges`). التفاصيل في [دليل التشغيل](docs/operations.md#docker-compose) و[نموذج التهديد](docs/threat-model.md).
 
 ## التشغيل
 
 يكفي [Docker](https://docs.docker.com/get-docker/) مع Compose: Docker Desktop على Windows وmacOS، أو Docker Engine على Linux. نفّذ الأوامر من مجلد المشروع.
 
-**1. أنشئ مفتاحي التشغيل** مرة واحدة. يُحفظان في ملف `.env` بجانب `docker-compose.yml`، ولا يُرفع هذا الملف إلى المستودع. الملف `.env.example` يعرض شكله ووضعي النقل.
+**1. أنشئ مفتاحي التشغيل** مرة واحدة. يُحفظان في ملف <code dir="ltr">.env</code> بجانب `docker-compose.yml`، ولا يُرفع هذا الملف إلى المستودع. الملف <code dir="ltr">.env.example</code> يعرض شكله ووضعي النقل.
 
 <div dir="ltr">
 
 PowerShell (Windows):
 
 ```powershell
-$k = { $b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_') }
-"SOCIFY_SECRET_KEY=$(& $k)`nSOCIFY_CREDENTIAL_KEY=$(& $k)`nSOCIFY_ALLOW_PLAIN_HTTP=1" | Out-File -Encoding ascii .env
+$k = {
+  $b = New-Object byte[] 48
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+  [Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_')
+}
+$lines = "SOCIFY_SECRET_KEY=$(& $k)",
+         "SOCIFY_CREDENTIAL_KEY=$(& $k)",
+         "SOCIFY_ALLOW_PLAIN_HTTP=1"
+($lines -join "`n") | Out-File -Encoding ascii .env
 ```
 
-Bash (Linux وmacOS):
+Bash (Linux, macOS):
 
 ```bash
 key() { openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n'; }
-printf 'SOCIFY_SECRET_KEY=%s\nSOCIFY_CREDENTIAL_KEY=%s\nSOCIFY_ALLOW_PLAIN_HTTP=1\n' "$(key)" "$(key)" > .env && chmod 600 .env
+{
+  printf 'SOCIFY_SECRET_KEY=%s\n' "$(key)"
+  printf 'SOCIFY_CREDENTIAL_KEY=%s\n' "$(key)"
+  printf 'SOCIFY_ALLOW_PLAIN_HTTP=1\n'
+} > .env && chmod 600 .env
 ```
 
 </div>
 
-> **مهم:** احتفظ بنسخة آمنة من `.env`. المفتاح الثاني يشفّر الأدلة والتقارير، ومن دونه لا يمكن فتحها.
+> **مهم:** احتفظ بنسخة آمنة من <code dir="ltr">.env</code>. المفتاح الثاني يشفّر الأدلة والتقارير، ومن دونه لا يمكن فتحها.
 >
 > السطر الثالث يسمح بـHTTP لأن المنصة تعمل على هذا الجهاز وحده (loopback)، ووضع الإنتاج لا يبدأ دون أحد وضعي النقل. قبل فتحها لمستخدمين آخرين احذف هذا السطر وضعها خلف وكيل TLS بـ`SOCIFY_HTTPS=1` و`SOCIFY_TRUSTED_HOSTS` كما في [خلف وكيل TLS](docs/operations.md#خلف-وكيل-tls).
 
@@ -170,18 +193,18 @@ docker compose exec socify python -m scripts.bootstrap_team --email you@example.
 
 </div>
 
-**4. افتح <http://127.0.0.1:5000>** وسجّل الدخول. أنشئ قضية، وارفع سجلاتها (في `fixtures/import` عينات جاهزة مثل `linux-auth.log`)، ثم راجع التنبيهات وأكمل التحقيق حتى اعتماد التقرير. يضيف المدير بقية الفريق بدعوات من صفحة الفريق.
+**4. افتح <http://127.0.0.1:5000>** وسجّل الدخول. أنشئ قضية، وارفع سجلاتها، ثم راجع التنبيهات وأكمل التحقيق حتى اعتماد التقرير. يضيف المدير بقية الفريق بدعوات من صفحة الفريق.
 
 | تريد أن | الأمر |
 |---|---|
 | توقف المنصة مع بقاء البيانات | `docker compose down` |
 | تحدّث إلى إصدار أحدث | تأكد من [نسخة احتياطية](docs/operations.md#النسخ-الاحتياطي) حديثة (خدمة `backup` تأخذ نسخة يومية، أو `docker compose exec backup python -m scripts.backup_scheduler --once`)، ثم `git pull` و`docker compose up -d --build` |
 | ترى حالة الخدمات | `docker compose ps` |
-| تفعّل الإرسال الخارجي (Webhooks والبريد) | اضبط الوجهات و`SOCIFY_EGRESS_ENABLED=1` في `.env` ([الإرسال الخارجي](docs/operations.md#الإرسال-الخارجي))، ثم `docker compose --profile egress up -d` |
+| تفعّل الإرسال الخارجي (Webhooks والبريد) | اضبط الوجهات و`SOCIFY_EGRESS_ENABLED=1` في <code dir="ltr">.env</code> ([الإرسال الخارجي](docs/operations.md#الإرسال-الخارجي))، ثم `docker compose --profile egress up -d` |
 
 - لا تستخدم `docker compose down -v`: الخيار يحذف حجم البيانات.
-- لتغيير المنفذ أضف `SOCIFY_HTTP_PORT` إلى `.env`، فتعمل المنصة على `127.0.0.1` بذلك المنفذ.
-- خدمة `backup` تأخذ نسخة يومية من القاعدة إلى حجم `socify-backups` وتبقي أحدث 14 نسخة؛ لتشفيرها أضف `SOCIFY_BACKUP_KEY` إلى `.env`، وانسخ الملفات خارج المضيف بانتظام.
+- لتغيير المنفذ أضف `SOCIFY_HTTP_PORT` إلى <code dir="ltr">.env</code>، فتعمل المنصة على `127.0.0.1` بذلك المنفذ.
+- خدمة `backup` تأخذ نسخة يومية من القاعدة إلى حجم `socify-backups` وتبقي أحدث 14 نسخة؛ لتشفيرها أضف `SOCIFY_BACKUP_KEY` إلى <code dir="ltr">.env</code>، وانسخ الملفات خارج المضيف بانتظام.
 - النسخ الاحتياطي والاستعادة وتدوير المفاتيح والنشر خلف HTTPS في [دليل التشغيل](docs/operations.md).
 - لتجربة المنصة ببيانات جاهزة دون تثبيت شيء، افتح Codespace من المستودع واتبع [دليل Codespaces](docs/codespaces.md#عرض-ببيانات-جاهزة).
 
@@ -198,7 +221,7 @@ docker compose exec socify python -m scripts.bootstrap_team --email you@example.
 
 ## الجودة والاختبارات
 
-في المشروع 3,631 اختبارًا آليًا: 1,040 اختبار متصفح يمر على الواجهة بالعربية والإنجليزية، و2,591 اختبارًا دونه منها 756 اختبار وحدة و1,198 اختبار تكامل و636 اختبار أمان. تعمل [بوابات الجودة](.github/workflows/enterprise-quality.yml) مع كل تحديث للكود:
+في المشروع 3,697 اختبارًا آليًا: 1,044 اختبار متصفح يمر على الواجهة بالعربية والإنجليزية، و2,653 اختبارًا دونه منها 799 اختبار وحدة و1,198 اختبار تكامل و655 اختبار أمان. تعمل [بوابات الجودة](.github/workflows/enterprise-quality.yml) مع كل تحديث للكود:
 
 - تنسيق الكود وفحصه (Ruff)، وفحص الأنواع (mypy)، وتغطية اختبار لا تقل عن 90%.
 - فحص أمني للكود (Bandit وCodeQL)، وفحص ثغرات التبعيات (pip-audit)، ومنع رفع الأسرار (detect-secrets)، وقائمة مكونات SBOM.
@@ -218,22 +241,23 @@ python -m venv .venv
 
 </div>
 
-على Windows استخدم `.venv\Scripts\` بدل `.venv/bin/`. اختبارات المتصفح تُشغَّل بـ`pytest -m e2e tests/e2e` بعد `python -m playwright install chromium` و`npm install --no-save axe-core@4.14.0`، وبعضها يحتاج خدمة التحليل المعزولة على Linux كما في CI.
+على Windows استخدم <code dir="ltr">.venv\\Scripts\\</code> بدل <code dir="ltr">.venv/bin/</code>. اختبارات المتصفح تُشغَّل بـ`pytest -m e2e tests/e2e` بعد `python -m playwright install chromium` و`npm install --no-save axe-core@4.14.0`، وبعضها يحتاج خدمة التحليل المعزولة على Linux كما في CI.
 
 أو شغّلها على Linux في حاويات كما في CI، من أي نظام فيه Docker: خدمة التحليل المعزولة في حاويتها، والاختبارات في حاوية ثانية بلا شبكة، بصور تُبنى مرة وتُعاد (Chromium وأدوات التقارير وaxe-core فيها مسبقًا)، وتُحذف الحاويات بعد كل تشغيل. التشغيل بالتوازي (`pytest-xdist`)، وكل عامل يفتح Chromium مرة واحدة ويعطي كل اختبار سياقًا معزولًا خاصًا به.
 
 <div dir="ltr">
 
 ```bash
-scripts/run_tests_docker.sh fast tests/integration/test_containment.py -x   # targeted
-scripts/run_tests_docker.sh unit                                            # every non-browser test, coverage >= 90 %
-scripts/run_tests_docker.sh e2e                                             # every browser test, 4 workers
-scripts/run_tests_docker.sh geometry                                        # the visual geometry gate
+# one file or test, stopping at the first failure
+scripts/run_tests_docker.sh fast tests/integration/test_containment.py -x
+scripts/run_tests_docker.sh unit      # every non-browser test, coverage >= 90 %
+scripts/run_tests_docker.sh e2e       # every browser test, 4 workers
+scripts/run_tests_docker.sh geometry  # the visual geometry gate
 ```
 
 </div>
 
-وعلى Windows: `.\scripts\run_tests_docker.ps1 unit` بالأوضاع نفسها.
+وعلى Windows: <code dir="ltr">.\\scripts\\run_tests_docker.ps1 unit</code> بالأوضاع نفسها.
 
 ## الأدلة
 
@@ -262,28 +286,27 @@ scripts/run_tests_docker.sh geometry                                        # th
 
 ## هيكل المشروع
 
-<div dir="ltr">
-
-```text
-SOCifyProject/
-├── socify/                 # التطبيق: الحسابات، الاستيراد، الكشف، التحقيق، التقارير
-├── templates/              # صفحات الواجهة
-├── static/                 # التنسيق والتفاعل والخطوط والهوية
-├── data/                   # كتالوج MITRE ATT&CK المحلي
-├── scripts/                # أوامر التشغيل: الحسابات، العمال، النسخ، الاستعادة، تدوير المفاتيح، العرض
-├── deploy/                 # إعداد مدخل NGINX
-├── docs/                   # أدلة الاستخدام والتشغيل والأمان ومواصفات API
-├── fixtures/               # عينات سجلات وملفات للتجربة
-├── tests/                  # اختبارات الوحدة والتكامل والأمان والمتصفح
-├── tools/                  # أدوات الجودة: تدقيق الهوية، قياس الأداء، توليد OpenAPI
-├── .github/workflows/      # بوابات الجودة ومراجعة التبعيات
-├── requirements*.txt       # تبعيات مقفلة بالبصمات
-├── app.py                  # نقطة دخول خدمة التطبيق
-├── Dockerfile              # صور التطبيق والتحليل والمدخل
-└── docker-compose.yml      # ربط الخدمات ومساحات التخزين
-```
-
-</div>
+| المسار | الدور |
+|---|---|
+| <code dir="ltr">socify/</code> | التطبيق: الحسابات والاستيراد والكشف والتحقيق والتقارير |
+| <code dir="ltr">templates/</code> | صفحات الواجهة |
+| <code dir="ltr">static/</code> | التنسيق والتفاعل والخطوط والهوية |
+| <code dir="ltr">data/</code> | كتالوج MITRE ATT&CK المحلي |
+| <code dir="ltr">scripts/</code> | أوامر الخدمات والمشغّل: الحسابات والعمال والنسخ والاستعادة وتدوير المفاتيح، ومشغّلات العرض وCodespaces للتطوير فقط |
+| <code dir="ltr">deploy/</code> | إعداد مدخل NGINX |
+| <code dir="ltr">docs/</code> | أدلة الاستخدام والتشغيل والأمان ومواصفات API |
+| <code dir="ltr">tests/</code> | اختبارات الوحدة والتكامل والأمان والمتصفح، وعيناتها في <code dir="ltr">tests/fixtures/</code> |
+| <code dir="ltr">tools/</code> | أدوات الجودة: تدقيق الهوية وقياس الأداء وتوليد OpenAPI |
+| <code dir="ltr">.github/</code> | بوابات الجودة وCodeQL وDependabot وقوالب البلاغات وطلبات الدمج |
+| <code dir="ltr">requirements\*.txt</code> | تبعيات مقفلة بالبصمات |
+| `app.py` | نقطة دخول خدمة التطبيق (Gunicorn) |
+| `run.py` | تشغيل محلي للتطوير، ويرفض وضع الإنتاج |
+| `Dockerfile` | صور الخدمات، وصور الاختبار الاختيارية |
+| `docker-compose.yml` | ربط الخدمات ومساحات التخزين |
+| <code dir="ltr">.env.example</code> | شكل ملف <code dir="ltr">.env</code> ووضعا النقل |
+| `CONTRIBUTING.md` | دليل المساهمة وما يجب أن يمر قبل طلب الدمج |
+| `SECURITY.md` | سياسة الإبلاغ عن الثغرات |
+| `CODE_OF_CONDUCT.md` | ميثاق سلوك المجتمع |
 
 ## الترخيص
 

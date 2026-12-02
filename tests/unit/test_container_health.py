@@ -44,6 +44,52 @@ def test_ingress_carries_the_health_check_script_and_nothing_else_from_the_appli
     assert {source for source, _ in copies} == {"deploy/nginx.conf", "scripts/healthcheck.py"}
 
 
+# Scripts for demonstrations, Codespaces, local development and the containerised test runner: never in an image.
+DEVELOPMENT_SCRIPTS = {
+    "local_services.py",
+    "prepare_codespace.py",
+    "prepare_demo.py",
+    "recover_demo.py",
+    "run_demo.py",
+    "run_tests_docker.ps1",
+    "run_tests_docker.sh",
+    "setup_devcontainer.sh",
+    "start_analysis.sh",
+    "start_codespace.py",
+    "start_demo.py",
+    "try_codespace.sh",
+    "try_demo.sh",
+}
+
+
+def _copied_sources(stage: str) -> list[str]:
+    sources = []
+    for line in re.findall(r"^COPY\s+(.+)$", re.sub(r"\\\n\s*", " ", _stages()[stage]), flags=re.M):
+        arguments = [argument for argument in line.split() if not argument.startswith("--")]
+        sources.extend(arguments[:-1])
+    return sources
+
+
+def test_service_images_carry_the_operator_scripts_and_no_demo_development_or_test_scripts():
+    sources = _copied_sources("app")
+    shipped = {Path(source).name for source in sources if source.startswith("scripts/")}
+    assert "scripts" not in sources and "run.py" not in sources
+    on_disk = {path.name for path in (ROOT / "scripts").iterdir() if path.is_file()}
+    assert not shipped & DEVELOPMENT_SCRIPTS
+    # A new script is either shipped by name or named here as development-only, never copied by accident.
+    assert shipped | DEVELOPMENT_SCRIPTS == on_disk
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    modules = set()
+    for service in compose["services"].values():
+        for command in (service.get("command") or [], (service.get("healthcheck") or {}).get("test") or []):
+            if "-m" in command:
+                modules.add(command[command.index("-m") + 1])
+    assert {module.removeprefix("scripts.") + ".py" for module in modules if module.startswith("scripts.")} <= shipped
+    for name in sorted(shipped):
+        imported = re.findall(r"^\s*(?:from|import) scripts\.(\w+)", (ROOT / "scripts" / name).read_text(encoding="utf-8"), flags=re.M)
+        assert {f"{module}.py" for module in imported} <= shipped, name
+
+
 def test_every_compose_service_reports_health():
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     unchecked = []

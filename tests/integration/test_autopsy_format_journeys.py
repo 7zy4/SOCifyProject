@@ -37,7 +37,7 @@ def test_real_case_parser_import_search_timeline_original_and_custody(autopsy_ca
 
 def test_real_evtx_case_roundtrip_keeps_binary_original_and_parsed_evidence(autopsy_case, client):
     base = f"/api/cases/{autopsy_case}"
-    content = base64.b64decode(Path("fixtures/windows/sysmon-sample.evtx.b64").read_bytes())
+    content = base64.b64decode(Path("tests/fixtures/windows/sysmon-sample.evtx.b64").read_bytes())
     result = client.post(base + "/imports", data={"file": (io.BytesIO(content), "retained.evtx"), "format": "evtx", "source_timezone": "UTC"})
     assert result.status_code == 201, result.json
     assert result.json["accepted"] > 0

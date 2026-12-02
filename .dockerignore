@@ -29,7 +29,6 @@ work
 # Dockerfile also copies an explicit list of folders; requirements-dev.txt stays in the context for the opt-in test
 # stages, which never become a service image.
 docs
-fixtures
 tools
 .devcontainer
 .secrets.baseline

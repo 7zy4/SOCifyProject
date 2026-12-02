@@ -11,7 +11,7 @@ code, .mono { font: inherit; font-size: 0.93em; font-variant-numeric: tabular-nu
 /* The toolbar is graphite in both themes, so it uses the brighter navy of the dark theme. */
 .print-toolbar { --primary-fill: #4F6FD1; --primary-hover: #4361C4; --on-primary: #FFFFFF; max-width: 1040px; margin: 0 auto 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 12px 10px 16px; background: var(--terminal-bg); color: var(--terminal-text); border-radius: 8px; }
 .toolbar-brand, .toolbar-actions, .brand-kicker { display: inline-flex; align-items: center; gap: 10px; }
-.toolbar-brand strong { font: 700 17px/1.2 var(--font-heading), sans-serif; }
+.toolbar-brand strong { font: 700 17px/1.2 var(--font-brand), sans-serif; }
 .toolbar-actions { flex-wrap: wrap; gap: 8px; }
 .print-toolbar button, .print-toolbar a { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 8px 16px; border: 1px solid var(--primary-fill); border-radius: 6px; background: var(--primary-fill); color: var(--on-primary); font: 600 14px/1.4 var(--font-body), sans-serif; cursor: pointer; text-decoration: none; }
 .print-toolbar button:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
@@ -21,7 +21,7 @@ code, .mono { font: inherit; font-size: 0.93em; font-variant-numeric: tabular-nu
 
 .report-sheet { max-width: 1040px; margin: 0 auto; background: #FFFFFF; border: 1px solid var(--line); border-radius: 8px; padding: 32px 36px; }
 .report-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; border-block-end: 1px solid var(--line); padding-block-end: 20px; margin-block-end: 24px; }
-.brand-kicker { color: var(--paper-text); font: 700 15px/1.2 var(--font-heading), sans-serif; }
+.brand-kicker { color: var(--paper-text); font: 700 15px/1.2 var(--font-brand), sans-serif; }
 .report-title { margin: 14px 0 0; font-size: 24px; line-height: 1.5; overflow-wrap: anywhere; }
 .report-title .mono { font: 600 17px/1.5 var(--font-body), sans-serif; color: var(--paper-muted); }
 
@@ -55,7 +55,7 @@ code, .mono { font: inherit; font-size: 0.93em; font-variant-numeric: tabular-nu
 .report-sheet > h3 { font-size: 15px; margin: 24px 0 10px; }
 
 .report-footer { margin-block-start: 32px; padding-block-start: 14px; border-block-start: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: 13px; color: var(--paper-muted); overflow-wrap: anywhere; }
-.report-footer span:first-child { font: 700 14px/1.4 var(--font-heading), sans-serif; color: var(--paper-text); }
+.report-footer span:first-child { font: 700 14px/1.4 var(--font-brand), sans-serif; color: var(--paper-text); }
 
 @media screen and (max-width: 700px) {
   body { padding: 12px; }

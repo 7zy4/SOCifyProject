@@ -15,7 +15,7 @@
   <div class="print-toolbar">
     <div class="toolbar-brand">
       <img src="{{ url_for('static', filename='brand-mark.svg') }}" width="22" height="22" alt="">
-      <span><strong dir="ltr">SOCify</strong></span>
+      <span><strong lang="en" dir="ltr" translate="no">SOCify</strong></span>
     </div>
     <div class="toolbar-actions">
       <button type="button" id="trigger-print-btn" data-ui-copy>طباعة التقرير / حفظ PDF</button>
@@ -25,7 +25,7 @@
   <main class="report-sheet">
     <header class="report-header">
       <div class="header-main">
-        <div class="brand-kicker"><img src="{{ url_for('static', filename='brand-mark.svg') }}" width="20" height="20" alt=""><span dir="ltr">SOCify</span></div>
+        <div class="brand-kicker"><img src="{{ url_for('static', filename='brand-mark.svg') }}" width="20" height="20" alt=""><span lang="en" dir="ltr" translate="no">SOCify</span></div>
         <h1 class="report-title"><span class="mono" dir="ltr">{{ cmeta["reference"] | dash }}</span> | {{ cmeta["title"] | dash }}</h1>
       </div>
       <div><span class="badge {{ status_tone }}" data-ui-copy>{{ status_label | dash }}</span></div>
@@ -74,7 +74,7 @@
     {%- for title, table in telemetry_sections %}<h2 class="section-title" data-ui-copy>{{ title }}</h2>{{ table }}{% endfor %}
 
     <footer class="report-footer">
-      <span dir="ltr">SOCify</span>
+      <span lang="en" dir="ltr" translate="no">SOCify</span>
       <span class="mono" dir="ltr">Case #{{ case_id }} | {{ cmeta["reference"] | dash }}</span>
     </footer>
   </main>

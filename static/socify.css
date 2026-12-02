@@ -56,7 +56,7 @@ time { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 .brand-mark-frame { stroke: currentColor; fill: none; }
 .brand-mark-cross { stroke: currentColor; }
 .brand-mark-core { fill: var(--primary-fill); }
-.brand-wordmark { font-family: var(--font-heading); font-size: 18px; font-weight: 700; line-height: 1; letter-spacing: 0; color: var(--text); }
+.brand-wordmark { font-family: var(--font-brand); font-size: 18px; font-weight: 700; line-height: 1; letter-spacing: 0; color: var(--text); }
 
 /* Shell: one surface. Sidebar is the deepest step, content sits on the page surface, a hairline joins them. */
 .autopsy-shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: 100dvh; background: var(--bg); }
@@ -800,6 +800,21 @@ details.performance-data { margin-block-start: 8px; }
   .assignment-table tr { display: grid; gap: 4px; padding: 12px 16px; border-block-end: 1px solid var(--line-soft); }
   .assignment-table td { padding: 0; border: 0; }
   .assignment-cell-label { display: block; color: var(--faint); font-size: 12px; }
+  /* Card tables (the case lists) become one card per row: the lead field across the top, each field under its label in
+     two columns, the action across the bottom. No height cap and no scroll box, so nothing is clipped sideways. */
+  .table-wrap.card-table { max-height: none; overflow: visible; }
+  .table-wrap.card-table table { min-width: 0; }
+  .card-table table, .card-table tbody { display: block; }
+  .card-table thead { display: none; }
+  .card-table tbody > tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 14px 16px; border-block-end: 1px solid var(--line-soft); }
+  .card-table tbody > tr:last-child { border-block-end: 0; }
+  .card-table tbody > tr > td { display: block; min-width: 0; padding: 0; border: 0; text-align: start; }
+  .card-table tbody > tr > td[data-label]::before { content: attr(data-label); display: block; margin-block-end: 2px; color: var(--faint); font-size: 12px; font-weight: 400; }
+  .card-table tbody > tr > td.card-lead { grid-column: 1 / -1; order: -1; }
+  .card-table tbody > tr > td.card-lead::before, .card-table tbody > tr > td.card-action::before { content: none; }
+  .card-table tbody > tr > td.card-action { grid-column: 1 / -1; }
+  .card-table td.card-action > .button { width: 100%; justify-content: center; }
+  .card-table td .badge { max-inline-size: 100%; }
   .auth-card { padding: 20px; }
   /* Alert lists become one card per alert: the name first, each field with its label, the details below. */
   .table-wrap > .monitoring-table, .monitoring-table { min-width: 0; width: 100%; }

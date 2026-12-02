@@ -108,6 +108,7 @@ def _serve(context: ssl.SSLContext | None):
 def relay(tmp_path):
     certificate, key = _certificate(tmp_path)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(certificate, key)
     server = _serve(context)
     yield server, certificate
@@ -142,7 +143,8 @@ def network(monkeypatch):
 
 
 def _send(certificate, path, **options):
-    return send_https("GET", f"https://{HOST}{path}", allowed_hosts={HOST}, cafile=certificate, **options)
+    options.setdefault("allowed_hosts", {HOST})
+    return send_https("GET", f"https://{HOST}{path}", cafile=certificate, **options)
 
 
 def test_the_checked_address_is_the_one_connected_to(relay, network):
@@ -183,6 +185,18 @@ def test_a_private_address_needs_the_host_listed_as_internal_and_loopback_never_
     network.update(answers=["127.0.0.1"], lookups=0)
     with pytest.raises(ValidationError):
         _send(certificate, "/ok", private_hosts=frozenset({HOST}))
+
+
+@pytest.mark.parametrize("listed", [HOST.upper(), HOST + ".", "Relay.Example.Test."])
+def test_an_internal_host_is_matched_in_the_same_form_as_the_allowlist(relay, network, listed):
+    """Case and a trailing dot never decide the policy: an internal host listed as "Relay.Example.Test." is the host
+    the URL names, so its private address is allowed, and loopback stays refused."""
+    server, certificate = relay
+    network.update(port=server.server_address[1], answers=["10.0.0.5"])
+    assert _send(certificate, "/ok", allowed_hosts={listed}, private_hosts=frozenset({listed})).status == 200
+    network.update(answers=["127.0.0.1"], lookups=0)
+    with pytest.raises(ValidationError):
+        _send(certificate, "/ok", allowed_hosts={listed}, private_hosts=frozenset({listed}))
 
 
 def test_a_mapped_address_is_judged_as_the_ipv4_address_it_carries(relay, network):
@@ -269,9 +283,34 @@ def test_a_public_model_address_is_refused_unless_allowed(model, network):
     network.update(port=port, answers=["8.8.8.8"])
     with pytest.raises(ai_provider.ProviderError, match="AI_ENDPOINT_NOT_LOCAL"):
         ai_provider._local(_config(port), {"items": []})
-    assert network["connected"] == []
+    assert network["connected"] == [] and model.seen == []
+
+
+def test_an_allowed_remote_model_must_use_https(relay, network, monkeypatch):
+    """Allowing a remote model never sends the evidence or the API key in clear text: plain HTTP to a public address is
+    refused before any connection, and HTTPS still checks the certificate and the host name."""
+    server, certificate = relay
+    port = server.server_address[1]
+    network.update(port=port, answers=["8.8.8.8"])
+    remote = {"AI_ALLOW_REMOTE": True, "AI_API_KEY": "model-key"}  # pragma: allowlist secret - a placeholder key
+    with pytest.raises(ai_provider.ProviderError, match="AI_ENDPOINT_NOT_HTTPS"):
+        ai_provider._local(_config(port, **remote), {"items": []})
+    assert network["connected"] == [] and server.seen == []
+    https = _config(port, **remote, AI_ENDPOINT=f"https://{HOST}:{port}")
+    # The relay's own certificate authority is not trusted by default, so the TLS handshake fails before any request.
+    with pytest.raises(ai_provider.ProviderError, match="AI_ENDPOINT_UNREACHABLE"):
+        ai_provider._local(https, {"items": []})
+    assert server.seen == []
+    monkeypatch.setattr(ssl, "_create_default_https_context", lambda: ssl.create_default_context(cafile=certificate))
+    assert ai_provider._local(https, {"items": []})["confidence"] == 0.2
+    assert set(network["connected"]) == {"8.8.8.8"} and server.seen == [("POST", "/v1/chat/completions")]
+
+
+def test_a_local_model_keeps_plain_http_when_remote_models_are_allowed(model, network):
+    port = model.server_address[1]
+    network.update(port=port, answers=["10.0.0.5"])
     assert ai_provider._local(_config(port, AI_ALLOW_REMOTE=True), {"items": []})["confidence"] == 0.2
-    assert network["connected"] == ["8.8.8.8"]
+    assert network["connected"] == ["10.0.0.5"] and model.seen == [("POST", "/v1/chat/completions")]
 
 
 # The unspecified address is the point here: a model "at" 0.0.0.0 must be refused.
@@ -289,6 +328,27 @@ def test_a_metadata_unspecified_or_mapped_public_address_is_not_local(model, net
     assert network["connected"] == [] and model.seen == []
 
 
+@pytest.mark.parametrize("address", ["169.254.169.254", "fe80::1", UNSPECIFIED, "::", "::ffff:169.254.169.254", "224.0.0.1", "ff02::1", "240.0.0.1"])
+def test_an_allowed_remote_model_never_reaches_metadata_unspecified_multicast_or_reserved_addresses(relay, network, address):
+    """SOCIFY_AI_ALLOW_REMOTE opens public addresses only: the cloud metadata service and the other addresses no model
+    runs on stay refused, over HTTPS too, before any connection is made."""
+    server, _certificate = relay
+    port = server.server_address[1]
+    network.update(port=port, answers=[address])
+    config = _config(port, AI_ENDPOINT=f"https://{HOST}:{port}", AI_ALLOW_REMOTE=True)
+    with pytest.raises(ai_provider.ProviderError, match="AI_ENDPOINT_FORBIDDEN"):
+        ai_provider._local(config, {"items": []})
+    assert network["connected"] == [] and server.seen == []
+    assert ai_provider.forbidden_address(address)
+
+
 @pytest.mark.parametrize("address", ["127.0.0.1", "::1", "10.0.0.5", "172.17.0.1", "192.168.1.20", "fd00::5", "::ffff:10.0.0.5", "::ffff:127.0.0.1"])
 def test_loopback_and_private_model_addresses_stay_local(address):
     assert ai_provider.local_address(address)
+    assert not ai_provider.forbidden_address(address)
+
+
+@pytest.mark.parametrize("address", ["8.8.8.8", "::ffff:8.8.8.8", "2606:4700:4700::1111"])
+def test_a_public_model_address_is_remote_but_not_forbidden(address):
+    assert not ai_provider.local_address(address) and not ai_provider.forbidden_address(address)
+    assert ai_provider.forbidden_address("model.example.test")

@@ -5,7 +5,8 @@ Two providers, chosen by the operator (socify.config.ai_settings), never by a us
 - ``offline``: a deterministic, rule-based assistant. It needs no model or GPU, gives the same answer for the same
   evidence, and is what CI, demos and air-gapped sites without a model use. It says plainly that no model was involved.
 - ``local``: an OpenAI-compatible chat-completions server on the customer's network (Ollama, vLLM). The endpoint must
-  resolve to a private or loopback address unless the operator allowed a remote one on purpose.
+  resolve to a private or loopback address unless the operator allowed a remote one on purpose; a remote endpoint must
+  use HTTPS, and link-local (cloud metadata), unspecified, multicast and reserved addresses are refused even then.
 
 Evidence reaches a model only as a JSON document inside the user message; the system message tells the model that
 everything in it is untrusted data. Nothing a model returns is executed: the caller validates the output against a fixed
@@ -87,6 +88,19 @@ def local_address(value: object) -> bool:
     return ip.is_private and not (ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
 
 
+def forbidden_address(value: object) -> bool:
+    """An address no model endpoint may use, even a remote one the operator allowed with SOCIFY_AI_ALLOW_REMOTE:
+    link-local (the cloud metadata service among them), unspecified, multicast and reserved addresses, and anything that
+    is not an address. Loopback and private addresses are judged by local_address."""
+    if local_address(value):
+        return False
+    try:
+        ip = policy_address(value)
+    except ValueError:
+        return True
+    return ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved
+
+
 def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
     endpoint = urlsplit(str(config["AI_ENDPOINT"]))
     if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.password:
@@ -100,8 +114,15 @@ def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
         raise ProviderError("AI_ENDPOINT_UNRESOLVED") from exc
     if not addresses:
         raise ProviderError("AI_ENDPOINT_UNRESOLVED")
-    if not config.get("AI_ALLOW_REMOTE") and not all(local_address(address[4][0]) for address in addresses):
+    remote = [address[4][0] for address in addresses if not local_address(address[4][0])]
+    if remote and not config.get("AI_ALLOW_REMOTE"):
         raise ProviderError("AI_ENDPOINT_NOT_LOCAL")
+    # Allowing a remote model never opens the addresses no model may use, and never sends the evidence or the API key
+    # in clear text across a network the operator does not control.
+    if any(forbidden_address(value) for value in remote):
+        raise ProviderError("AI_ENDPOINT_FORBIDDEN")
+    if remote and endpoint.scheme != "https":
+        raise ProviderError("AI_ENDPOINT_NOT_HTTPS")
     body = json.dumps(
         {
             "model": config["AI_MODEL"],

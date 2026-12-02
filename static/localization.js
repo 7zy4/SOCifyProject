@@ -1178,6 +1178,8 @@
   "رد النموذج بخطأ": "The model returned an error",
   "رد النموذج غير صالح": "The model's answer is not valid",
   "عنوان النموذج خارج الشبكة الداخلية": "The model endpoint is outside the internal network",
+  "عنوان النموذج محجوب بسياسة الشبكة": "The model endpoint is blocked by the network policy",
+  "النموذج البعيد يتطلب HTTPS": "A remote model requires HTTPS",
   "غير مفعّل من إعدادات الخادم": "Not enabled in the server settings",
   "محجوب": "Withheld",
   "محجوب؛ يتطلب صلاحية فرز التنبيهات": "Withheld; needs alert triage permission",

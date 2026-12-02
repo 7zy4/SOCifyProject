@@ -1,7 +1,8 @@
 /* Generated from design-tokens.json. Keep design tokens and CSS in sync. */
 :root {
   --font-body: "IBM Plex Sans Arabic",system-ui,sans-serif;
-  --font-heading: "Kufam","IBM Plex Sans Arabic",system-ui,sans-serif;
+  --font-heading: "Kufam Arabic","IBM Plex Sans Arabic",system-ui,sans-serif;
+  --font-brand: "Kufam","IBM Plex Sans Arabic",system-ui,sans-serif;
   --font-ui: var(--font-body);
   --sidebar-width: 256px;
   --header-height: 56px;

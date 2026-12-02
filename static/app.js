@@ -711,6 +711,24 @@ function stackedTable(columns, rows) {
   return content;
 }
 
+// A table that becomes one card per row on a narrow screen (.card-table in socify.css): every cell carries its column's
+// label, the column marked card: "lead" opens the card across its width and the one marked card: "action" closes it.
+// The table roles stay explicit, since a table laid out as a grid loses its semantics in some browsers.
+function cardTable(columns, rows, name = "") {
+  const content = table(columns, rows);
+  content.classList.add("card-table", ...name.split(/\s+/).filter(Boolean));
+  content.querySelector("table").setAttribute("role", "table");
+  content.querySelectorAll("thead,tbody").forEach((group) => group.setAttribute("role", "rowgroup"));
+  content.querySelectorAll("tr").forEach((row) => row.setAttribute("role", "row"));
+  content.querySelectorAll("th").forEach((cell) => cell.setAttribute("role", "columnheader"));
+  content.querySelectorAll("tbody tr").forEach((row) => [...row.cells].forEach((cell, index) => {
+    cell.setAttribute("role", "cell");
+    cell.dataset.label = columns[index].label;
+    if (columns[index].card) cell.classList.add(`card-${columns[index].card}`);
+  }));
+  return content;
+}
+
 function metric(label, value, style = "", detail = SOCifyLocale.text("من قاعدة البيانات")) {
   return node("article", { class: `metric ${style}` }, [node("span", { text: label }), node("strong", { text: Number(value || 0).toLocaleString(SOCifyLocale.locale) }), node("small", { text: detail })]);
 }
@@ -748,7 +766,7 @@ async function renderAudit() {
   const label = auditLabel;
   // Enumerated values (a decision, a state, who initiated) read as words; booleans as yes/no; times in UTC; anything
   // else is the recorded value itself, isolated.
-  const enumerated = new Set(["decision","result","status","state","origin","verdict","role","severity","kind","mode","action","gate","from","to","previous"]);
+  const enumerated = new Set(["decision","result","status","state","origin","verdict","role","responsibility","severity","kind","mode","action","gate","from","to","previous"]);
   const reportValueKeys = new Set(["template","language","profile","regulator","step"]);
   const detailValue = (value, key = "") => {
     if (Array.isArray(value)) return value.length ? node("ul", {}, value.map(item => node("li", {}, detailValue(item,key)))) : node("span", {text:"—"});
@@ -759,6 +777,8 @@ async function renderAudit() {
     // activity and custody views (autopsy_reports.js).
     const worded = typeof value === "string" && reportValueKeys.has(key) && typeof autopsyReportValue === "function" ? autopsyReportValue(key, value) : null;
     if (worded) return node("span", {text:worded});
+    // A case member's responsibility: the same words as the case's members panel (autopsy.js).
+    if (typeof value === "string" && key === "responsibility" && typeof caseResponsibilityLabel === "function") return node("span", {text:caseResponsibilityLabel(value)});
     if (typeof value === "string" && enumerated.has(key) && /^[a-z][a-z0-9_]*$/.test(value)) return node("span", {text:label(value)});
     return node("bdi", {text:String(value ?? "—")});
   };

@@ -308,8 +308,7 @@
     "heading": {
       "family": "Kufam",
       "scripts": [
-        "Arabic",
-        "Latin"
+        "Arabic"
       ],
       "weights": [
         600,
@@ -351,7 +350,8 @@
   },
   "css": {
     "font-body": "\"IBM Plex Sans Arabic\",system-ui,sans-serif",
-    "font-heading": "\"Kufam\",\"IBM Plex Sans Arabic\",system-ui,sans-serif",
+    "font-heading": "\"Kufam Arabic\",\"IBM Plex Sans Arabic\",system-ui,sans-serif",
+    "font-brand": "\"Kufam\",\"IBM Plex Sans Arabic\",system-ui,sans-serif",
     "font-ui": "var(--font-body)",
     "sidebar-width": "256px",
     "header-height": "56px",
