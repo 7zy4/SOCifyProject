@@ -202,6 +202,19 @@ def _session_valid(user_id: int) -> bool:
     return True
 
 
+ENDED_IDLE = "ended_idle"
+
+
+def forget_session() -> None:
+    """Clear the signed-in state of a refused request. A session that ended for inactivity keeps saying so until the next
+    sign-in: background checks race to find the ended session, and the one that clears the cookie first must not take
+    the reason away from the request that sends the person to sign in."""
+    idle = getattr(g, "session_end_reason", None) == "idle" or session.get(ENDED_IDLE) is True
+    session.clear()
+    if idle:
+        session[ENDED_IDLE] = True
+
+
 def authentication_required():
     """The 401 every protected API answers when nobody is signed in; it says when the session ended for inactivity."""
     details = {"reason": "idle"} if getattr(g, "session_end_reason", None) == "idle" else None
@@ -237,7 +250,11 @@ def current_user() -> dict[str, Any] | None:
     if isinstance(cached, dict):
         return cached
     user_id = session.get("user_id")
-    if not isinstance(user_id, int) or not _session_valid(user_id):
+    if not isinstance(user_id, int):
+        if session.get(ENDED_IDLE) is True:
+            g.session_end_reason = "idle"
+        return None
+    if not _session_valid(user_id):
         return None
     user = load_principal(user_id)
     if user is None:
@@ -257,7 +274,7 @@ def login_required[F: Callable[..., Any]](function: F) -> F:
     @functools.wraps(function)
     def wrapped(*args: object, **kwargs: object):
         if current_user() is None:
-            session.clear()
+            forget_session()
             if request.path.startswith("/api/") or request.is_json:
                 return authentication_required()
             target: dict[str, Any] = {"next": request.full_path}
@@ -292,7 +309,7 @@ def require_permission[F: Callable[..., Any]](permission: str) -> Callable[[F], 
         def wrapped(*args: object, **kwargs: object):
             user = current_user()
             if user is None:
-                session.clear()
+                forget_session()
                 return authentication_required()
             if not has_permission(user, permission):
                 return error_response("PERMISSION_DENIED", "ليست لديك الصلاحية اللازمة لهذا الإجراء", 403)
