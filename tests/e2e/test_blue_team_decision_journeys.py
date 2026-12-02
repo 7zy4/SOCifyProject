@@ -21,7 +21,7 @@ from tests.e2e.test_report_recovery_journeys import report, report_path
 from tests.e2e.test_review_workflow import ARTIFACTS as JOURNEYS
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/blue-team-decisions")
+ARTIFACTS = Path("artifacts/e2e/blue-team")
 FILES = (
     "socify/soc_insights.py",
     "socify/autopsy_ingestion.py",

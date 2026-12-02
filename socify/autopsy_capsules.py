@@ -7,6 +7,7 @@ import stat
 import struct
 import uuid
 import zipfile
+from pathlib import PurePosixPath
 from typing import Any
 
 from cryptography.fernet import InvalidToken
@@ -31,7 +32,7 @@ from .security import (
     require_permission,
     workspace_id,
 )
-from .timeutils import iso_now
+from .timeutils import iso_now, iso_timestamp
 from .validation import ValidationError, public_error_message
 
 autopsy_capsules_api = Blueprint("autopsy_capsules", __name__)
@@ -246,6 +247,26 @@ def inspect_capsule(content):
     return manifest, data, files
 
 
+def _read_bounded(archive, entry, budget):
+    """One member's content, read in chunks and never past what the directory declares for it: a stream that expands
+    beyond its declared size, or past what is left of the archive's expansion ``budget`` (a one-item list, decreased
+    here), is refused as soon as it does, before the excess is held in memory."""
+    limit = min(entry.file_size, MAX_MEMBER, budget[0])
+    if entry.file_size > limit:
+        raise ValidationError("حجم الحزمة بعد التوسيع يتجاوز الحد")
+    chunks, total = [], 0
+    with archive.open(entry) as stream:
+        while chunk := stream.read(min(1024 * 1024, limit + 1 - total)):
+            total += len(chunk)
+            if total > limit:
+                raise ValidationError("حجم الحزمة بعد التوسيع يتجاوز الحد")
+            chunks.append(chunk)
+    if total != entry.file_size:
+        raise ValidationError("بصمة ملف الحزمة أو حجمه غير مطابق")
+    budget[0] -= total
+    return b"".join(chunks)
+
+
 def _read_capsule_archive(content):
     """Read the archive's files and manifest within the size and entry limits, verifying each file's digest."""
     try:
@@ -270,7 +291,9 @@ def _read_capsule_archive(content):
                     or entry.file_size > max(entry.compress_size, 1) * 1000
                 ):
                     raise ValidationError("خصائص ملف الحزمة غير مسموحة")
-            manifest = decode_json(archive.read("manifest.json"))
+            by_name = {entry.filename: entry for entry in entries}
+            budget = [MAX_EXPANDED]
+            manifest = decode_json(_read_bounded(archive, by_name["manifest.json"], budget))
             if (
                 not isinstance(manifest, dict)
                 or set(manifest) != {"format", "version", "profile", "source_reference", "created_at", "members"}
@@ -292,9 +315,12 @@ def _read_capsule_archive(content):
                     or item["path"] in files
                     or type(item["size"]) is not int
                     or not isinstance(item["sha256"], str)
+                    or item["path"] not in by_name
                 ):
                     raise ValidationError("سجل manifest غير صالح")
-                payload = archive.read(item["path"])
+                if item["size"] != by_name[item["path"]].file_size:
+                    raise ValidationError("بصمة ملف الحزمة أو حجمه غير مطابق")
+                payload = _read_bounded(archive, by_name[item["path"]], budget)
                 if len(payload) != item["size"] or digest(payload) != item["sha256"]:
                     raise ValidationError("بصمة ملف الحزمة أو حجمه غير مطابق")
                 files[item["path"]] = payload
@@ -431,6 +457,100 @@ def preflight_directory(content):
         raise ValidationError("عدد ملفات فهرس ZIP غير متطابق")
 
 
+# What a restored event may carry, column by column: an archive from another installation is checked like new input,
+# so a value the interface cannot show (an unknown severity, an oversized or binary field, a hash that does not match
+# its raw data) refuses the capsule instead of entering the case.
+EVENT_TEXT = {
+    "source": (100, True),
+    "source_type": (80, False),
+    "category": (100, True),
+    "event_type": (100, False),
+    "title": (255, True),
+    "description": (4000, False),
+    "source_ip": (512, False),
+    "destination_ip": (512, False),
+    "username": (512, False),
+    "hostname": (512, False),
+    "process_name": (512, False),
+    "parent_process": (512, False),
+    "file_hash": (512, False),
+    "action": (512, False),
+    "outcome": (512, False),
+    "parser_version": (80, False),
+}
+EVENT_SEVERITIES = {"critical", "high", "medium", "low"}
+EVENT_STATUSES = {"open", "investigating", "resolved", "false_positive"}
+MAX_RAW_EVENT = 1024 * 1024
+IMPORT_COUNTERS = ("estimated_total", "checkpoint", "retry_count", "accepted", "rejected", "skipped", "total")
+CONTROL_OR_DIRECTION = re.compile("[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def _count(value: object) -> int:
+    return value if type(value) is int and 0 <= value < 10**12 else 0
+
+
+def _restored_stamp(value: object, required: bool = False) -> str | None:
+    """An archived import time read as new input: ISO 8601 with a timezone, written back in UTC."""
+    if value is None and not required:
+        return None
+    try:
+        return iso_timestamp(value)
+    except ValueError as exc:
+        raise ValidationError("وقت أصل الاستيراد غير صالح") from exc
+
+
+def _restored_filename(value: object) -> str:
+    """An import's file name from another installation: its last path part, with no control or direction characters."""
+    name = PurePosixPath(str(value or "").replace("\\", "/")).name
+    return CONTROL_OR_DIRECTION.sub("", name).strip()[:255] or "capsule-import"
+
+
+def _json_text(value: object, kind: type, default: str) -> str:
+    """A JSON column as text: the archived value when it decodes to the expected kind, otherwise the column's default."""
+    if not isinstance(value, str):
+        return default
+    try:
+        decoded = json.loads(value)
+    except ValueError:
+        return default
+    return value if isinstance(decoded, kind) else default
+
+
+def _restored_event(source: dict[str, Any]) -> dict[str, Any]:
+    """The archived event's columns, each checked as new input would be."""
+    values: dict[str, Any] = {}
+    for column, (limit, required) in EVENT_TEXT.items():
+        value = source.get(column)
+        values[column] = text_value(value, limit, required) if value is not None or required else None
+    if source.get("severity") not in EVENT_SEVERITIES:
+        raise ValidationError("خطورة السجل غير صالحة")
+    raw = source.get("raw_data")
+    if raw is not None and (not isinstance(raw, str) or len(raw) > MAX_RAW_EVENT):
+        raise ValidationError("بيانات السجل الأصلية غير صالحة")
+    try:
+        event_time = iso_timestamp(source.get("event_time"))
+        ingested_at = iso_timestamp(source.get("ingested_at") or source.get("event_time"))
+        stamp = iso_timestamp(source["timestamp"]) if source.get("timestamp") else None
+    except (ValueError, TypeError) as exc:
+        raise ValidationError("وقت السجل غير صالح") from exc
+    status = source.get("http_status")
+    values.update(
+        severity=source["severity"],
+        status=source.get("status") if source.get("status") in EVENT_STATUSES else "open",
+        autopsy_active=0 if source.get("autopsy_active") == 0 else 1,
+        event_time=event_time,
+        ingested_at=ingested_at,
+        timestamp=stamp,
+        http_status=status if type(status) is int and 100 <= status <= 599 else None,
+        raw_data=raw,
+        raw_hash=hashlib.sha256(raw.encode()).hexdigest() if raw is not None else None,
+        normalized_fields=_json_text(source.get("normalized_fields"), dict, "{}"),
+        tags=_json_text(source.get("tags"), list, "[]"),
+        mitre_ids=_json_text(source.get("mitre_ids"), list, "[]"),
+    )
+    return values
+
+
 def insert_values(table, values):
     columns = {row["name"] for row in get_db().execute(f"PRAGMA table_info({table})")}
     selected = {key: value for key, value in values.items() if key in columns}
@@ -511,9 +631,20 @@ def _restore_imports(case_id, content, data, files, maps, now, principal):
         if path not in files:
             continue
         payload = files[path]
-        if digest(payload) != source.get("content_hash"):
+        payload_digest = digest(payload)
+        if payload_digest != source.get("content_hash"):
             raise ValidationError("بصمة أصل الاستيراد غير مطابقة")
-        values = {key: value for key, value in source.items() if key not in {"id", "source_id", "worker_id", "lease_expires_at", "available_at"}}
+        # Only the columns an import needs, each checked as new input; nothing else the archive carries is copied.
+        values: dict[str, Any] = {
+            "content_hash": payload_digest,
+            "format": text_value(source.get("format"), 40, True),
+            "source_name": text_value(source.get("source_name") or "file-import", 200, True),
+            "parser_version": text_value(source.get("parser_version"), 64, True),
+            "created_at": _restored_stamp(source.get("created_at"), True),
+            "updated_at": _restored_stamp(source.get("updated_at")),
+            "started_at": _restored_stamp(source.get("started_at")),
+            "completed_at": _restored_stamp(source.get("completed_at")),
+        }
         previous_options = decode_json(source.get("autopsy_options") or "{}")
         if not isinstance(previous_options, dict):
             raise ValidationError("إعدادات أصل الاستيراد غير صالحة")
@@ -528,12 +659,20 @@ def _restore_imports(case_id, content, data, files, maps, now, principal):
         restored_options.update(
             capsule_source_job=identifier, source_sha256=digest(content), capsule_source_kind="disconnected" if disconnected else "declared"
         )
+        values.update({counter: _count(source.get(counter)) for counter in IMPORT_COUNTERS})
         values.update(
             case_id=case_id,
             workspace_id=workspace_id(),
             job_id="CAP-" + uuid.uuid4().hex,
             created_by=principal,
             executor_id=principal,
+            # The size and name describe the original carried in the capsule, not what the archive claims about it.
+            filename=_restored_filename(source.get("filename")),
+            original_filename=_restored_filename(source["original_filename"]) if source.get("original_filename") else None,
+            active_version=0 if source.get("active_version") == 0 else 1,
+            raw_size=len(payload),
+            progress=1.0 if source.get("status") in {"completed", "completed_with_errors"} else 0.0,
+            last_error=None,
             evidence_ciphertext=encrypt_bytes(payload),
             status="completed" if source.get("status") in {"completed", "completed_with_errors"} else "cancelled",
             autopsy_options=canonical(restored_options),
@@ -547,7 +686,7 @@ def _restore_events(case_id, content, data, maps, now, principal):
     """Restore the case's events under new identifiers, keeping their provenance and import links."""
     for source in data["events"]:
         identifier = int(source["id"])
-        values = {key: value for key, value in source.items() if key not in {"id", "assigned_to"}}
+        values = _restored_event(source)
         values.update(
             event_id="CAP-EVT-" + uuid.uuid4().hex,
             external_id=str(source.get("event_id", identifier)),
@@ -634,7 +773,7 @@ def _restore_samples(case_id, data, files, maps, now, principal):
             {
                 "case_id": case_id,
                 "evidence_id": evidence_id,
-                "filename": text_value(source["filename"], 255, True),
+                "filename": _restored_filename(source.get("filename")),
                 "sha256": source["sha256"],
                 "size": len(files[path]),
                 "ciphertext": cipher().encrypt(files[path]),
@@ -678,7 +817,7 @@ def export_case_capsule(case_id: int):
 @require_permission("cases.create")
 @require_permission("evidence.add")
 def import_case_capsule():
-    request.max_content_length = MAX_ARCHIVE + 65536
+    # BoundedRequest allows this path MAX_ARCHIVE plus multipart framing (socify/request_limits.py).
     upload = request.files.get("file")
     if not upload or set(request.files) != {"file"} or request.form:
         return error_response("INVALID_CAPSULE", "أرفق ملف ZIP واحدًا لحزمة القضية", 422)

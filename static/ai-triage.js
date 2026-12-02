@@ -70,7 +70,7 @@ window.SOCifyAI = (() => {
     const tone = verdictTone[data.verdict] || "medium";
     const head = node("div", { class: "ai-verdict" }, [
       node("span", { class: `badge badge-severity ${tone}`, text: verdictLabels[data.verdict]() }),
-      node("span", { class: "ai-confidence", text: SOCifyLocale.template`ثقة ${Math.round(data.confidence * 100)}%` }),
+      node("span", { class: "ai-confidence" }, metaPair(SOCifyLocale.text("الثقة"), node("bdi", { dir: "ltr", text: `${Math.round(data.confidence * 100)}%` }))),
     ]);
     const body = node("div", { class: "ai-result" }, [head]);
     if (data.summary) body.append(node("p", { class: "ai-summary", "data-user-content": "true" }, [pick(data.summary), " ", citationChips(data.summary.citations, index)]));
@@ -145,14 +145,19 @@ window.SOCifyAI = (() => {
     // While a run is queued or running the status is polled. A failed poll is retried after 6 then 12 seconds; after a
     // third failure in a row (or at once when signed out or forbidden) the panel says so and offers a retry, instead of
     // showing "Analysing…" forever.
-    const poll = () => draw().then(() => { failures = 0; }).catch((error) => {
-      if (error.name === "AbortError") return;
-      failures += 1;
-      if (failures < 3 && ![401, 403].includes(error.status)) { timer = window.setTimeout(poll, 3000 * 2 ** failures); return; }
-      console.error("AI_TRIAGE_POLL_FAILED", error.status || "", error.code || "");
-      const retry = button(t("إعادة المحاولة"), () => { failures = 0; poll(); }, "ghost compact");
-      box.querySelector(".ai-progress")?.replaceWith(node("p", { class: "notice ai-progress-failed", role: "alert" }, [t("تعذر تحديث حالة الفرز"), " ", retry]));
-    });
+    // One poll at a time: starting one (a retry click, a scheduled retry) cancels any retry still waiting.
+    const poll = () => {
+      window.clearTimeout(timer);
+      timer = null;
+      return (box.isConnected ? draw() : Promise.resolve()).then(() => { failures = 0; }).catch((error) => {
+        if (error.name === "AbortError") return;
+        failures += 1;
+        if (failures < 3 && ![401, 403].includes(error.status)) { timer = window.setTimeout(poll, 3000 * 2 ** failures); return; }
+        console.error("AI_TRIAGE_POLL_FAILED", error.status || "", error.code || "");
+        const retry = button(t("إعادة المحاولة"), () => { failures = 0; return poll(); }, "ghost compact");
+        box.querySelector(".ai-progress, .ai-progress-failed")?.replaceWith(node("p", { class: "notice ai-progress-failed", role: "alert" }, [t("تعذر تحديث حالة الفرز"), " ", retry]));
+      });
+    };
     const draw = async () => {
       window.clearTimeout(timer);
       const data = await api(routes[subjectType](subjectId), { background: true });
@@ -215,16 +220,20 @@ window.SOCifyAI = (() => {
       errors,
       node("div", { class: "action-row span-2" }, submit),
     ]));
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    onSubmit(form, async () => {
       errors.hidden = true;
-      submit.disabled = true;
+      const manual = parseNumberField(minutes.value, { integer: true, min: 1, max: 480 });
+      if (markInvalidNumbers([[minutes, manual.value === null ? { invalid: true } : manual]])) {
+        errors.textContent = t("وقت الفرز اليدوي عدد صحيح من 1 إلى 480 دقيقة");
+        errors.hidden = false;
+        minutes.focus();
+        return;
+      }
       try {
-        await api("/api/ai/settings", { method: "PUT", body: { enabled: enabled.checked, auto_intake_min_severity: threshold.value || null, manual_minutes: Number(minutes.value) } });
+        await api("/api/ai/settings", { method: "PUT", body: { enabled: enabled.checked, auto_intake_min_severity: threshold.value || null, manual_minutes: manual.value } });
         SOCifyDrafts.saved(form);
         showMessage(t("حُفظت إعدادات الفرز الذكي"), "success");
       } catch (error) { errors.textContent = error.message; errors.hidden = false; }
-      finally { submit.disabled = false; }
     });
     body.append(form);
     return panel(t("الفرز الذكي"), body, true);

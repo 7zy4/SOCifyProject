@@ -104,14 +104,21 @@ def authenticate_bearer(view: Callable[..., Any] | None):
     if row is None or row["revoked_at"] or row["expires_at"] <= now:
         record_failed_attempt("api-token")
         return _refuse("TOKEN_INVALID", "رمز API غير صالح أو ملغى أو منتهٍ", 401)
+    principal = load_principal(int(row["user_id"]))
+    # The token's own account, active in an active team that is still the token's, still a manager (only managers issue
+    # tokens, and a token acts as its account) and never a linked MSSP account (it would outlive the grant). Checked
+    # before the scopes, so a token of a switched-off account or team learns nothing about which routes it could reach.
+    if (
+        principal is None
+        or int(principal["workspace_id"]) != int(row["workspace_id"])
+        or principal.get("delegate_of") is not None
+        or principal.get("role") not in MANAGER_ROLES
+    ):
+        return _refuse("TOKEN_INVALID", "رمز API غير صالح أو ملغى أو منتهٍ", 401)
     if scope is None:
         return _refuse("TOKEN_NOT_ACCEPTED", "هذا المسار لا يقبل رموز API", 403)
     if scope not in json.loads(row["scopes"]):
         return _refuse("TOKEN_SCOPE_DENIED", "رمز API لا يملك النطاق المطلوب لهذا المسار", 403)
-    principal = load_principal(int(row["user_id"]))
-    # The token's own account, still in the token's team and never a linked MSSP account (it would outlive the grant).
-    if principal is None or int(principal["workspace_id"]) != int(row["workspace_id"]) or principal.get("delegate_of") is not None:
-        return _refuse("TOKEN_INVALID", "رمز API غير صالح أو ملغى أو منتهٍ", 401)
     principal["api_token_id"] = int(row["id"])
     g.current_user = principal
     g.api_token_id = int(row["id"])
@@ -131,6 +138,26 @@ def _touch(row: sqlite3.Row, now: str) -> None:
 
         if not database_is_busy(error):
             raise
+
+
+def revoke_person_tokens(user_id: int, reason: str) -> int:
+    """Revoke every active token a person owns, recorded once in the audit log; returns how many ended. Called whenever
+    the account behind them loses what a token relies on: deactivation, demotion out of management, a password change,
+    MFA removal or an administrator's MFA reset (a token acts as its account and must not outlive those)."""
+    revoked = get_db().execute("UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso_now(), user_id)).rowcount
+    if revoked:
+        record_audit(get_db(), "revoke_all", "api_token", user_id, details={"reason": reason, "tokens": revoked})
+    return int(revoked)
+
+
+def _token_manager_refusal():
+    """The refusal for anyone but the team's own managers in a browser session; None for them. A linked MSSP account sees
+    and revokes none of the client team's tokens (their names, use and addresses are the client's own administration)."""
+    from .teams import delegate_persistence_refused
+
+    if _manager() is None:
+        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الأمن السيبراني", 403)
+    return delegate_persistence_refused(current_user(), "رموز API يديرها مدير الأمن السيبراني في الفريق نفسه، لا الحساب المرتبط")
 
 
 def _manager() -> dict[str, Any] | None:
@@ -171,9 +198,10 @@ def _rows(workspace: int) -> list[sqlite3.Row]:
 @api_tokens_api.get("/api/tokens")
 @login_required
 def list_tokens():
-    user = _manager()
-    if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الأمن السيبراني", 403)
+    refused = _token_manager_refusal()
+    if refused is not None:
+        return refused
+    user = _manager() or {}
     return jsonify({"items": [_view(row) for row in _rows(int(user["workspace_id"]))], "scopes": list(SCOPES)})
 
 
@@ -231,7 +259,14 @@ def create_token():
             )
         )
         record_audit(get_db(), "create", "api_token", token_id, details={"name": name.strip(), "scopes": sorted(scopes), "expires_in_days": days})
-    row = next(row for row in _rows(workspace) if row["id"] == token_id)
+    row = (
+        get_db()
+        .execute(
+            "SELECT t.*, socify_user_name(u.name, u.name_ar, u.name_en) AS owner_name FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.id = ?",
+            (token_id,),
+        )
+        .fetchone()
+    )
     # The only time the full value leaves the server.
     return jsonify({"token": token, "item": _view(row)}), 201
 
@@ -239,9 +274,10 @@ def create_token():
 @api_tokens_api.delete("/api/tokens/<int:token_id>")
 @login_required
 def revoke_token(token_id: int):
-    user = _manager()
-    if user is None:
-        return error_response("PERMISSION_DENIED", "إدارة رموز API لمدير الأمن السيبراني", 403)
+    refused = _token_manager_refusal()
+    if refused is not None:
+        return refused
+    user = _manager() or {}
     with transaction():
         changed = get_db().execute(
             "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL", (iso_now(), token_id, int(user["workspace_id"]))

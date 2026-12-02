@@ -181,3 +181,22 @@ def test_zip_directory_is_bounded_before_zipfile_allocates_entries(autopsy_case,
     with pytest.raises(ValueError):
         autopsy_capsules.inspect_capsule(bytes(content))
     assert called == []
+
+
+def test_a_capsule_member_is_read_within_its_declared_size_and_the_archive_budget():
+    from socify.validation import ValidationError
+
+    payload = b"\0" * (2 * 1024 * 1024)  # a few KiB once compressed
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("data.json", payload)
+    with zipfile.ZipFile(io.BytesIO(buffer.getvalue())) as archive:
+        entry = archive.infolist()[0]
+        with pytest.raises(ValidationError):
+            autopsy_capsules._read_bounded(archive, entry, [1024 * 1024])
+        budget = [len(payload) + 10]
+        assert autopsy_capsules._read_bounded(archive, entry, budget) == payload and budget == [10]
+        # A directory that understates the member: reading stops at the declared size and never returns the rest.
+        entry.file_size = 1024
+        with pytest.raises((ValidationError, zipfile.BadZipFile)):
+            autopsy_capsules._read_bounded(archive, entry, [len(payload)])

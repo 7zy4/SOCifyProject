@@ -12,7 +12,7 @@ from .autopsy_workflow import factual_metrics, sla_status
 from .case_counts import consistent_read
 from .case_states import NO_NEW_WORK
 from .case_titles import localized_case_title
-from .db import get_db
+from .db import contains, get_db
 from .operational import case_scope
 from .security import actor_id, current_user, error_response, require_permission, workspace_id
 from .task_titles import task_view
@@ -145,7 +145,7 @@ def observed_hosts(case_id):
     values: list[object] = [case_id, workspace_id()]
     if query:
         predicate += " AND hostname LIKE ? ESCAPE '\\'"
-        values.append("%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        values.append(contains(query))
     total = get_db().execute(f"SELECT COUNT(DISTINCT hostname) FROM security_events WHERE {predicate}", values).fetchone()[0]
     items = [
         dict(row)

@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from tests.e2e.browser_helpers import assert_accessible
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/interface-final-review/import-actions")
+ARTIFACTS = Path("artifacts/e2e/import-actions")
 WORD_LINES = """root => {
     const broken=[];
     for (const button of root.querySelectorAll('.button')) {

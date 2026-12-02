@@ -61,8 +61,9 @@ fi
 if ! docker image inspect socify-analysis >/dev/null 2>&1; then
   docker build --target analysis --tag socify-analysis "$repository_root"
 fi
-bash scripts/start_analysis.sh
-export SOCIFY_ANALYSIS_SOCKET=/tmp/socify-local-analysis-ipc/analysis.sock
+# The launcher prints the socket it started or found; use that path, not an assumed one.
+SOCIFY_ANALYSIS_SOCKET="$(bash scripts/start_analysis.sh)"
+export SOCIFY_ANALYSIS_SOCKET
 
 if [[ "${2:-}" == --create-manager ]]; then
   "$python_command" -m scripts.bootstrap_team --email "$account_email" --name 'مالك المنصة' --team 'فريق التحقيق الداخلي' --generate-password-file

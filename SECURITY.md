@@ -29,3 +29,11 @@
 - إعدادات النشر وحماية البيانات في [دليل الأمان](docs/security-guide.md)، وحدود الثقة في [نموذج التهديد](docs/threat-model.md).
 
 </div>
+
+<div dir="ltr" lang="en">
+
+## Reporting a vulnerability (English)
+
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/7zy4/SOCifyProject/security/advisories/new), never in a public issue. Include the expected and actual behaviour, the impact, safe steps to reproduce, and the affected commit or image, with real passwords, tokens and logs removed. Supported versions: 1.0.x. Test only systems you own or are authorized to test.
+
+</div>

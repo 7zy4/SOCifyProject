@@ -1,4 +1,4 @@
-"""Regression of the blind analyst handoff, not another participant or scenario."""
+"""Regression of the pending-evidence analyst handoff, not another participant or scenario."""
 
 import json
 from datetime import UTC, datetime
@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from tests.e2e import test_review_workflow as review_module
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/blind-review/assessment-repair/browser")
+ARTIFACTS = Path("artifacts/e2e/pending-evidence-report")
 SOURCE_LIMIT = "The export contains authentication decisions only; no endpoint execution or session activity is included."
 REASON = "Five failures followed by accepted authentication warrant validation. Malicious intent and attack outcome remain undetermined; request account-owner, MFA and VPN session evidence."
 BOOKMARK = "Accepted authentication is not proof of compromise. No containment or endpoint execution performed. Collect and validate MFA and session evidence before response."
@@ -71,10 +71,10 @@ def test_pending_evidence_handoff_keeps_reasoning_and_source_limits(app, monkeyp
     monkeypatch.setattr(review_module, "ARTIFACTS", folder)
     with review_session(app, language, "pending-evidence-repair", create_case=False) as (j, _manager, result):
         result.update(
-            purpose="A04/A05 regression of the existing blind-review task; not a new scenario",
+            purpose="Regression of the existing pending-evidence handoff task; not a new scenario",
             counted_as_new_scenario=False,
             human_participants=0,
-            original_blind_review_modified=False,
+            original_task_modified=False,
             native_report_export_claim=False,
             setup="Isolated app fixture. Case, upload, assessment, bookmark and quick preview use visible UI controls.",
         )

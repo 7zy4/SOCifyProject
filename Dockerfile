@@ -1,4 +1,4 @@
-# Base images are pinned to the multi-platform index digest; Dependabot (docker) updates tag and digest together.
+# Base images are pinned to the multi-platform index digest; tag and digest are reviewed and updated together by hand.
 #
 # Stages run from the least to the most often changed, so an edit to the application rebuilds only the last layers:
 #   builder        Python dependencies (pip cache mount; hashes required)
@@ -13,31 +13,32 @@ FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
 COPY requirements.txt .
-RUN --mount=type=cache,target=/root/.cache/pip --mount=type=secret,id=build_ca if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; python -m venv /venv && /venv/bin/pip install --upgrade pip && /venv/bin/pip install --require-hashes -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip --mount=type=secret,id=build_ca if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; python -m venv /venv && /venv/bin/pip install --require-hashes -r requirements.txt
 
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime-base
 # docker-clean is removed so downloaded packages stay in the apt cache mount for the next build.
 RUN --mount=type=secret,id=build_ca,mode=0444 --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked build_ca_path=/etc/ssl/certs/ca-certificates.crt; if [ -f /run/secrets/build_ca ]; then build_ca_path=/run/secrets/build_ca; fi; rm -f /etc/apt/apt.conf.d/docker-clean && sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && apt-get -o Acquire::https::CaInfo="$build_ca_path" update && apt-get -o Acquire::https::CaInfo="$build_ca_path" install --yes --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0
 ENV PATH=/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 SOCIFY_ENV=production SOCIFY_DATABASE=/data/socify.db SOCIFY_HOST=0.0.0.0 SOCIFY_PORT=5000
-RUN groupadd --gid 10001 socify && useradd --uid 10001 --gid socify --no-create-home --shell /usr/sbin/nologin socify && mkdir -p /app /data /analysis-ipc /backups /outbox && chown -R socify:socify /app /data /analysis-ipc /backups /outbox
+# /app stays root-owned: the socify user reads and runs the application and writes only to the runtime mounts.
+RUN groupadd --gid 10001 socify && useradd --uid 10001 --gid socify --no-create-home --shell /usr/sbin/nologin socify && mkdir -p /app /data /analysis-ipc /backups /outbox && chown socify:socify /data /analysis-ipc /backups /outbox
 COPY --from=builder /venv /venv
 WORKDIR /app
 
 FROM runtime-base AS app
 # Only what the services run, the most often edited last; tests, docs and tools never enter an image (and never
 # invalidate one). .dockerignore still drops bytecode and local files inside these folders.
-COPY --chown=socify:socify LICENSE THIRD_PARTY_NOTICES.md app.py gunicorn.conf.py ./
-COPY --chown=socify:socify data ./data
-COPY --chown=socify:socify deploy ./deploy
-COPY --chown=socify:socify templates ./templates
-COPY --chown=socify:socify static ./static
+COPY LICENSE THIRD_PARTY_NOTICES.md app.py gunicorn.conf.py ./
+COPY data ./data
+COPY deploy ./deploy
+COPY templates ./templates
+COPY static ./static
 # The service commands, health checks and operator tools by name: demo, Codespaces, local development and test-runner
 # scripts never enter an image (tests/unit/test_container_health.py keeps this list and the scripts folder in step).
-COPY --chown=socify:socify scripts/__init__.py scripts/environment.py scripts/healthcheck.py scripts/migrate.py \
+COPY scripts/__init__.py scripts/environment.py scripts/healthcheck.py scripts/migrate.py \
     scripts/run_ai_worker.py scripts/run_analysis_service.py scripts/run_autopsy_worker.py scripts/run_egress_worker.py \
     scripts/run_import_worker.py scripts/backup.py scripts/backup_scheduler.py scripts/restore.py \
     scripts/bootstrap_team.py scripts/mssp.py scripts/load_attack_snapshot.py scripts/rotate_credential_key.py ./scripts/
-COPY --chown=socify:socify socify ./socify
+COPY socify ./socify
 # Byte-compile once at build time: every isolated analysis run is a fresh interpreter that would otherwise recompile
 # the SOCify modules it imports (PYTHONDONTWRITEBYTECODE stops it caching them at run time).
 RUN python -m compileall -q -j 0 /app/socify /app/scripts
@@ -66,10 +67,10 @@ CMD ["python", "-m", "scripts.run_analysis_service"]
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS ingress
 RUN --mount=type=secret,id=build_ca,mode=0444 --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked build_ca_path=/etc/ssl/certs/ca-certificates.crt; if [ -f /run/secrets/build_ca ]; then build_ca_path=/run/secrets/build_ca; fi; rm -f /etc/apt/apt.conf.d/docker-clean && sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && apt-get -o Acquire::https::CaInfo="$build_ca_path" update && apt-get -o Acquire::https::CaInfo="$build_ca_path" install --yes --no-install-recommends nginx
 RUN groupadd --gid 10001 socify && useradd --uid 10001 --gid socify --no-create-home --shell /usr/sbin/nologin socify
-COPY --chown=socify:socify deploy/nginx.conf /app/deploy/nginx.conf
+COPY deploy/nginx.conf /app/deploy/nginx.conf
 # The health check is the same standard-library script the web service runs; it asks the application's readiness URL
 # through NGINX, so the ingress is healthy only while it can reach a ready application.
-COPY --chown=socify:socify scripts/healthcheck.py /app/scripts/healthcheck.py
+COPY scripts/healthcheck.py /app/scripts/healthcheck.py
 USER socify
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "/app/scripts/healthcheck.py", "http", "http://127.0.0.1:5000/health/ready"]
@@ -94,8 +95,7 @@ USER root
 RUN --mount=type=secret,id=build_ca,mode=0444 --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked build_ca_path=/etc/ssl/certs/ca-certificates.crt; if [ -f /run/secrets/build_ca ]; then build_ca_path=/run/secrets/build_ca; fi; apt-get -o Acquire::https::CaInfo="$build_ca_path" update && apt-get -o Acquire::https::CaInfo="$build_ca_path" install --yes --no-install-recommends git poppler-utils && git config --system --add safe.directory '*'
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked /venv/bin/python -m playwright install --with-deps chromium && chmod -R a+rX /ms-playwright
-# axe-core for the accessibility checks, the version CI installs, verified against the registry's published integrity.
-ARG AXE_CORE_VERSION=4.14.0
-ARG AXE_CORE_SHA512=9WTZxEjsZ7b13TH8JPmbV2z8CHbl80/2hm3XPEG4JgNdQLK81IBRXmSxHfMAOkSqQeRxT/0dwNDz2GOm3zzpcQ==
-RUN python -c "import base64, hashlib, io, sys, tarfile, urllib.request; data = urllib.request.urlopen('https://registry.npmjs.org/axe-core/-/axe-core-${AXE_CORE_VERSION}.tgz', timeout=60).read(); assert base64.b64encode(hashlib.sha512(data).digest()).decode() == '${AXE_CORE_SHA512}', 'axe-core integrity mismatch'; member = tarfile.open(fileobj=io.BytesIO(data)).extractfile('package/axe.min.js'); open('/opt/axe.min.js', 'wb').write(member.read())" && mkdir -p /work/node_modules/axe-core && cp /opt/axe.min.js /work/node_modules/axe-core/axe.min.js && chown -R socify:socify /work
+# axe-core for the accessibility checks: the same script CI runs, which verifies the registry's published SHA-512.
+COPY tools/fetch_axe_core.py /tmp/fetch_axe_core.py
+RUN python /tmp/fetch_axe_core.py /work/node_modules/axe-core/axe.min.js && rm /tmp/fetch_axe_core.py && chown -R socify:socify /work
 USER socify

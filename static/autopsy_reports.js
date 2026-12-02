@@ -304,7 +304,7 @@ async function autopsyQuickDropdownReportPanel(caseId) {
   }
   grid.append(actions, statusNotice);
 
-  grid.addEventListener("submit", async (event) => {
+  onSubmit(grid, async (event) => {
     event.preventDefault();
     try {
       await api(`/api/cases/${caseId}/quick-report`, { method: "PUT", body: collectPayload() });
@@ -345,7 +345,7 @@ async function autopsyQuickDropdownReportPanel(caseId) {
       field(SOCifyLocale.text("تعليق المدير"), mgrComment),
       node("button", { type: "submit", class: "button primary", text: SOCifyLocale.text("اعتماد قرار المدير") }),
     ]);
-    mgrForm.addEventListener("submit", async (event) => {
+    onSubmit(mgrForm, async (event) => {
       event.preventDefault();
       try {
         await api(`/api/cases/${caseId}/quick-report/acknowledge`, { method: "POST", body: { decision: decSelect.value, comment: mgrComment.value.trim(), case_version: data.case_version } });
@@ -411,7 +411,7 @@ window.SOCifyAutopsy.reports = async (caseId) => {
       node("p", { class: "report-status" }, metaLine([autopsyQuickReportLabel(report.state), autopsyReportProcessingLabel(report.job.state)], "")),
       node("p", { text: SOCifyLocale.text(stale ? "تغيرت القضية بعد إعداد هذا التقرير" : "يتضمن أحدث بيانات القضية") }),
       node("p", {}, metaLine([metaPair(SOCifyLocale.text("تاريخ الإعداد"), timeNode(report.created_at)), report.approved_at ? metaPair(SOCifyLocale.text("تاريخ الاعتماد"), timeNode(report.approved_at)) : null], "")),
-      node("details", {}, [node("summary", { text: SOCifyLocale.text("بصمة الملف") }), node("bdi", { text: `SHA-256: ${report.sha256}` })]),
+      node("details", {}, [node("summary", { text: SOCifyLocale.text("بصمة الملف") }), node("bdi", { dir: "ltr", text: `SHA-256: ${report.sha256}` })]),
     ]);
     const links = node("div", { class: "action-row report-downloads" });
     const available = report.formats.filter(format => ["json", "html", "pdf", "md", "docx"].includes(format));

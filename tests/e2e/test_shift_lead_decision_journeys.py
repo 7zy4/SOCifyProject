@@ -30,7 +30,7 @@ from tests.e2e.test_source_goal_journeys import create_connector
 from tests.e2e.test_source_lifecycle_journeys import source_row
 from tests.integration.test_source_https_transport import tls_source  # noqa: F401 -- controlled TLS peer fixture
 
-ARTIFACTS = Path("artifacts/usability_campaign/shift-lead-decisions")
+ARTIFACTS = Path("artifacts/e2e/shift-lead")
 SCENARIOS = [
     "NEXT-17-median-outlier-choice",
     "NEXT-18-cross-year-activity",

@@ -13,7 +13,7 @@ from tests.e2e.test_performance_charts_browser import appearance, prepare_histor
 from tests.e2e.test_performance_goal_journeys import period
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/interface-final-review")
+ARTIFACTS = Path("artifacts/e2e/interface-clarity")
 
 
 def capture(j, result, view):

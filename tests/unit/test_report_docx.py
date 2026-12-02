@@ -57,7 +57,7 @@ def test_recipient_can_read_bilingual_report_with_fonts_embedded_and_evidence_un
 def test_docx_preserves_latin_fragments_in_rtl_paragraphs_and_keeps_digest_identity_in_same_row():
     url = "https://evidence.example.test/path/"
     payload = {
-        "case": {"title": "تحقيق / Investigation", "reference": "CASE-DIRECTION"},
+        "case": {"title": "تحقيق - Investigation", "reference": "CASE-DIRECTION"},
         "revision": 1,
         "records": {"root_cause": [{"payload": {"title": "تحليل / Analysis", "conclusion": "المصدر: " + url}}]},
         "evidence": [
@@ -67,8 +67,8 @@ def test_docx_preserves_latin_fragments_in_rtl_paragraphs_and_keeps_digest_ident
     }
     original = copy.deepcopy(payload)
     document = Document(io.BytesIO(render_docx(payload)))
-    heading = next(paragraph for paragraph in document.paragraphs if "5 Whys" in paragraph.text)
-    latin_run = next(run for run in heading.runs if run.text == "5 Whys")
+    heading = next(paragraph for paragraph in document.paragraphs if paragraph.style.name == "Heading 1" and "Investigation" in paragraph.text)
+    latin_run = next(run for run in heading.runs if run.text == "Investigation")
     assert latin_run.font.rtl is False and latin_run.font.name == "IBM Plex Sans Arabic"
     url_run = next(
         run
@@ -104,3 +104,11 @@ def test_xml_unsafe_characters_are_shown_as_escapes_and_valid_text_is_kept():
     paragraph = ET.fromstring(f'<w:p xmlns:w="{NS["w"]}">{run}</w:p>')
     assert "".join(node.text or "" for node in paragraph.iter(f"{{{NS['w']}}}t")) == "سجل\\u0000 log\\u001fنهاية"
     assert len(list(paragraph.iter(f"{{{NS['w']}}}tab"))) == 1
+
+
+def test_a_report_run_takes_xml_control_characters_and_windows_line_ends():
+    from socify.report_docx import add_report_run
+
+    run = add_report_run(Document().add_paragraph(), "line one\r\nline two\x01\x0bend")
+    # One break for one line end, and the characters XML 1.0 cannot hold written as visible escapes.
+    assert run.text == "line one\nline two\\u0001\\u000bend"

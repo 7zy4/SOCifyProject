@@ -6,6 +6,10 @@ from pathlib import Path
 from .db import connect_path, connect_readonly
 from .schema import ensure_schema
 
+# The files SQLite keeps beside a database. A -wal left from an earlier file is replayed into whatever database next
+# opens under that name, so a restored file must never meet one.
+SIDECARS = ("-wal", "-shm", "-journal")
+
 
 def verify_database(path: str) -> dict[str, object]:
     connection = connect_readonly(path)
@@ -29,6 +33,9 @@ def backup_database(source: str, destination: str) -> dict[str, object]:
     if not source_path.is_file() or source_path == destination_path:
         raise ValueError("source must be an existing database distinct from destination")
     destination_path.parent.mkdir(parents=True, exist_ok=True)
+    # A backup holds every team's data: the file is its owner's alone (0600) before the first page is written to it.
+    os.close(os.open(destination_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600))
+    os.chmod(destination_path, 0o600)
     source_connection = connect_readonly(str(source_path))
     destination_connection = sqlite3.connect(str(destination_path))
     try:
@@ -42,6 +49,34 @@ def backup_database(source: str, destination: str) -> dict[str, object]:
     if result["integrity"] != "ok" or result["foreign_key_violations"]:
         raise RuntimeError("backup verification failed")
     return result
+
+
+def _sidecars(path: Path) -> list[Path]:
+    return [path.with_name(path.name + suffix) for suffix in SIDECARS]
+
+
+def _retire_destination(path: Path) -> None:
+    """Fold the database being replaced into its own file and remove its sidecars. A database still open elsewhere
+    (the application running) refuses the switch out of WAL mode, and the restore stops before anything changes."""
+    if path.is_file():
+        try:
+            connection = sqlite3.connect(str(path), timeout=5)
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError("destination database cannot be opened; move it aside before restoring") from exc
+        try:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            mode = str(connection.execute("PRAGMA journal_mode = DELETE").fetchone()[0]).lower()
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError("destination database is in use; stop the application before restoring") from exc
+        except sqlite3.DatabaseError:
+            # A damaged file is being replaced anyway; only its sidecars must not survive it.
+            mode = "delete"
+        finally:
+            connection.close()
+        if mode != "delete":
+            raise RuntimeError("destination database is in use; stop the application before restoring")
+    for sidecar in _sidecars(path):
+        sidecar.unlink(missing_ok=True)
 
 
 def restore_database(backup: str, destination: str) -> dict[str, object]:
@@ -60,17 +95,20 @@ def restore_database(backup: str, destination: str) -> dict[str, object]:
         restored_connection = sqlite3.connect(temporary_name)
         try:
             backup_connection.backup(restored_connection)
+            # The restored copy is one self-contained file, as a backup is; the application turns WAL on when it opens it.
+            restored_connection.execute("PRAGMA journal_mode = DELETE")
         finally:
             restored_connection.close()
             backup_connection.close()
         result = verify_database(temporary_name)
         if result["integrity"] != "ok" or result["foreign_key_violations"]:
             raise RuntimeError("restored database verification failed")
+        _retire_destination(destination_path)
         os.replace(temporary_name, destination_path)
         return result
     finally:
-        if os.path.exists(temporary_name):
-            os.unlink(temporary_name)
+        for leftover in (Path(temporary_name), *_sidecars(Path(temporary_name))):
+            leftover.unlink(missing_ok=True)
 
 
 def migration_dry_run(source: str) -> dict[str, object]:

@@ -37,7 +37,20 @@ if docker container inspect "$analysis_container" >/dev/null 2>&1; then
     docker rm "$analysis_container" >/dev/null
   fi
 fi
+# The directory holds the socket every caller trusts: never follow a link, and never reuse a directory another user
+# owns or one that is open to other users.
+if [[ -L "$analysis_directory" ]] || { [[ -e "$analysis_directory" ]] && [[ ! -d "$analysis_directory" ]]; }; then
+  printf '%s\n' 'The analysis IPC path is a link or not a directory; inspect it before startup.' >&2
+  exit 1
+fi
 install -d -m 2770 "$analysis_directory"
+# GNU stat takes -c, BSD and macOS stat take -f.
+owner="$(stat -c '%u' "$analysis_directory" 2>/dev/null || stat -f '%u' "$analysis_directory")"
+if [[ -L "$analysis_directory" || "$owner" != "$(id -u)" ]]; then
+  printf '%s\n' 'The analysis IPC directory belongs to another user; inspect it before startup.' >&2
+  exit 1
+fi
+chmod 2770 "$analysis_directory"
 if [[ -e "$analysis_directory/analysis.sock" && ! -S "$analysis_directory/analysis.sock" ]]; then
   printf '%s\n' 'Unexpected IPC entry; inspect before startup.' >&2
   exit 1
@@ -46,7 +59,7 @@ rm -f "$analysis_directory/analysis.sock"
 docker run --detach --init --name "$analysis_container" --no-healthcheck --network none --read-only --cap-drop ALL --security-opt no-new-privileges --group-add "$(id -g)" --memory 2g --pids-limit 32 --tmpfs /tmp:size=128m,noexec,nosuid,nodev --mount "type=bind,source=${analysis_directory},target=/analysis-ipc" "$analysis_image" >/dev/null
 for attempt in $(seq 1 30); do
   if test -S "$analysis_directory/analysis.sock" && test -f "$analysis_directory/analysis.lock"; then
-    chmod 555 "$analysis_directory"
+    chmod 550 "$analysis_directory"
     printf '%s\n' "$analysis_directory/analysis.sock"
     exit 0
   fi

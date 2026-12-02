@@ -9,7 +9,7 @@ from defusedxml import ElementTree as ET
 from docx import Document
 
 from socify.autopsy_domain import canonical
-from socify.autopsy_report_render import directional_html, lines, render_docx, render_html, report_blocks, report_table, sections
+from socify.autopsy_report_render import WORDMARK, directional_html, lines, render_docx, render_html, report_blocks, report_table, sections
 
 
 def test_investigation_report_keeps_the_record_content_and_identity_without_storage_wrappers():
@@ -151,7 +151,6 @@ def test_report_explains_generated_scope_and_timing_without_rewriting_retained_e
 
 
 COVER = re.compile(r'<header class="report-cover".*?</header>', re.S)
-WORDMARK = '<p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p>'
 
 
 @pytest.mark.parametrize("language", ["ar", "en"])
@@ -166,7 +165,7 @@ def test_the_cover_sets_direction_on_inline_isolates_and_frames_the_digest(langu
     # No block paragraph of the cover carries its own direction or language: each run is an inline isolate, so every
     # line starts at the document's start edge whatever its script.
     assert not re.search(r"<p\b[^>]*\b(?:dir|lang)=", cover), cover
-    assert WORDMARK in cover
+    assert WORDMARK in cover and '<svg class="report-mark"' in WORDMARK
     other, direction, secondary = ("en", "ltr", "Invoice message investigation") if language == "ar" else ("ar", "rtl", "تحقيق في رسالة الفاتورة")
     assert f'<p class="report-title-en"><bdi lang="{other}" dir="{direction}">{secondary}</bdi></p>' in cover
     assert re.search(r'<p class="report-digest"><bdi dir="ltr">SHA-256: [0-9a-f]{64}</bdi></p>', document)

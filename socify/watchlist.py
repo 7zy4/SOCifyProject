@@ -10,10 +10,11 @@ from flask import Blueprint, jsonify, request
 
 from .api_tokens import accepts_token
 from .audit import record_audit
-from .db import get_db, inserted_id, transaction
+from .case_states import EVIDENCE_LOCKED
+from .db import contains, get_db, inserted_id, transaction
 from .detection import SEVERITIES
 from .schema import public_id
-from .security import actor_id, error_response, require_permission, workspace_id
+from .security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from .timeutils import iso_now
 from .validation import ValidationError, public_error_message
 
@@ -102,9 +103,27 @@ def normalize_watchlist_indicator(indicator_type: str, raw_value: str) -> str:
 
 
 def _entry_view(row: sqlite3.Row) -> dict[str, Any]:
+    """An entry as the signed-in person sees it: the team's indicator, with the case it came from and the case it last
+    matched only when they can open that case."""
+    from .operational import case_visible
+
     data = dict(row)
     data["is_active"] = bool(data["is_active"])
+    user = current_user() or {}
+    for key in ("source_case_id", "last_hit_case_id"):
+        if data.get(key) is not None and not case_visible(int(data[key]), user):
+            data[key] = None
     return data
+
+
+def _text(body: dict[str, Any], key: str, default: str = "") -> str:
+    """A text field of the request: absent is ``default``; anything but text is refused."""
+    value = body.get(key, default)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValidationError("حقول المؤشر يجب أن تكون نصًا")
+    return value
 
 
 def _ensure_watchlist_rule_id(connection: sqlite3.Connection, ws_id: int, fallback_actor: int | None) -> int | None:
@@ -116,9 +135,8 @@ def _ensure_watchlist_rule_id(connection: sqlite3.Connection, ws_id: int, fallba
         return int(existing["id"])
     creator = fallback_actor
     if creator is None:
+        # The rule belongs to the team: a member of that team creates it, never an account of another team.
         user_row = connection.execute("SELECT id FROM users WHERE workspace_id = ? ORDER BY id LIMIT 1", (ws_id,)).fetchone()
-        if not user_row:
-            user_row = connection.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()
         if not user_row:
             return None
         creator = int(user_row["id"])
@@ -141,6 +159,19 @@ def _ensure_watchlist_rule_id(connection: sqlite3.Connection, ws_id: int, fallba
         (rule_id, json.dumps(dsl), json.dumps(action), creator, now),
     )
     return rule_id
+
+
+# Letters that continue a host name, and those that continue the local part of an address: a watched value matches
+# only where neither continues it, so evil.com does not match notevil.com or evil.com.example, and a@b.example does not
+# match aa@b.example. A subdomain (mail.evil.com) and an address at the domain (x@evil.com) still match the domain.
+HOST_LETTERS = "a-z0-9_-"
+LOCAL_LETTERS = "a-z0-9._%+-"
+
+
+def _mentions(blob: str, value: str, before: str) -> bool:
+    """``value`` appears in ``blob`` as a whole indicator, not as part of a longer name or address."""
+    pattern = rf"(?<![{before}]){re.escape(value)}(?![{HOST_LETTERS}]|\.[{HOST_LETTERS}])"
+    return re.search(pattern, blob) is not None
 
 
 def _event_matches_watchlist_entry(
@@ -168,13 +199,13 @@ def _event_matches_watchlist_entry(
     if kind == "email":
         t_low = target.lower()
         uname = str(event_row["username"] or "").strip().lower()
-        if uname == t_low or t_low in blob_lower:
+        if uname == t_low or _mentions(blob_lower, t_low, LOCAL_LETTERS):
             return True, f"email={t_low}"
         return False, ""
     if kind == "domain":
         t_low = target.lower()
         host = str(event_row["hostname"] or "").strip().lower()
-        if host == t_low or host.endswith(f".{t_low}") or t_low in blob_lower:
+        if host == t_low or host.endswith(f".{t_low}") or _mentions(blob_lower, t_low, HOST_LETTERS):
             return True, f"domain={t_low}"
         return False, ""
     if kind == "url":
@@ -301,8 +332,8 @@ def list_watchlist():
     if active_only:
         sql += " AND is_active = 1"
     if query:
-        sql += " AND (LOWER(value) LIKE ? OR LOWER(note) LIKE ?)"
-        params.extend([f"%{query}%", f"%{query}%"])
+        sql += " AND (LOWER(value) LIKE ? ESCAPE '\\' OR LOWER(note) LIKE ? ESCAPE '\\')"
+        params.extend([contains(query), contains(query)])
     sql += " ORDER BY is_active DESC, hits_count DESC, id DESC LIMIT 500"
     rows = get_db().execute(sql, params).fetchall()
     return jsonify({"items": [_entry_view(row) for row in rows], "total": len(rows)})
@@ -315,15 +346,15 @@ def create_watchlist_entry():
     if not isinstance(body, dict):
         return error_response("INVALID_JSON", "يلزم إرسال كائن JSON صالح", 400)
     try:
-        kind = str(body.get("indicator_type") or body.get("type") or "").strip().lower()
-        normalized_val = normalize_watchlist_indicator(kind, str(body.get("value") or ""))
+        kind = (_text(body, "indicator_type") or _text(body, "type")).strip().lower()
+        normalized_val = normalize_watchlist_indicator(kind, _text(body, "value"))
+        severity = (_text(body, "severity") or "high").strip().lower()
+        note = _text(body, "note").strip()
     except ValueError as exc:
         return error_response("INVALID_WATCHLIST_INDICATOR", public_error_message(exc, "قيمة المؤشر غير صالحة"), 422)
 
-    severity = str(body.get("severity") or "high").strip().lower()
     if severity not in SEVERITIES:
         return error_response("INVALID_SEVERITY", "درجة الخطورة غير صالحة", 422)
-    note = str(body.get("note") or "").strip()
     if len(note) > 500:
         return error_response("INVALID_NOTE", "الملاحظة تتجاوز 500 محرف", 422)
     source_case_id = body.get("source_case_id")
@@ -345,9 +376,26 @@ def create_watchlist_entry():
             .fetchone()
         )
         if existing:
+            if not existing["is_active"] and not has_permission(current_user(), "intel.manage"):
+                # Adding a switched-off value again would switch it back on: the intelligence owner's call, as on the list.
+                return error_response("PERMISSION_DENIED", "إيقاف مؤشرات قائمة المراقبة وتفعيلها لمدير الاستخبارات", 403)
             get_db().execute(
                 "UPDATE watchlist_entries SET is_active = 1, severity = ?, note = COALESCE(NULLIF(?, ''), note), updated_at = ? WHERE id = ?",
                 (severity, note, now, existing["id"]),
+            )
+            # Adding a watched value again can switch it back on and change its severity: recorded like any other change.
+            record_audit(
+                get_db(),
+                "update",
+                "watchlist",
+                existing["id"],
+                details={
+                    "type": kind,
+                    "value": normalized_val,
+                    "severity": severity,
+                    "previous_severity": existing["severity"],
+                    "reactivated": not existing["is_active"],
+                },
             )
             updated = get_db().execute("SELECT * FROM watchlist_entries WHERE id = ?", (existing["id"],)).fetchone()
             return jsonify({**_entry_view(updated), "duplicate": True}), 200
@@ -369,40 +417,56 @@ def update_watchlist_entry(entry_id: int):
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return error_response("INVALID_JSON", "يلزم إرسال كائن JSON صالح", 400)
-    row = get_db().execute("SELECT * FROM watchlist_entries WHERE id = ? AND workspace_id = ?", (entry_id, workspace_id())).fetchone()
-    if not row:
-        return error_response("WATCHLIST_NOT_FOUND", "عنصر قائمة المراقبة غير موجود", 404)
-
-    is_active = int(row["is_active"])
-    if "is_active" in body:
-        if not isinstance(body["is_active"], bool):
-            return error_response("INVALID_STATE", "حدد حالة المؤشر: مفعّل أو موقوف", 422)
-        is_active = 1 if body["is_active"] else 0
-    severity = str(body.get("severity", row["severity"])).strip().lower()
-    if severity not in SEVERITIES:
-        return error_response("INVALID_SEVERITY", "درجة الخطورة غير صالحة", 422)
-    note = str(body.get("note", row["note"])).strip()
-    if len(note) > 500:
-        return error_response("INVALID_NOTE", "الملاحظة تتجاوز 500 محرف", 422)
+    if "is_active" in body and not isinstance(body["is_active"], bool):
+        return error_response("INVALID_STATE", "حدد حالة المؤشر: مفعّل أو موقوف", 422)
 
     with transaction():
+        # Read where the change is written: the permission check and the previous values are those of the row changed.
+        row = get_db().execute("SELECT * FROM watchlist_entries WHERE id = ? AND workspace_id = ?", (entry_id, workspace_id())).fetchone()
+        if not row:
+            return error_response("WATCHLIST_NOT_FOUND", "عنصر قائمة المراقبة غير موجود", 404)
+        is_active = (1 if body["is_active"] else 0) if "is_active" in body else int(row["is_active"])
+        if is_active != int(row["is_active"]) and not has_permission(current_user(), "intel.manage"):
+            # The list watches the whole team's events: switching an indicator off or on is the intelligence owner's call.
+            return error_response("PERMISSION_DENIED", "إيقاف مؤشرات قائمة المراقبة وتفعيلها لمدير الاستخبارات", 403)
+        try:
+            severity = _text(body, "severity", row["severity"]).strip().lower()
+            note = _text(body, "note", row["note"] or "").strip()
+        except ValueError as exc:
+            return error_response("INVALID_WATCHLIST_INDICATOR", public_error_message(exc, "قيمة المؤشر غير صالحة"), 422)
+        if severity not in SEVERITIES:
+            return error_response("INVALID_SEVERITY", "درجة الخطورة غير صالحة", 422)
+        if len(note) > 500:
+            return error_response("INVALID_NOTE", "الملاحظة تتجاوز 500 محرف", 422)
+        # The state is written only when the request names it, so an edit of the note never switches an indicator.
+        state = ", is_active = ?" if "is_active" in body else ""
         get_db().execute(
-            "UPDATE watchlist_entries SET is_active = ?, severity = ?, note = ?, updated_at = ? WHERE id = ?",
-            (is_active, severity, note, iso_now(), entry_id),
+            f"UPDATE watchlist_entries SET severity = ?, note = ?, updated_at = ?{state} WHERE id = ? AND workspace_id = ?",
+            (severity, note, iso_now(), *([is_active] if state else []), entry_id, workspace_id()),
         )
-        record_audit(get_db(), "update", "watchlist", entry_id, details={"is_active": bool(is_active), "severity": severity})
-    updated = get_db().execute("SELECT * FROM watchlist_entries WHERE id = ?", (entry_id,)).fetchone()
+        record_audit(
+            get_db(),
+            "update",
+            "watchlist",
+            entry_id,
+            details={"is_active": bool(is_active), "severity": severity, "previous_severity": row["severity"]},
+        )
+        updated = get_db().execute("SELECT * FROM watchlist_entries WHERE id = ? AND workspace_id = ?", (entry_id, workspace_id())).fetchone()
+    if updated is None:
+        return error_response("WATCHLIST_NOT_FOUND", "عنصر قائمة المراقبة غير موجود", 404)
     return jsonify(_entry_view(updated)), 200
 
 
 @watchlist_api.delete("/api/watchlist/<int:entry_id>")
-@require_permission("cases.update")
+@require_permission("intel.manage")
 def delete_watchlist_entry(entry_id: int):
     row = get_db().execute("SELECT * FROM watchlist_entries WHERE id = ? AND workspace_id = ?", (entry_id, workspace_id())).fetchone()
     if not row:
         return error_response("WATCHLIST_NOT_FOUND", "عنصر قائمة المراقبة غير موجود", 404)
     with transaction():
-        get_db().execute("DELETE FROM watchlist_entries WHERE id = ?", (entry_id,))
+        removed = get_db().execute("DELETE FROM watchlist_entries WHERE id = ? AND workspace_id = ?", (entry_id, workspace_id()))
+        if removed.rowcount != 1:
+            return error_response("WATCHLIST_NOT_FOUND", "عنصر قائمة المراقبة غير موجود", 404)
         record_audit(get_db(), "delete", "watchlist", entry_id, details={"type": row["indicator_type"], "value": row["value"]})
     return jsonify({"deleted": True, "id": entry_id}), 200
 
@@ -416,7 +480,7 @@ def scan_case_against_watchlist(case_id: int):
     case = _case_row(case_id)
     if not case:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] == "closed":
+    if case["status"] in EVIDENCE_LOCKED:
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
 
     events = (
@@ -433,6 +497,12 @@ def scan_case_against_watchlist(case_id: int):
     user_id = actor_id()
 
     with transaction():
+        # Read again where the alerts and evidence are written: a case closed or archived a moment ago takes none.
+        current = _case_row(case_id)
+        if current is None:
+            return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+        if current["status"] in EVIDENCE_LOCKED:
+            return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         for ev in events:
             new_alert_ids = evaluate_watchlist_for_event(get_db(), int(ev["id"]))
             for alert_id in new_alert_ids:
@@ -462,5 +532,6 @@ def scan_case_against_watchlist(case_id: int):
         if alerts_created:
             custody(case_id, "watchlist_retroactive_scan", {"events_scanned": len(events), "alerts_created": alerts_created})
             touch_case(case_id)
+        record_audit(get_db(), "watchlist_scan", "case", case_id, details={"events_scanned": len(events), "alerts_created": alerts_created})
 
     return jsonify({"case_id": case_id, "events_scanned": len(events), "alerts_created": alerts_created, "matches": matches}), 200

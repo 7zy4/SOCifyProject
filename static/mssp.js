@@ -134,11 +134,13 @@ window.SOCifyMssp = (() => {
       const role = node("select", { name: "role" }, current.roles.map((value) => node("option", { value, text: roleLabel(value) })));
       const errors = node("p", { class: "notice", role: "alert", hidden: true });
       const form = node("form", { class: "inline-action" }, [field(t("العميل"), tenant), field(t("العضو"), member), field(t("الدور"), role), node("button", { type: "submit", class: "button primary", text: t("منح الصلاحية") }), errors]);
-      form.addEventListener("submit", async (event) => {
+      onSubmit(form, async (event) => {
         event.preventDefault();
         errors.hidden = true;
         try {
-          await api("/api/mssp/grants", { method: "POST", body: { tenant_workspace_id: Number(tenant.value), user_id: Number(member.value), role: role.value } });
+          // A manager role in the client is confirmed with the acting manager's password when the server asks for it.
+          const grant = { tenant_workspace_id: Number(tenant.value), user_id: Number(member.value), role: role.value };
+          await withPasswordStepUp((extra) => api("/api/mssp/grants", { method: "POST", body: { ...grant, ...extra } }));
           render(await api("/api/mssp/grants"));
           showMessage(t("مُنحت الصلاحية"), "success");
         } catch (error) { errors.textContent = error.message; errors.hidden = false; }

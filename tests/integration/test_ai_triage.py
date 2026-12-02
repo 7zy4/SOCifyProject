@@ -64,7 +64,10 @@ def test_triage_is_off_until_the_operator_sets_a_provider(client, login_as, data
 
 
 def test_an_alert_is_triaged_with_citations_into_its_own_evidence(offline, client, login_as, database):
-    alert_id = _deliver(client, login_as, body={"alerts": [{**ALERT["alerts"][0], "description": "Approved weekly scanner run"}]})
+    # Reconnaissance is the one pattern an approved scanner produces, so its own wording may read as benign.
+    scan = {**ALERT["alerts"][0], "title": "Port scan from the vulnerability scanner", "severity": "low", "description": "Approved weekly scanner run"}
+    scan.pop("mitre")
+    alert_id = _deliver(client, login_as, body={"alerts": [scan]})
     login_as("analyst")
     queued = client.post(f"/api/intake/alerts/{alert_id}/ai-triage")
     assert queued.status_code == 202 and queued.json["run"]["state"] == "queued"

@@ -14,7 +14,7 @@
 
 | البناء | المواضع | ما يقابله في PostgreSQL |
 |---|---|---|
-| `json_extract` | 89 | `->>` و`jsonb_path_query`، مع أعمدة `jsonb` |
+| `json_extract` | 89 | <code dir="ltr">-&gt;&gt;</code> و`jsonb_path_query`، مع أعمدة `jsonb` |
 | `PRAGMA` | 42 | لا مقابل؛ إعدادات الخادم والاتصال |
 | `socify_user_name` ودوال مسجلة بـ`create_function` | 37 و7 | دوال SQL أو حساب في Python |
 | `INSERT OR IGNORE` و`INSERT OR REPLACE` | 33 | `ON CONFLICT DO NOTHING` و`ON CONFLICT DO UPDATE` |

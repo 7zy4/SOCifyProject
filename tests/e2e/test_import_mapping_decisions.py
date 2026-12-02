@@ -16,7 +16,7 @@ import tests.e2e.test_review_workflow as review_module
 from tests.e2e.browser_helpers import account_menu, assert_accessible
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/import-mapping-decisions")
+ARTIFACTS = Path("artifacts/e2e/import-mapping")
 RAW = b"time_col,client_addr,server_addr,description\n2026-11-02T12:00:00,192.0.2.45,198.51.100.12,Gateway blocked request\n"
 RETAINED = {"time_col": "event_time", "description": "title"}
 CORRECTED = {**RETAINED, "client_addr": "source_ip", "server_addr": "destination_ip"}

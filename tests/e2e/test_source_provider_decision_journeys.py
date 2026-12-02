@@ -14,7 +14,7 @@ from tests.e2e.test_source_goal_journeys import create_connector, visible_logs
 from tests.e2e.test_source_lifecycle_journeys import source_actions, source_row
 from tests.integration.test_source_https_transport import tls_source  # noqa: F401 -- controlled trusted peer
 
-ARTIFACTS = Path("artifacts/usability_campaign/source-provider-decisions")
+ARTIFACTS = Path("artifacts/e2e/source-provider")
 
 
 @pytest.mark.e2e

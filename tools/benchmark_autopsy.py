@@ -2,7 +2,6 @@ import argparse
 import json
 import os
 import platform
-import resource
 import secrets
 import tempfile
 import time
@@ -15,6 +14,12 @@ from socify.db import connect_path, get_db
 from socify.import_worker import run_import_worker_once
 from socify.seeding import seed_demo_data
 from tools.benchmark_support import distribution, git_revision, memory_total_bytes
+
+try:
+    import resource
+except ImportError:
+    # CPU time and peak memory come from getrusage, which Windows does not have.
+    raise SystemExit("The capacity benchmark runs on Linux or macOS (WSL or the test container on Windows).") from None
 
 
 def ensure(condition, stage):

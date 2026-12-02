@@ -58,7 +58,9 @@ def test_case_opened_from_an_alert_carries_the_alert_and_its_technique(autopsy_c
     created = client.post(f"/api/alerts/{alert['id']}/case", json={})
     assert created.status_code == 201, created.json
     assert created.json["id"] != autopsy_case
-    assert created.json["title"] == f"Investigation: {alert['reason'][:180]}"
+    # The case is named in Arabic, with the English name beside it when the alert's reason is English.
+    assert created.json["title_ar"] == f"تحقيق: {alert['reason'][:180]}"
+    assert created.json["title_en"] == (f"Investigation: {alert['reason'][:180]}" if alert["reason"].isascii() else "")
     assert created.json["severity"] == alert["severity"]
     assert database.execute("SELECT 1 FROM case_alerts WHERE case_id = ? AND alert_id = ?", (created.json["id"], alert["id"])).fetchone()
     assert client.post("/api/alerts/999999/case", json={}).status_code == 404

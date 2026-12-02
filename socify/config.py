@@ -7,8 +7,9 @@ from typing import Any
 
 
 def _boolean(name: str, default: bool = False) -> bool:
+    """A yes/no setting; unset or empty keeps the default, so Compose's ``${NAME:-}`` never turns a default-on setting off."""
     value = os.environ.get(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -35,15 +36,28 @@ def bounded_setting(name: str, default: int, low: int, high: int, *, zero_turns_
     return value
 
 
+# Production session and credential keys: at least 32 characters, as README.md's generator and Compose's messages say.
+MINIMUM_KEY_LENGTH = 32
+
+
 def build_config() -> dict[str, object]:
     environment = os.environ.get("SOCIFY_ENV", "development").strip().lower()
     secret_key = os.environ.get("SOCIFY_SECRET_KEY")
     if environment == "production" and not secret_key:
         raise RuntimeError("SOCIFY_SECRET_KEY is required in production")
+    # Measured without surrounding spaces or line ends: padding a short key does not make it stronger.
+    if environment == "production" and len(str(secret_key).strip()) < MINIMUM_KEY_LENGTH:
+        raise RuntimeError(
+            f"SOCIFY_SECRET_KEY must be at least {MINIMUM_KEY_LENGTH} characters in production (README.md: generate it with secrets.token_urlsafe(48))"
+        )
     effective_secret = secret_key or secrets.token_bytes(32)
     credential_key = os.environ.get("SOCIFY_CREDENTIAL_KEY")
     if environment == "production" and not credential_key:
         raise RuntimeError("SOCIFY_CREDENTIAL_KEY is required in production; reuse the previous SOCIFY_SECRET_KEY value if data was encrypted without it")
+    if environment == "production" and len(str(credential_key).strip()) < MINIMUM_KEY_LENGTH:
+        raise RuntimeError(
+            f"SOCIFY_CREDENTIAL_KEY must be at least {MINIMUM_KEY_LENGTH} characters in production (README.md: generate it with secrets.token_urlsafe(48))"
+        )
     previous_credential_key = os.environ.get("SOCIFY_CREDENTIAL_KEY_PREVIOUS") or None
     metrics_token = os.environ.get("SOCIFY_METRICS_TOKEN", "").strip() or None
     if metrics_token is not None and len(metrics_token) < 32:
@@ -54,7 +68,15 @@ def build_config() -> dict[str, object]:
     codespace_name = os.environ.get("CODESPACE_NAME", "").strip()
     codespace_port = bounded_setting("SOCIFY_PORT", 5000, 1, 65535)
     codespace_host = None
-    if codespace_name and all(char in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in codespace_name) and 1 <= codespace_port <= 65535:
+    # A Codespace's forwarded address is trusted for a development trial only: no other environment accepts a github.dev
+    # host. The name must make one DNS label with the port (at most 63 characters).
+    if (
+        environment == "development"
+        and codespace_name
+        and len(codespace_name) <= 57
+        and all(char in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in codespace_name)
+        and not codespace_name.startswith("-")
+    ):
         codespace_host = f"{codespace_name}-{codespace_port}.app.github.dev"
         trusted_hosts.append(codespace_host)
     return {

@@ -55,7 +55,9 @@ def mssp_setup(app):
 
 def _grant(client, app, setup, role="l2_responder", tenant=1):
     _sign_in(client, app, setup["manager"], setup["provider"], "soc_manager")
-    return client.post("/api/mssp/grants", json={"tenant_workspace_id": tenant, "user_id": setup["analyst"], "role": role})
+    # A manager role in the client is confirmed with the provider manager's password, as on the team page.
+    confirmation = {"current_password": PASSWORD} if role == "soc_manager" else {}
+    return client.post("/api/mssp/grants", json={"tenant_workspace_id": tenant, "user_id": setup["analyst"], "role": role, **confirmation})
 
 
 def test_only_the_provider_manager_grants_and_only_to_linked_clients(app, client, login_as, mssp_setup):
@@ -90,7 +92,8 @@ def test_acting_in_a_client_shows_only_that_client_and_revoking_ends_it_at_once(
     linked = [member for member in members if member["is_delegate"]]
     # The linked account shows the person's own name and whom it acts for; its placeholder address is never sent.
     assert [(member["name"], member["provider_name"], member["email"]) for member in linked] == [("MSSP Analyst", "Provider SOC", None)]
-    assert all(member["email"].endswith("@socify.local") for member in members if not member["is_delegate"])
+    # A responder without users.read sees names, not addresses, for every member.
+    assert all(member["email"] is None for member in members)
     assert "@delegate.invalid" not in client.get("/api/team").get_data(as_text=True)
     me = client.get("/api/auth/me").json["user"]
     assert me["name"] == "MSSP Analyst" and me["provider_name"] == "Provider SOC"
@@ -194,22 +197,24 @@ def test_a_linked_manager_never_keeps_a_client_team_managed(app, client, login_a
     assert answer.status_code == 403 and answer.json["error"]["code"] == "DELEGATE_ACCOUNT_MANAGED"
     _sign_in(client, app, mssp_setup["other_manager"], other, "soc_manager")
     assert client.patch(f"/api/team/members/{mssp_setup['other_manager']}", json={"role": "l1_analyst"}).json["error"]["code"] == "LAST_MANAGER"
+    # Switching one's own account off is refused before any other rule, so the team keeps its manager either way.
     assert (
         client.post(f"/api/team/members/{mssp_setup['other_manager']}/deactivate", json={"reason": "Leaving the team", "current_password": PASSWORD}).json[
             "error"
         ]["code"]
-        == "LAST_MANAGER"
+        == "SELF_DISABLE_DENIED"
     )
     native = database.execute(
         "SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role = 'soc_manager' AND delegate_of IS NULL", (other,)
     ).fetchone()[0]
     assert native == 1
-    # The admin path keeps the same rule: the last own manager or admin of a team cannot be demoted or switched off.
+    # The admin path keeps the same rule: the team's last own administrator, here also its last manager, cannot step
+    # down; the administrator rule is checked first, since without one nobody could restore the team's accounts.
     login_as("admin")
     for manager_id in [row[0] for row in database.execute("SELECT id FROM users WHERE workspace_id = 1 AND role = 'soc_manager' AND delegate_of IS NULL")]:
         database.execute("UPDATE users SET role = 'l1_analyst' WHERE id = ?", (manager_id,))
     answer = client.patch(f"/api/admin/users/{user_ids['admin']}", json={"role": "auditor"})
-    assert answer.status_code == 409 and answer.json["error"]["code"] == "LAST_MANAGER"
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "LAST_ADMIN"
 
 
 def test_withdrawing_a_linked_account_in_the_client_ends_the_grant_everywhere(app, client, login_as, user_ids, mssp_setup, autopsy_case, database):
@@ -225,7 +230,8 @@ def test_withdrawing_a_linked_account_in_the_client_ends_the_grant_everywhere(ap
         (mssp_setup["provider"],),
     ).lastrowid
     _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
-    assert client.post("/api/mssp/grants", json={"tenant_workspace_id": 1, "user_id": second, "role": "soc_manager"}).status_code == 201
+    body = {"tenant_workspace_id": 1, "user_id": second, "role": "soc_manager", "current_password": PASSWORD}
+    assert client.post("/api/mssp/grants", json=body).status_code == 201
     _sign_in(client, app, second, mssp_setup["provider"], "l2_responder")
     assert client.post("/api/mssp/switch", json={"workspace_id": 1}).status_code == 200
     answer = client.post(f"/api/team/members/{delegate}/deactivate", json={"reason": "Withdraw provider access"})
@@ -268,7 +274,8 @@ def _second_delegate(client, app, setup, database, role="soc_manager"):
         (setup["provider"],),
     ).lastrowid
     _sign_in(client, app, setup["manager"], setup["provider"], "soc_manager")
-    assert client.post("/api/mssp/grants", json={"tenant_workspace_id": 1, "user_id": second, "role": role}).status_code == 201
+    confirmation = {"current_password": PASSWORD} if role == "soc_manager" else {}
+    assert client.post("/api/mssp/grants", json={"tenant_workspace_id": 1, "user_id": second, "role": role, **confirmation}).status_code == 201
     return second
 
 
@@ -887,3 +894,31 @@ def test_the_owner_sees_and_ends_a_linked_session(app, client, mssp_setup, datab
     acting = _stolen_linked_session(app, mssp_setup)
     ids = {item["id"] for item in acting.get("/api/auth/sessions").json["items"]}
     assert linked[0]["id"] in ids and ids >= {item["id"] for item in items}
+
+
+def test_a_linked_manager_neither_lists_nor_revokes_the_client_team_tokens(app, client, login_as, mssp_setup, database):
+    from socify.api_tokens import revoke_person_tokens
+
+    login_as("soc_manager")
+    issued = client.post("/api/tokens", json={"name": "Client SIEM", "scopes": ["cases:read"]})
+    assert issued.status_code == 201
+    token_id = issued.json["item"]["id"]
+    assert _grant(client, app, mssp_setup, role="soc_manager").status_code == 201
+    _act_in(client, app, mssp_setup, 1)
+    for answer in (client.get("/api/tokens"), client.delete(f"/api/tokens/{token_id}")):
+        assert answer.status_code == 403 and answer.json["error"]["code"] == "DELEGATE_ACCOUNT_MANAGED"
+    # Ending what the linked account holds ends only its own tokens; the client's native ones stay.
+    with app.app_context():
+        assert revoke_person_tokens(_delegate_id(app, mssp_setup), "grant_revoked") == 0
+        get_db().commit()
+    assert database.execute("SELECT revoked_at FROM api_tokens WHERE id = ?", (token_id,)).fetchone()[0] is None
+
+
+def test_granting_a_client_manager_role_asks_for_the_provider_manager_password(app, client, mssp_setup, database):
+    _sign_in(client, app, mssp_setup["manager"], mssp_setup["provider"], "soc_manager")
+    body = {"tenant_workspace_id": 1, "user_id": mssp_setup["analyst"], "role": "soc_manager"}
+    missing = client.post("/api/mssp/grants", json=body)
+    assert missing.status_code == 403 and missing.json["error"]["code"] == "REAUTHENTICATION_REQUIRED"
+    assert client.post("/api/mssp/grants", json={**body, "current_password": "Not-the-password-2026"}).status_code == 403  # pragma: allowlist secret
+    assert database.execute("SELECT COUNT(*) FROM tenant_grants").fetchone()[0] == 0
+    assert client.post("/api/mssp/grants", json={**body, "current_password": PASSWORD}).status_code == 201  # pragma: allowlist secret

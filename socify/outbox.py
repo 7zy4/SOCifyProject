@@ -216,7 +216,8 @@ def finish(
     error: str | None = None,
     detail: dict[str, Any] | None = None,
 ) -> str:
-    """Record one delivery attempt and decide what happens next; returns the outcome."""
+    """Record one delivery attempt and decide what happens next; returns the outcome ("superseded" when the lease
+    expired and a later attempt owns the message)."""
     now = utc_now()
     if sent:
         outcome, status, next_at = "sent", "sent", _stamp(now)
@@ -226,10 +227,25 @@ def finish(
         outcome, status, next_at = "retry", "pending", _stamp(now + timedelta(seconds=backoff_seconds(int(message["attempts"]))))
     connection.execute("BEGIN IMMEDIATE")
     try:
-        connection.execute(
-            "UPDATE outbox_messages SET status = ?, next_attempt_at = ?, lease_expires_at = NULL, last_error = ?, updated_at = ? WHERE id = ?",
-            (status, next_at, None if sent else (error or "delivery failed")[:300], _stamp(now), message["id"]),
-        )
+        # Only the attempt that still holds the lease records its result: when this worker took longer than its lease,
+        # the message went back to the queue and another attempt owns it now.
+        updated = connection.execute(
+            "UPDATE outbox_messages SET status = ?, next_attempt_at = ?, lease_expires_at = NULL, last_error = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'sending' AND attempts = ? AND lease_expires_at = ?",
+            (
+                status,
+                next_at,
+                None if sent else (error or "delivery failed")[:300],
+                _stamp(now),
+                message["id"],
+                int(message["attempts"]),
+                # The lease too: a manual retry resets attempts to 0, so a later claim can reach the same count.
+                message["lease_expires_at"],
+            ),
+        ).rowcount
+        if not updated:
+            connection.execute("COMMIT")
+            return "superseded"
         connection.execute(
             "INSERT INTO outbox_results (message_id, attempted_at, outcome, status_code, error, detail) VALUES (?, ?, ?, ?, ?, ?)",
             (

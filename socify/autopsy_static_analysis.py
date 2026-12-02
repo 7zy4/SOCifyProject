@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 
 import yara
 
-from .validation import ValidationError
+from .validation import BIDI_CONTROLS, ValidationError
 
 BUILTIN_RULES = 'rule SOCify_EICAR_Test_Marker { strings: $a = "EICAR-STANDARD-ANTIVIRUS-TEST-FILE" condition: $a }'
 
@@ -241,7 +241,7 @@ def inspect_static_bytes(
     clean_name = raw_name.replace("\\", "/").rsplit("/", 1)[-1]
     suffixes = [s.lower() for s in PurePosixPath(clean_name).suffixes]
     declared_ext = suffixes[-1] if suffixes else ""
-    has_bidi_override = any(ch in raw_name for ch in ("\u202e", "\u202d", "\u202a", "\u202b", "\u200e", "\u200f"))
+    has_bidi_override = BIDI_CONTROLS.search(raw_name) is not None
     double_extension = len(suffixes) >= 2 and suffixes[-1] in EXECUTABLE_EXTS and suffixes[-2] in (BENIGN_DOC_EXTS | MACRO_OOXML_EXTS)
 
     magic_code, magic_desc, pe_header = _detect_magic(content)

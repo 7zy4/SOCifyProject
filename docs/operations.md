@@ -4,8 +4,8 @@
 
 ## المسارات
 
-- [Docker Compose](#docker-compose): التشغيل الموصى به على خادم أو جهاز واحد.
-- [Codespaces](codespaces.md): بيئة تجربة خاصة عبر GitHub، ومعها عرض ببيانات جاهزة.
+- التشغيل عبر [Docker Compose](#docker-compose): الطريقة الموصى بها على خادم أو جهاز واحد.
+- التجربة في [Codespaces](codespaces.md): بيئة خاصة على GitHub، ومعها عرض ببيانات جاهزة.
 - [النسخ الاحتياطي](#النسخ-الاحتياطي) و[الاستعادة](#الاستعادة) لحماية البيانات.
 - [دليل الأمان](security-guide.md) لإعداد المفاتيح وTLS والشبكة.
 
@@ -25,7 +25,8 @@
 
 ```bash
 docker compose up -d --build
-docker compose exec socify python -m scripts.bootstrap_team --email owner@example.com --name "مالك المنصة" --team "فريق العمليات"
+docker compose exec socify python -m scripts.bootstrap_team \
+  --email owner@example.com --name "Platform Owner" --team "SOC Team"
 curl -fsS http://127.0.0.1:5000/health/ready
 ```
 
@@ -37,7 +38,8 @@ curl -fsS http://127.0.0.1:5000/health/ready
 <div dir="ltr">
 
 ```bash
-docker compose exec socify python -m scripts.bootstrap_team --email owner@example.com --status
+docker compose exec socify python -m scripts.bootstrap_team \
+  --email owner@example.com --status
 ```
 
 </div>
@@ -54,9 +56,9 @@ docker compose exec socify python -m scripts.bootstrap_team --email owner@exampl
 | egress | الإرسال الخارجي (Webhooks والبريد) ووسيط الطلبات المتزامنة | معطّل افتراضيًا (ملف Compose `egress`)؛ الخدمة الوحيدة المتصلة بالإنترنت، بلا قاعدة القضايا ولا مفتاح الاعتماد ولا مقبس التحليل؛ حجم `socify-outbox` فقط |
 
 - تخزن البيانات في حجم `socify-data`؛ يتبادل التطبيق والتحليل الطلبات عبر `analysis-ipc`.
-- لكل خدمة فحص صحة يظهر في `docker compose ps`: التطبيق والمدخل يفحصان <code dir="ltr">/health/ready</code> (`python /app/scripts/healthcheck.py http http://127.0.0.1:5000/health/ready`؛ المدخل يسأله عبر NGINX فلا يكون سليمًا إلا إذا وصل إلى تطبيق جاهز)، والعمال وخدمة النسخ يقرؤون نبضهم من القاعدة (`python -m scripts.healthcheck worker --name <الاسم> --max-age 120`)، وخدمة التحليل تُسأل بطلب `ping` لا ينفذ عملًا (`python -m scripts.healthcheck analysis`). كل 30 ثانية، بمهلة 5 ثوانٍ وثلاث محاولات. لا يبدأ التطبيق قبل أن تصبح خدمة التحليل سليمة.
+- لكل خدمة فحص صحة يظهر في `docker compose ps`: التطبيق والمدخل يفحصان <code dir="ltr">/health/ready</code> (`python /app/scripts/healthcheck.py http http://127.0.0.1:5000/health/ready`؛ المدخل يسأله عبر NGINX فلا يكون سليمًا إلا إذا وصل إلى تطبيق جاهز)، والعمال وخدمة النسخ يقرؤون نبضهم من القاعدة (`python -m scripts.healthcheck worker --name <الاسم> --max-age 120`، و720 ثانية لـ`ai-worker` لأن طلبًا واحدًا إلى النموذج قد يطول)، وخدمة التحليل تُسأل بطلب `ping` لا ينفذ عملًا (`python -m scripts.healthcheck analysis`). كل 30 ثانية، بمهلة 5 ثوانٍ وثلاث محاولات. لا يبدأ التطبيق قبل أن تصبح خدمة التحليل سليمة.
 - اضبط وكيل الشركة لإنهاء TLS واتبع [خلف وكيل TLS](#خلف-وكيل-tls). يمرر Compose قيم `SOCIFY_HTTPS` و`SOCIFY_TRUSTED_HOSTS` و`SOCIFY_TRUSTED_PROXIES` من <code dir="ltr">.env</code> إلى خدمة التطبيق.
-- Compose المرفق يستخدم HTTP على loopback. لا تعرضه مباشرة كإعداد TLS مكتمل.
+- ملف Compose المرفق يستخدم HTTP على loopback. لا تعرضه مباشرة كإعداد TLS مكتمل.
 - التطبيق على شبكة داخلية لا تملك خروجًا افتراضيًا؛ سحب مصادر HTTPS يحتاج مسار خروج مصرحًا. دفع السجلات إلى موصل القضية لا يتطلب خروج التطبيق.
 - لا تستخدم `docker compose down -v` للإيقاف المعتاد؛ الخيار يحذف أحجام البيانات.
 - لإيقاف الخدمات مع الاحتفاظ بالبيانات: `docker compose down`.
@@ -87,11 +89,13 @@ docker compose -f docker-compose.yml -f docker-compose.tls-proxy.yml up -d
 
 - يثق NGINX بـ`X-Forwarded-For` من عنوان الوكيل وحده، ويمرر عنوان العميل الحقيقي إلى التطبيق. يبقى `SOCIFY_TRUSTED_PROXIES=1`: التطبيق يثق بـNGINX المرفق وحده. `X-Forwarded-For` الذي يرسله العميل لا يُقبل أبدًا.
 - دون هذا الإعداد يظهر كل المستخدمين بعنوان الوكيل، فتصبح خمسون محاولة دخول خاطئة من أي شخص خلال ربع ساعة قفلًا للمنظمة كلها (`SOCIFY_LOGIN_IP_ATTEMPTS`).
-- `SOCIFY_HTTPS=1` يضع علامة `Secure` على كعكة الجلسة ويرسل HSTS. الإنتاج يرفض البدء دونه، إلا إذا ضبطت `SOCIFY_ALLOW_PLAIN_HTTP=1` عمدًا لتجربة على loopback فقط، ويُسجل ذلك تحذيرًا عند كل بدء.
+- ضبط `SOCIFY_HTTPS=1` يضع علامة `Secure` على كعكة الجلسة ويرسل HSTS. الإنتاج يرفض البدء دونه، إلا إذا ضبطت `SOCIFY_ALLOW_PLAIN_HTTP=1` عمدًا لتجربة على loopback فقط، ويُسجل ذلك تحذيرًا عند كل بدء.
 
 ## الإعدادات الأساسية
 
 كل إعداد عددي يُقرأ رقمًا صحيحًا بأرقام ASCII. القيمة غير الرقمية أو الخارجة عن حدودها تمنع الإقلاع برسالة تسمي المتغير، ولا تُستبدل بالافتراضي بصمت. الصفر يعني «معطّل» فقط في الحدود التي يُسمح بتعطيلها، كما يذكر الجدول.
+
+يقرأ Compose كل متغير في هذا الجدول من <code dir="ltr">.env</code> ويمرره إلى الخدمات التي تستخدمه: إعدادات الجلسة وحدود الدخول وقائمة مصادر السحب وعمليات Gunicorn لخدمة `socify`، وموافقة القضايا وحدود الرفع والاستيراد وتجميع الاستقبال لـ`socify` و`autopsy-worker` و`import-worker` معًا. المتغير غير المضبوط أو الفارغ يعني الافتراضي المذكور.
 
 | المتغير | الغرض |
 |---|---|
@@ -107,25 +111,27 @@ docker compose -f docker-compose.yml -f docker-compose.tls-proxy.yml up -d
 | `SOCIFY_SESSION_IDLE_SECONDS` | تنتهي الجلسة بعد هذه المدة دون طلب من المستخدم؛ الافتراضي 3600 ثانية، و0 يعطّل الحد، والمسموح غيره من 300 إلى 86400. متابعة حالة المهام في الخلفية لا تمدد الجلسة، وتنبّه الواجهة قبل الانتهاء بدقيقتين |
 | `SOCIFY_LOGIN_ATTEMPTS` و`SOCIFY_LOGIN_IP_ATTEMPTS` | حد المحاولات الفاشلة للحساب من عنوان واحد، ثم للعنوان عبر كل الحسابات، خلال `SOCIFY_LOGIN_WINDOW_SECONDS` (الافتراضي 900 ثانية، والمسموح من 60 إلى 86400)؛ الافتراضي 5 و50. حد الحساب من عنوان واحد لا يُعطّل (من 1 إلى 100)، وحد العنوان يعطّله 0 (وإلا من 1 إلى 100000). حد الحساب يعدّ الأخطاء بعد آخر دخول ناجح من العنوان نفسه فقط، وخطوة طلب رمز MFA بعد كلمة مرور صحيحة لا تُعد محاولة فاشلة. حد العنوان لا يصفّره دخول ناجح |
 | `SOCIFY_LOGIN_ACCOUNT_ATTEMPTS` | حد أخطاء الحساب عبر كل العناوين بعد آخر دخول ناجح، خلال نافذة الدخول؛ الافتراضي 20، و0 يعطّله، وإلا من 1 إلى 1000. بعد بلوغه لا يُرفض الحساب نهائيًا بل يُبطأ: `429 LOGIN_RATE_LIMITED` مع `Retry-After` يبدأ بـ30 ثانية ويتضاعف مع كل خطأ جديد حتى طول النافذة. العنوان الذي دخل منه صاحب الحساب سابقًا لا يُبطأ |
-| `SOCIFY_REAUTH_ATTEMPTS` | حد التحقق الخاطئ من كلمة المرور داخل الجلسة (تغيير كلمة المرور وبدء MFA وإلغاؤه، وترقية عضو إلى مدير أو خفض دور مدير أو إيقافه أو إعادة تفعيله، وإعادة ضبط MFA لعضو، واعتماد احتواء يطلب كلمة المرور) للحساب عبر كل العناوين خلال نافذة الدخول؛ الافتراضي 5، و0 يعطّل الحد، وإلا من 1 إلى 100 |
+| `SOCIFY_REAUTH_ATTEMPTS` | حد التحقق الخاطئ من كلمة المرور داخل الجلسة (تغيير كلمة المرور وبدء MFA وإلغاؤه، وترقية عضو إلى مدير أو خفض دور مدير أو إيقافه أو إعادة تفعيله، ودعوة مدير، ومنح عضو MSSP دور مدير لدى عميل، وإعادة ضبط MFA لعضو، واعتماد احتواء يطلب كلمة المرور) للحساب عبر كل العناوين خلال نافذة الدخول؛ الافتراضي 5، و0 يعطّل الحد، وإلا من 1 إلى 100 |
 | `SOCIFY_REAUTH_REVOKE_SESSION` | عند بلوغ حد إعادة التحقق تُنهى الجلسة الحالية؛ الافتراضي 1، و0 يبقي الجلسة ويرفض المحاولات حتى انتهاء النافذة |
 | `SOCIFY_REGISTER_ATTEMPTS` و`SOCIFY_SOURCE_KEY_ATTEMPTS` | حد محاولات التسجيل المرفوضة، ومفاتيح المصادر وتوقيعات تكاملات الاستقبال الخاطئة، من عنوان واحد؛ الافتراضي 20، و0 يعطّله، وإلا من 1 إلى 10000 |
 | `SOCIFY_ANALYSIS_SOCKET` | مسار مقبس خدمة التحليل |
+| `SOCIFY_WORKERS` و`SOCIFY_THREADS` | عمليات Gunicorn وخيوط كل عملية لخدمة `socify`؛ الافتراضي 2 و4، والمسموح من 1 إلى 64 لكل منهما |
+| `SOCIFY_REQUEST_TIMEOUT` | مهلة عامل Gunicorn للطلب الواحد؛ الافتراضي 60 ثانية، والمسموح من 10 إلى 900. لا تقل المهلة الفعلية عن `SOCIFY_ANALYSIS_TIMEOUT_SECONDS` مضافًا إليها 15 ثانية، فلا يُقطع طلب ينتظر خدمة التحليل قبل وصول ردها، ومهلة القراءة في NGINX تغطي أكبر ميزانية تحليل مسموحة |
 | `SOCIFY_ANALYSIS_TIMEOUT_SECONDS` و`SOCIFY_ANALYSIS_CPU_SECONDS` | ميزانية إعداد التقرير الواحد في خدمة التحليل المعزولة: الوقت الفعلي (الافتراضي 50 ثانية، المسموح 20 إلى 600) ووقت المعالج (الافتراضي 40، المسموح 15 إلى 600). قيمة خارج الحدود أو غير رقمية توقف خدمة التحليل عند بدئها. اضبط الوقت نفسه على `socify` و`autopsy-worker` و`analysis`. صورة `analysis` تبني ذاكرة Fontconfig وتترجم وحدات بايثون مسبقًا، والـPDF يُرسم من خطوط TrueType المرفقة، فيكتمل تقرير التحقيق الكامل للعرض التجريبي من أول محاولة بعد إعادة تشغيل الخدمة في نحو 6 ثوانٍ فعلية على جهاز بأربع أنوية (ونحو 20 ثانية حين ينشغل الجهاز بأحمال أخرى)، والتقارير التنظيمية بين 2 و10 ثوانٍ |
 | `SOCIFY_EGRESS_ENABLED` | للتطبيق: يسمح بوضع الرسائل في صندوق الإرسال؛ الافتراضي 0 فلا يُرسل شيء خارج المنصة |
 | `SOCIFY_OUTBOX_DATABASE` | قاعدة صندوق الإرسال المشتركة بين التطبيق وخدمة `egress`؛ في Compose <code dir="ltr">/outbox/outbox.db</code> على حجم `socify-outbox` |
 | `SOCIFY_EGRESS_ALLOWLIST` | لخدمة `egress`: أسماء المضيفين المسموح الاتصال بها، مفصولة بفواصل؛ فارغ افتراضيًا فلا اتصال بأي مضيف |
-| `SOCIFY_EGRESS_WEBHOOKS` | لخدمة `egress`: وجهات Webhook بصيغة <code dir="ltr">name=https://...</code> مفصولة بفواصل؛ الرسالة تحمل الاسم فقط. السر اختياري في <span dir="ltr">`SOCIFY_EGRESS_WEBHOOK_SECRET_<NAME>`</span> ويوقّع الطلب بـ`X-SOCify-Signature` |
+| `SOCIFY_EGRESS_WEBHOOKS` | لخدمة `egress`: وجهات Webhook بصيغة <code dir="ltr">name=https://...</code> مفصولة بفواصل؛ الرسالة تحمل الاسم فقط. سر التوقيع اختياري في <span dir="ltr">`SOCIFY_EGRESS_WEBHOOK_SECRET_<NAME>`</span> داخل `connectors.env` لا في <code dir="ltr">.env</code>، فلا تراه إلا `egress`، ويوقّع الطلب بـ`X-SOCify-Signature` |
 | `SOCIFY_EGRESS_MAX_ATTEMPTS` | لخدمة `egress`: عدد محاولات التسليم قبل اعتبار الرسالة فاشلة؛ الافتراضي 8، والانتظار بين المحاولات يبدأ بـ30 ثانية ويتضاعف حتى ساعة |
 | `SOCIFY_SMTP_HOST` و`SOCIFY_SMTP_PORT` و`SOCIFY_SMTP_TLS` و`SOCIFY_SMTP_USERNAME` و`SOCIFY_SMTP_PASSWORD` و`SOCIFY_SMTP_FROM` | لخدمة `egress`: خادم البريد. TLS إلزامي (`starttls` افتراضيًا على 587، أو `ssl` على 465) مع التحقق من الشهادة، والمضيف يجب أن يكون في قائمة السماح |
-| `SOCIFY_EGRESS_TOKEN` | لخدمة `egress`: رمز الوسيط الداخلي `POST /relay` على المنفذ 8081 (32 محرفًا على الأقل)؛ غير مضبوط افتراضيًا فالوسيط معطّل |
+| `SOCIFY_EGRESS_TOKEN` | لخدمة `egress`: رمز الوسيط `POST /relay` على المنفذ 8081 (32 محرفًا على الأقل)؛ غير مضبوط افتراضيًا فالوسيط معطّل. لا يستدعيه التطبيق، وفي Compose لا تصل إليه أي خدمة لأن `egress` على شبكة `egress` وحدها |
 | `SOCIFY_INTAKE_GROUP_SECONDS` | نافذة تجميع التنبيه الوارد المتكرر بالثواني؛ الافتراضي 3600، والمسموح من 0 إلى 86400 |
 | `SOCIFY_BACKUP_INTERVAL_HOURS` | لخدمة `backup`: الفاصل بين النسخ المجدولة بالساعات؛ الافتراضي 24، والمسموح من 1 إلى 720 |
 | `SOCIFY_BACKUP_KEEP` | لخدمة `backup`: عدد النسخ الأحدث التي تبقى؛ الافتراضي 14، والمسموح من 1 إلى 1000 |
 | `SOCIFY_BACKUP_KEY` | لخدمة `backup` ولـ`scripts.restore --decrypt`: مفتاح تشفير النسخ، 32 محرفًا على الأقل، منفصل عن `SOCIFY_CREDENTIAL_KEY`. غير مضبوط افتراضيًا فتُحفظ النسخ دون تشفير؛ اضبطه في <code dir="ltr">.env</code> لتشفيرها |
 | `SOCIFY_BACKUP_DIR` | لخدمة `backup`: مجلد النسخ؛ الافتراضي <code dir="ltr">/backups</code> (حجم `socify-backups`) |
 | `SOCIFY_SOURCE_ALLOWLIST` | أسماء مصادر HTTPS المصرح بها |
-| `SOCIFY_MAX_UPLOAD_BYTES` و`SOCIFY_MAX_IMPORT_ROWS` | حدود الرفع والصفوف؛ الافتراضي 10 MiB و100000 صف |
+| `SOCIFY_MAX_UPLOAD_BYTES` و`SOCIFY_MAX_IMPORT_ROWS` | حدود الرفع والصفوف؛ الافتراضي 10 MiB و100000 صف. المدخل يقبل 10 MiB أيضًا (<code dir="ltr">client_max_body_size 10m</code> في <code dir="ltr">deploy/nginx.conf</code>)؛ إن رفعت الحد فارفعه هناك أيضًا، وإلا رد المدخل `413` قبل أن يصل الطلب إلى التطبيق |
 | `SOCIFY_MAX_PENDING_IMPORT_JOBS` | حد طابور الاستيراد؛ الافتراضي 100 مهمة منتظرة |
 | `SOCIFY_REQUIRE_CASE_APPROVAL=1` | سياسة اختيارية، معطّلة افتراضيًا: تبدأ القضية الجديدة بانتظار اعتماد المدير، وتبقى أدواتها مقفلة حتى يعتمدها |
 | `SOCIFY_REQUIRE_INVESTIGATION_SELECTION=1` | سياسة اختيارية، معطّلة افتراضيًا: لا تُفتح أدوات القضية إلا بعد اختيارها من صفحة القضايا |
@@ -157,8 +163,10 @@ Wazuh (تكامل مخصص في `ossec.conf` على المدير، بمصادق�
 
 ```bash
 #!/bin/sh
-# /var/ossec/integrations/custom-socify: integratord passes the alert file, api_key and hook_url.
-curl -sS -X POST -H "Authorization: Bearer $2" -H "Content-Type: application/json" --data @"$1" "$3"
+# /var/ossec/integrations/custom-socify
+# integratord passes the alert file, api_key and hook_url.
+curl -sS -X POST -H "Authorization: Bearer $2" \
+  -H "Content-Type: application/json" --data @"$1" "$3"
 ```
 
 </div>
@@ -182,11 +190,18 @@ Splunk: إجراء Webhook المدمج لا يضيف ترويسات؛ استخ�
 <div dir="ltr">
 
 ```bash
-body='{"alerts":[{"id":"edr-1","title":"Blocked ransomware","severity":"critical","time":"2026-11-26T08:00:00Z","entities":{"hosts":["FS-02"]}}]}'
+body='{"alerts":[{"id":"edr-1","title":"Blocked ransomware",
+ "severity":"critical","time":"2026-11-26T08:00:00Z",
+ "entities":{"hosts":["FS-02"]}}]}'
 ts=$(date +%s)
-sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SOCIFY_INTAKE_SECRET" -hex | sed 's/^.* //')
-curl -sS -X POST "https://socify.example.com/api/intake/2/alerts" -H "Content-Type: application/json" \
-  -H "X-SOCify-Timestamp: $ts" -H "X-SOCify-Signature: sha256=$sig" --data "$body"
+sig=$(printf '%s.%s' "$ts" "$body" \
+  | openssl dgst -sha256 -hmac "$SOCIFY_INTAKE_SECRET" -hex \
+  | sed 's/^.* //')
+curl -sS -X POST "https://socify.example.com/api/intake/2/alerts" \
+  -H "Content-Type: application/json" \
+  -H "X-SOCify-Timestamp: $ts" \
+  -H "X-SOCify-Signature: sha256=$sig" \
+  --data "$body"
 ```
 
 </div>
@@ -198,17 +213,25 @@ curl -sS -X POST "https://socify.example.com/api/intake/2/alerts" -H "Content-Ty
 <div dir="ltr">
 
 ```text
-socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SMTP عبر قائمة السماح-->  الوجهة
-      (شبكة داخلية بلا خروج)                          (socify-internal + egress)
+socify + workers    internal network only, no route out
+       |
+       |  outbox_messages (socify-outbox volume)
+       v
+    egress          egress network only
+       |
+       |  HTTPS / SMTP to allow-listed destinations only
+       v
+  destination
 ```
 
 </div>
 
-- الإرسال معطّل افتراضيًا. لتفعيله: اضبط في <code dir="ltr">.env</code> قائمة السماح `SOCIFY_EGRESS_ALLOWLIST` والوجهات `SOCIFY_EGRESS_WEBHOOKS` أو إعدادات <span dir="ltr">`SOCIFY_SMTP_*`</span>، ثم `SOCIFY_EGRESS_ENABLED=1`، وشغّل `docker compose --profile egress up -d`.
-- الرسالة تحمل اسم الوجهة أو عنوان البريد والمحتوى فقط؛ عناوين Webhook وأسرارها وبيانات SMTP في بيئة خدمة `egress` وحدها.
+- الإرسال معطّل افتراضيًا. لتفعيله: اضبط في <code dir="ltr">.env</code> قائمة السماح `SOCIFY_EGRESS_ALLOWLIST` والوجهات `SOCIFY_EGRESS_WEBHOOKS` أو إعدادات <span dir="ltr">`SOCIFY_SMTP_*`</span>، ثم `SOCIFY_EGRESS_ENABLED=1`، وضع أسرار توقيع Webhook (<span dir="ltr">`SOCIFY_EGRESS_WEBHOOK_SECRET_<NAME>`</span>) في `connectors.env` بجوار `docker-compose.yml`، وشغّل `docker compose --profile egress up -d`.
+- الرسالة تحمل اسم الوجهة أو عنوان البريد والمحتوى فقط؛ عناوين Webhook وأسرار توقيعها وبيانات SMTP في بيئة خدمة `egress` وحدها.
+- خدمة `egress` على شبكة `egress` وحدها: تستلم العمل من حجم `socify-outbox`، ولا طريق لها إلى خدمة `socify` ولا إلى <code dir="ltr">/health/metrics</code> ولا إلى غيرهما في الشبكة الداخلية.
 - كل طلب HTTPS يمر بالعميل نفسه المستخدم لسحب المصادر: مضيف من قائمة السماح وعناوين DNS عامة فقط، واتصال مثبت على العنوان المفحوص، وتحقق TLS، ورفض إعادة التوجيه، ومهلة واحدة وحد لحجم الرد. البريد يتصل بالعنوان المفحوص نفسه مع TLS يتحقق من اسم الخادم.
 - الفشل المؤقت (انقطاع، مهلة، 5xx، 408، 429) يُعاد بانتظار متزايد حتى `SOCIFY_EGRESS_MAX_ATTEMPTS`؛ الوجهة غير المعروفة أو رد 4xx آخر يُعد فشلًا نهائيًا. يرى المدير الرسائل وحالتها في `GET /api/outbox` ويعيد إرسال الفاشلة بـ`POST /api/outbox/<id>/retry`.
-- للحاجات المتزامنة (مثل الدخول الموحد لاحقًا) يوفر الوسيط `POST /relay` على الشبكة الداخلية، بمصادقة `SOCIFY_EGRESS_TOKEN`، ونوعين فقط من الطلبات: `get_json` و`post_form` إلى مضيفات قائمة السماح.
+- الوسيط `POST /relay` للحاجات المتزامنة مستقبلًا (مثل الدخول الموحد)، بمصادقة `SOCIFY_EGRESS_TOKEN`، ونوعين فقط من الطلبات: `get_json` و`post_form` إلى مضيفات قائمة السماح. لا يستدعيه التطبيق اليوم، ولا تصل إليه خدمات Compose؛ من يحتاجه يربط الخدمة المستدعية بشبكة `egress` عمدًا.
 - خدمة `egress` تكتب نبضها في قاعدة صندوق الإرسال، ويقرؤه فحص الصحة بـ<code dir="ltr">--database /outbox/outbox.db</code>.
 
 ## الفرز الذكي
@@ -223,7 +246,7 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 
 - يشغّل عاملٌ مستقل الطلبات: `docker compose --profile ai up -d`. عامل القضايا يفتح ملفات غير موثوقة ويبقى بلا شبكة، أما `ai-worker` فعلى شبكة `ai` وحدها؛ صل خادم النموذج بهذه الشبكة.
 - يُرفض عنوان نموذج يُحل إلى عنوان عام إلا إذا ضبطت `SOCIFY_AI_ALLOW_REMOTE=1` عمدًا، لأن أدلة القضايا ستخرج من شبكتك عندها. حتى مع هذا الإذن يلزم <code dir="ltr">https://</code> للعنوان العام كي لا تعبر الأدلة و`SOCIFY_AI_API_KEY` الإنترنت نصًا مكشوفًا، وتبقى عناوين الربط المحلي (ومنها خدمة البيانات الوصفية السحابية `169.254.169.254`) وغير المحددة ومتعددة البث والمحجوزة مرفوضة دائمًا.
-- `SOCIFY_AI_TIMEOUT_SECONDS` (الافتراضي 90، من 5 إلى 600) مهلة كل طلب؛ الرد الأكبر من 512 KiB يُرفض. الفشل المؤقت (تعذر الاتصال أو خطأ الخادم) يُعاد حتى ثلاث محاولات.
+- المتغير `SOCIFY_AI_TIMEOUT_SECONDS` (الافتراضي 90، من 5 إلى 600) مهلة كل طلب؛ الرد الأكبر من 512 KiB يُرفض. الفشل المؤقت (تعذر الاتصال أو خطأ الخادم) يُعاد حتى ثلاث محاولات.
 - يفعّل المدير الفرز لفريقه ويحدد الفرز التلقائي للتنبيهات الواردة من خطورة معينة ومدة الفرز اليدوي المرجعية من صفحة «التكاملات».
 - حزمة الأدلة تُبنى لحظة الطلب بصلاحيات من طلبها (سجلات القضية كما يراها، وتنبيهاتها وأصولها ومؤشراتها وأدلتها، أو حقول التنبيه الوارد وكياناته وحمولته)، وتُحفظ مشفرة مع بصمتها SHA-256 وتدخل تدوير المفتاح. حدها 140 عنصرًا و96 KiB. وتضيف إليها المنصة دون أي اتصال: أدوات النظام المشروعة التي يُساء استخدامها (LOLBins مثل `certutil` و`rundll32` و`mshta`) إن ذُكرت في الأدلة مع تقنيات ATT&CK المعروفة لها، وتقنيات MITRE D3FEND الدفاعية المقابلة لتقنيات ATT&CK في الحزمة، ونتائج التحليل الساكن لعينات القضية (الحكم ودرجة الخطر وقواعد YARA المطابقة)، ومطابقات قائمة المراقبة والاستخبارات المحلية المفعّلة. كلها عناصر يُستشهد بها كبقية الأدلة.
 - ما يعيده النموذج يُقبل في قالب ثابت فقط: حكم من أربعة، وثقة، ونص عربي وإنجليزي، وتقنيات ATT&CK موجودة في الكتالوج المحلي، وإجابات التقرير السريع من قوائمه. كل ادعاء بلا استشهاد بعنصر موجود في الحزمة يُحذف ويُحسب، والحكم بلا نتيجة مستشهد بها يصبح «يحتاج تحقيقًا».
@@ -243,7 +266,7 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 
 ### تعريف الموصلات
 
-- `SOCIFY_CONTAINMENT_CONNECTORS` في <code dir="ltr">.env</code>: قائمة <span dir="ltr">`name:kind[:action+action]`</span> مفصولة بفواصل، والنوع `wazuh` أو `microsoft` أو `webhook`، مثل `edge-fw:webhook,defender:microsoft,wazuh-lab:wazuh:block_indicator+isolate_host`. القائمة بلا أسرار؛ يقرؤها التطبيق ليعرض الموصلات على الفرق، وتحدد الإجراءات المسموحة لكل موصل إن ذُكرت. موصل `wazuh` يلزمه ذكر إجراءاته (`wazuh-lab:wazuh:block_indicator+isolate_host`) لأن أوامره في `connectors.env` لا يراها إلا `egress`؛ بدونها يتوقف التطبيق عند التشغيل برسالة تذكر الإصلاح، ويرفض `egress` إجراءً مذكورًا بلا أمره. Microsoft Defender يحجر الملفات ببصمة SHA-1 فقط، فلا يقبل الطلب ولا المحاكاة بصمة SHA-256 للحجر عبره.
+- المتغير `SOCIFY_CONTAINMENT_CONNECTORS` في <code dir="ltr">.env</code>: قائمة <span dir="ltr">`name:kind[:action+action]`</span> مفصولة بفواصل، والنوع `wazuh` أو `microsoft` أو `webhook`، مثل `edge-fw:webhook,defender:microsoft,wazuh-lab:wazuh:block_indicator+isolate_host`. القائمة بلا أسرار؛ يقرؤها التطبيق ليعرض الموصلات على الفرق، وتحدد الإجراءات المسموحة لكل موصل إن ذُكرت. موصل `wazuh` يلزمه ذكر إجراءاته (`wazuh-lab:wazuh:block_indicator+isolate_host`) لأن أوامره في `connectors.env` لا يراها إلا `egress`؛ بدونها يتوقف التطبيق عند التشغيل برسالة تذكر الإصلاح، ويرفض `egress` إجراءً مذكورًا بلا أمره. Microsoft Defender يحجر الملفات ببصمة SHA-1 فقط، فلا يقبل الطلب ولا المحاكاة بصمة SHA-256 للحجر عبره.
 - بيانات الاعتماد في ملف `connectors.env` بجوار `docker-compose.yml`. تقرؤه خدمة `egress` وحدها، والملف في <code dir="ltr">.gitignore</code>. كل متغير يبدأ بـ<span dir="ltr">`SOCIFY_CONNECTOR_<NAME>_`</span>، والاسم بأحرف كبيرة والشرطة فيه `_`:
 
 | النوع | المتغيرات |
@@ -279,7 +302,7 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 | `urlhaus` | IP، نطاق (بحث المضيف) | `SOCIFY_ENRICH_ABUSECH_KEY` | `urlhaus-api.abuse.ch` |
 | `malwarebazaar` | SHA-256 | `SOCIFY_ENRICH_ABUSECH_KEY` | `mb-api.abuse.ch` |
 
-- `SOCIFY_ENRICHMENT_PROVIDERS` في <code dir="ltr">.env</code> قائمة أسماء بلا أسرار، يقرؤها التطبيق وخدمة `egress`. المفاتيح في `connectors.env` تقرؤه `egress` وحدها، والمزود المعرّف بلا مفتاح يوقف بدء الخدمة برسالة تسمي المتغير.
+- المتغير `SOCIFY_ENRICHMENT_PROVIDERS` في <code dir="ltr">.env</code> قائمة أسماء بلا أسرار، يقرؤها التطبيق وخدمة `egress`. المفاتيح في `connectors.env` تقرؤه `egress` وحدها، والمزود المعرّف بلا مفتاح يوقف بدء الخدمة برسالة تسمي المتغير.
 - لا يُرسل إلا قيمة المؤشر: عنوان IP عام، أو نطاق، أو بصمة SHA-256. العناوين الخاصة والمحجوزة (RFC 1918 والحلقة المحلية وlink-local و100.64.0.0/10 والتوثيق والبث المتعدد) والنطاقات ذات اللواحق الداخلية (<code dir="ltr">.local</code> و<code dir="ltr">.lan</code> و<code dir="ltr">.internal</code> و<code dir="ltr">.corp</code> و<code dir="ltr">.home.arpa</code> و<code dir="ltr">.test</code> وما يشبهها) ونطاقات الفريق الداخلية التي يكتبها المدير لا تُرسل، ويظهر السبب بجانب المؤشر. ولا يُرسل اسم القضية ولا أي سجل.
 - يُعاد فحص كل قيمة في صندوق الإرسال وفي `egress` قبل الطلب. الرد يُختصر إلى أرقام ونصوص قصيرة منظفة، ويُحفظ ادعاءً من المزود بوقته، ولا يغيّر تقييم المؤشر.
 - النتائج محفوظة لكل فريق مدة `SOCIFY_ENRICHMENT_TTL_HOURS` (الافتراضي 24، من 1 إلى 720)؛ الطلب خلالها لا يُرسل من جديد. الطلب الواحد حتى 25 قيمة، والفشل المؤقت (429 أو 5xx) يُعاد كبقية رسائل الإرسال.
@@ -291,9 +314,9 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 ## الامتثال التنظيمي
 
 - الكتالوجات المدمجة في <span dir="ltr">`socify/compliance_data/`</span> بمصدر رسمي وتاريخ مراجعة لكل منها:
-  - `nca-ecc-2-2024`: الضوابط الأساسية للأمن السيبراني ECC-2:2024، كل المكونات الأساسية والفرعية (4 و28) بالعربية والإنجليزية، ونص ضوابط إدارة سجلات الأحداث (2-12) وإدارة الحوادث (2-13) كاملًا.
-  - `nca-ccc-2-2024`: ضوابط الحوسبة السحابية CCC-2:2024 لمقدم الخدمة (P) والمستأجر (T) في سجلات الأحداث (2-11) والحوادث (2-12). النص الإنجليزي من الهيئة، والعربي ترجمة SOCify معلّمة بذلك.
-  - `sama-csf-1-0`: ملخصات متطلبات الضابط 3.3.15 في إطار البنك المركزي، وحقول التقرير الرسمي من (أ) إلى (ك)، مع رابط النص الملزم في دليل القواعد.
+  - الإطار `nca-ecc-2-2024`: الضوابط الأساسية للأمن السيبراني ECC-2:2024، كل المكونات الأساسية والفرعية (4 و28) بالعربية والإنجليزية، ونص ضوابط إدارة سجلات الأحداث (2-12) وإدارة الحوادث (2-13) كاملًا.
+  - الإطار `nca-ccc-2-2024`: ضوابط الحوسبة السحابية CCC-2:2024 لمقدم الخدمة (P) والمستأجر (T) في سجلات الأحداث (2-11) والحوادث (2-12). النص الإنجليزي من الهيئة، والعربي ترجمة SOCify معلّمة بذلك.
+  - الإطار `sama-csf-1-0`: ملخصات متطلبات الضابط 3.3.15 في إطار البنك المركزي، وحقول التقرير الرسمي من (أ) إلى (ك)، مع رابط النص الملزم في دليل القواعد.
 - أطر أخرى (مثل CSCC أو إطار داخلي) يستوردها مدير الأمن السيبراني من صفحة الفريق بملف JSON بالصيغة نفسها: `id` و`authority` و`code` و`name` (`ar` و`en`) و`source` (`url` بـhttps و`checked`) و`controls` (لكل ضابط `id` و`level` من domain أو subdomain أو control أو subcontrol و`parent` يسبقه و`name` أو `text` بالعربية والإنجليزية). لا يشحن SOCify ضوابط لم يتحقق منها من نصها الرسمي. الصيغة كاملة بحقولها وحدودها ومثال في [صيغة كتالوج الامتثال المستورد](compliance-catalog-format.md). في 2026-11-28 لم يكن نص CSCC-1:2019 منشورًا على `nca.gov.sa`، فلا يأتي مدمجًا.
 - تنبيهات الجرس للمهل التنظيمية: مرة حين تقترب مهلة خطوة (ربع مدتها أو ساعة، أيهما أكبر) ومرة حين تتجاوزها، لمسؤولي القضية ومديري الفريق، وتفتح تبويب الامتثال للقضية. يفحصها `autopsy-worker` كل دقيقة مع مهل الاستجابة، ولا تتكرر للموعد نفسه؛ تسجيل الخطوة يوقفها.
 - المهل إعداد للفريق لا قاعدة مدمجة: نصوص الجهات تقول «فورًا» أو لا تحدد ساعة، فيحدد المدير لكل جهة دقائق الإشعار الأولي والتقرير التفصيلي وتقرير الإغلاق. يبدأ العد من وقت اكتشاف الحادثة (وقت إنشاء القضية افتراضيًا، ويُعدل بسبب يُسجل).
@@ -309,7 +332,8 @@ socify / العمال  --(socify-outbox: outbox_messages)-->  egress  --HTTPS/SM
 <div dir="ltr">
 
 ```bash
-python -m scripts.mssp link --provider <رقم فريق المزود> --tenant <رقم فريق العميل>
+python -m scripts.mssp link --provider <provider-team-id> \
+  --tenant <tenant-team-id>
 python -m scripts.mssp list
 ```
 
@@ -319,14 +343,15 @@ python -m scripts.mssp list
 - «العمل لدى هذا العميل» ينقل الجلسة إلى الحساب المرتبط، فتسري صلاحيات فريق العميل ونطاق قضاياه كما هي، ولا يصل شيء من فريق آخر. «العودة» تعيد الجلسة إلى حساب العضو. كل تبديل في التدقيق.
 - الحساب المرتبط لا يدخل بكلمة مرور، ولا يعمل إلا في جلسة بدأها صاحبه والمنح قائم، ولا يصدر رموز API ولا دعوات ولا مفاتيح استقبال للمصادر، ولا ينشئ تكاملات التنبيهات أو يعدّلها، ولا يغيّر أدوار أعضاء العميل الأصليين أو صلاحيات أدواره ولا يوقفهم؛ ذلك لمدير العميل نفسه. إلغاء المنح يوقفه وينهي جلساته فورًا ويسحب ما لم يُستخدم من دعوات أصدرها ويوقف تكاملات التنبيهات التي أنشأها ويسحب مفاتيح الاستقبال التي أصدرها للمصادر وموصلات SIEM في القضايا، ويُسجل في تدقيق الفريقين. إن أعاد مدير العميل تشغيل أحد هذه التكاملات صار مالكه.
 - الترقية إلى هذا الإصدار (الترحيل 3) تسحب مفتاح الاستقبال من كل مصدر أو موصل SIEM في قضية كان مفتاحه الساري صادرًا عن حساب مرتبط، وتوقف تكاملات التنبيهات التي أنشأتها حسابات مرتبطة، وتسجل ذلك في تدقيق الفريقين. بعد الترقية راجع صفحة المصادر والتكاملات: أصدر مفتاحًا جديدًا للمصدر الذي ما زال مطلوبًا وحدّث المرسل به، وأعد تشغيل التكامل المطلوب.
+- الترحيل 4 يجعل البريد الإلكتروني فريدًا لكل حساب مهما اختلفت حالة أحرفه، كما يُسجَّل الدخول به. إن وُجد حسابان يختلف بريدهما في حالة الأحرف فقط يتوقف بدء التشغيل برسالة تطلب تعديل أحدهما أو حذفه قبل الترقية.
 - تغيير كلمة مرور العضو أو مصادقته أو دوره أو إيقافه ينهي جلسات حساباته المرتبطة لدى كل العملاء، ويرى العضو هذه الجلسات في «الملف الشخصي» وينهيها من هناك.
 - لوحة «العملاء» للعضو تعرض لكل عميل منحه: القضايا المفتوحة والحرجة والعالية، وتجاوز مهلة الاستجابة، والمهل التنظيمية المتأخرة والقريبة، وحمل المحللين، وأهم القضايا.
-- هوية التقارير لكل فريق (الاسم واللون والترويسة والتذييل وشعار PNG حتى 200 KiB و1200 × 600) من صفحة الفريق، وتُحفظ مع نسخة التقرير؛ فتقارير العميل تحمل هويته.
+- هوية التقارير لكل فريق (الاسم واللون والترويسة والتذييل وشعار PNG حتى 200 KiB بعرض حتى 1200 بكسل وارتفاع حتى 600) من صفحة الفريق، وتُحفظ مع نسخة التقرير؛ فتقارير العميل تحمل هويته.
 - قاعدة البيانات واحدة لكل الفرق بعزل الفريق في كل استعلام. لماذا يبقى SQLite الآن ومسار PostgreSQL في [ADR 0001](adr/0001-database-backend.md).
 
 ## العمال المستقلون
 
-- Compose يشغّل العمال؛ الأوامر التالية لمسؤول ينشر الخدمات منفردة.
+- يشغّل Compose العمال؛ الأوامر التالية لمسؤول ينشر الخدمات منفردة.
 - استخدم قاعدة البيانات ومفاتيح التشفير نفسها في التطبيق والعمال.
 - أبق `SOCIFY_IMPORT_INLINE_EXECUTION=0` في الإنتاج.
 
@@ -402,7 +427,8 @@ docker compose logs --tail 100 analysis autopsy-worker import-worker
 <div dir="ltr">
 
 ```bash
-docker run --rm -v socifyproject_socify-backups:/backups:ro -v "$PWD/offsite:/out" alpine cp -a /backups/. /out/
+docker run --rm -v socifyproject_socify-backups:/backups:ro \
+  -v "$PWD/offsite:/out" alpine cp -a /backups/. /out/
 ```
 
 </div>
@@ -427,7 +453,8 @@ docker compose exec backup python -m scripts.backup_scheduler --once
 <div dir="ltr">
 
 ```bash
-python -m scripts.backup backups/socify-backup.db --source instance/socify.db
+python -m scripts.backup backups/socify-backup.db \
+  --source instance/socify.db
 python -m scripts.migrate --database instance/socify.db --dry-run
 ```
 
@@ -440,7 +467,8 @@ python -m scripts.migrate --database instance/socify.db --dry-run
 <div dir="ltr">
 
 ```bash
-docker compose exec socify python -m scripts.backup /data/backups/socify-backup.db --source /data/socify.db
+docker compose exec socify python -m scripts.backup \
+  /data/backups/socify-backup.db --source /data/socify.db
 ```
 
 </div>
@@ -456,7 +484,8 @@ docker compose exec socify python -m scripts.backup /data/backups/socify-backup.
 <div dir="ltr">
 
 ```bash
-python -m scripts.restore backups/socify-backup.db instance/socify-restored.db --confirm RESTORE
+python -m scripts.restore backups/socify-backup.db \
+  instance/socify-restored.db --confirm RESTORE
 python -m scripts.migrate --database instance/socify-restored.db
 ```
 
@@ -467,7 +496,9 @@ python -m scripts.migrate --database instance/socify-restored.db
 <div dir="ltr">
 
 ```bash
-SOCIFY_BACKUP_KEY=... python -m scripts.restore backups/socify-20261126T020000Z.db.enc instance/socify-restored.db --confirm RESTORE --decrypt
+SOCIFY_BACKUP_KEY=... python -m scripts.restore \
+  backups/socify-20261126T020000Z.db.enc instance/socify-restored.db \
+  --confirm RESTORE --decrypt
 ```
 
 </div>
@@ -488,8 +519,10 @@ SOCIFY_BACKUP_KEY=... python -m scripts.restore backups/socify-20261126T020000Z.
 <div dir="ltr">
 
 ```bash
-python -m scripts.load_attack_snapshot enterprise-attack.json --version 20.1 --database instance/socify.db
-python -m scripts.load_attack_snapshot --activate-version 20.0 --database instance/socify.db
+python -m scripts.load_attack_snapshot enterprise-attack.json \
+  --version 20.1 --database instance/socify.db
+python -m scripts.load_attack_snapshot --activate-version 20.0 \
+  --database instance/socify.db
 ```
 
 </div>
@@ -506,8 +539,8 @@ python -m scripts.load_attack_snapshot --activate-version 20.0 --database instan
 - عند تعذر العزل، أصلح الخدمة بدل نقل التحليل إلى عملية غير معزولة.
 - البريد: حد 2 MiB، عمق MIME حتى 5، و100 جزء و200 رأس و25 مرفقًا.
 - تصدير السجلات: حتى 100000 سجل للطلب. البيانات الوصفية المحجوبة لا تعادل تحقيقًا كاملًا؛ تنزيل الأصل يحتاج صلاحية مستقلة.
-- PCAP/PCAPNG: بيانات وصفية دون التقاط حي أو فك TLS أو إعادة تجميع TCP؛ بعض DNS وSNI المجزأ أو المشفر قد لا يُستخرج.
-- SQLite: استخدم تخزينًا محليًا متوافقًا مع WAL، وراقب التنافس بين العمال. لا تنسخ ملف قاعدة مفتوحة وحده كبديل عن أداة النسخ.
+- ملفات PCAP/PCAPNG: بيانات وصفية دون التقاط حي أو فك TLS أو إعادة تجميع TCP؛ بعض DNS وSNI المجزأ أو المشفر قد لا يُستخرج.
+- قاعدة SQLite: استخدم تخزينًا محليًا متوافقًا مع WAL، وراقب التنافس بين العمال. لا تنسخ ملف قاعدة مفتوحة وحده كبديل عن أداة النسخ.
 
 ## شهادة بناء مؤسسية
 
@@ -517,7 +550,8 @@ python -m scripts.load_attack_snapshot --activate-version 20.0 --database instan
 <div dir="ltr">
 
 ```bash
-docker build --secret id=build_ca,src=/path/to/trusted-ca-bundle.pem --target runtime .
+docker build --secret id=build_ca,src=/path/to/trusted-ca-bundle.pem \
+  --target runtime .
 ```
 
 </div>

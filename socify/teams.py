@@ -7,7 +7,8 @@ from flask import Blueprint, jsonify, request
 
 from .audit import record_audit
 from .case_policy import case_policy
-from .db import get_db, inserted_id, transaction
+from .case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
+from .db import contains, get_db, inserted_id, transaction
 from .operational import case_scope, case_visible
 from .security import actor_id, current_user, error_response, has_permission, login_required, require_permission, workspace_id
 from .timeutils import iso_now, utc_now
@@ -48,6 +49,7 @@ def delegate_persistence_refused(actor, message: str = DELEGATE_TEAM_MESSAGE):
 
 PROMOTION_STEP_UP_MESSAGE = "ترقية إلى مدير: أدخل كلمة مرورك للمتابعة"
 MANAGEMENT_STEP_UP_MESSAGE = "تغيير يمس صلاحيات الإدارة: أدخل كلمة مرورك للمتابعة"
+INVITATION_STEP_UP_MESSAGE = "دعوة مدير: أدخل كلمة مرورك للمتابعة"
 
 
 def member_change_needs_step_up(member, updates) -> bool:
@@ -73,19 +75,44 @@ def removes_last_manager(member, updates, workspace: int, user_id: int) -> bool:
     return native_managers(workspace, excluding=user_id) < 1
 
 
+def removes_last_admin(member, updates, workspace: int, user_id: int) -> bool:
+    """The change would leave the team with no active administrator of its own: demoting or switching off the last one.
+    Only an administrator manages accounts (users.manage), so a team left without one could never restore its own access.
+    Checked before any password is asked for, and again inside the write transaction on the account as it is."""
+    if member["delegate_of"] is not None or not member["is_active"] or member["role"] != "admin":
+        return False
+    if updates.get("role", "admin") == "admin" and updates.get("is_active") != 0:
+        return False
+    remaining = (
+        get_db()
+        .execute(
+            "SELECT COUNT(*) FROM users WHERE workspace_id = ? AND is_active = 1 AND role = 'admin' AND delegate_of IS NULL AND id IS NOT ?",
+            (workspace, user_id),
+        )
+        .fetchone()[0]
+    )
+    return int(remaining) < 1
+
+
 def delegate_withdrawal_refused(member, actor) -> bool:
     """The team's own manager may withdraw a linked MSSP account at once; another linked account may not, since its
     authority comes from the same provider whose grant it would end. Every way of deactivating a member applies it."""
     return member["delegate_of"] is not None and bool((actor or {}).get("delegate_of"))
 
 
+# Work counts only on a case that is still open work: a closed, cancelled, false-positive or archived case is history, so
+# what a member did there never blocks their deactivation and a handoff never rewrites it.
+OPEN_CASE = f"c.archived_at IS NULL AND c.status NOT IN {SQL_NO_NEW_WORK}"
+
+
 def member_open_work(workspace: int, user_id: int) -> tuple[list, dict[str, int]]:
-    """What a member still holds in the team: the cases to hand over (assigned, owned, or holding the member's open tasks,
-    corrective actions or escalations) and a count of each kind of open work. A member who holds any of it is not
-    deactivated without a handoff, through the team page or the administration page, so no live work is orphaned."""
+    """What a member still holds in the team's open cases: the cases to hand over (assigned, owned, or holding the
+    member's open tasks, corrective actions or escalations) and a count of each kind of open work. A member who holds any
+    of it is not deactivated without a handoff, through the team page or the administration page, so no live work is
+    orphaned."""
     database = get_db()
     cases = database.execute(
-        "SELECT DISTINCT c.id FROM incident_cases c WHERE c.workspace_id = ? AND (c.assignee = ? OR EXISTS (SELECT 1 FROM case_tasks t WHERE t.case_id = c.id AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed')) OR EXISTS (SELECT 1 FROM autopsy_case_members m WHERE m.case_id = c.id AND m.user_id = ? AND m.responsibility = 'owner') OR EXISTS (SELECT 1 FROM autopsy_records r WHERE r.case_id = c.id AND ((r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated') OR (r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged'))))) ORDER BY c.id LIMIT 2001",
+        f"SELECT DISTINCT c.id FROM incident_cases c WHERE c.workspace_id = ? AND {OPEN_CASE} AND (c.assignee = ? OR EXISTS (SELECT 1 FROM case_tasks t WHERE t.case_id = c.id AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed')) OR EXISTS (SELECT 1 FROM autopsy_case_members m WHERE m.case_id = c.id AND m.user_id = ? AND m.responsibility = 'owner') OR EXISTS (SELECT 1 FROM autopsy_records r WHERE r.case_id = c.id AND ((r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated') OR (r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged'))))) ORDER BY c.id LIMIT 2001",  # nosec B608  # fixed SQL list
         (workspace, user_id, user_id, user_id, user_id, user_id),
     ).fetchall()
 
@@ -95,14 +122,16 @@ def member_open_work(workspace: int, user_id: int) -> tuple[list, dict[str, int]
     counts = {
         "open_cases": len(cases),
         "open_tasks": count(
-            "SELECT COUNT(*) FROM case_tasks t JOIN incident_cases c ON c.id = t.case_id WHERE c.workspace_id = ? AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed')"
+            f"SELECT COUNT(*) FROM case_tasks t JOIN incident_cases c ON c.id = t.case_id WHERE c.workspace_id = ? AND t.assignee = ? AND t.status NOT IN ('completed', 'reviewed') AND {OPEN_CASE}"  # nosec B608  # fixed SQL list
         ),
-        "open_assignments": count("SELECT COUNT(*) FROM team_log_assignments WHERE workspace_id = ? AND assignee = ? AND state != 'completed'"),
+        "open_assignments": count(
+            f"SELECT COUNT(*) FROM team_log_assignments a JOIN incident_cases c ON c.id = a.case_id WHERE a.workspace_id = ? AND a.assignee = ? AND a.state != 'completed' AND {OPEN_CASE}"  # nosec B608  # fixed SQL list
+        ),
         "open_corrective": count(
-            "SELECT COUNT(*) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id WHERE c.workspace_id = ? AND r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated'"
+            f"SELECT COUNT(*) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id WHERE c.workspace_id = ? AND r.kind = 'corrective' AND json_extract(r.payload, '$.owner_id') = ? AND json_extract(r.payload, '$.status') != 'validated' AND {OPEN_CASE}"  # nosec B608  # fixed SQL list
         ),
         "open_escalations": count(
-            "SELECT COUNT(*) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id WHERE c.workspace_id = ? AND r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged')"
+            f"SELECT COUNT(*) FROM autopsy_records r JOIN incident_cases c ON c.id = r.case_id WHERE c.workspace_id = ? AND r.kind = 'escalation' AND json_extract(r.payload, '$.to_user') = ? AND json_extract(r.payload, '$.status') IN ('raised', 'acknowledged') AND {OPEN_CASE}"  # nosec B608  # fixed SQL list
         ),
     }
     return cases, counts
@@ -141,10 +170,15 @@ def team_detail():
     from .mssp import affiliations
     from .security import effective_permissions
 
+    # Everyone in the team sees its active members by name and role, to pick colleagues in forms. Addresses, former
+    # members and the team's role policy are account administration: for those who hold users.read only.
+    directory = has_permission(current_user(), "users.read")
     rows = (
         get_db()
         .execute(
-            "SELECT id, socify_user_name(name,name_ar,name_en) AS name, email, role, is_active, delegate_of FROM users WHERE workspace_id = ? ORDER BY id",
+            "SELECT id, socify_user_name(name,name_ar,name_en) AS name, email, role, is_active, delegate_of FROM users WHERE workspace_id = ?"
+            + ("" if directory else " AND is_active = 1")
+            + " ORDER BY id",
             (workspace_id(),),
         )
         .fetchall()
@@ -158,9 +192,11 @@ def team_detail():
         if member["is_delegate"]:
             member["email"] = None
             member["provider_name"] = providers.get(row["id"])
+        if not directory:
+            member["email"] = None
         members.append(member)
     roles = []
-    for role in sorted(allowed_roles()):
+    for role in sorted(allowed_roles()) if directory else ():
         available = effective_permissions({"role": role})
         policy = get_db().execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (workspace_id(), role)).fetchone()
         roles.append(
@@ -226,7 +262,7 @@ def list_assignments():
         where += " AND t.status = ?"
         args.append(status)
     if query:
-        value = "%" + query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        value = contains(query.lower())
         where += (
             " AND ("
             + " OR ".join(f"LOWER({field}) LIKE ? ESCAPE '\\'" for field in ("a.instructions", "c.title", "c.title_en", "c.reference", "j.filename"))
@@ -256,7 +292,7 @@ def list_assignments():
 @teams_api.post("/api/team/invitations")
 @login_required
 def invite_member():
-    from .auth import re_email
+    from .auth import re_email, step_up_refusal
 
     if not manager():
         return error_response("PERMISSION_DENIED", "إدارة الدعوات للمدير فقط", 403)
@@ -270,15 +306,27 @@ def invite_member():
         or not re_email(data["email"])
         or not isinstance(data.get("role"), str)
         or data["role"] not in allowed_roles()
-        or set(data) != {"email", "role"}
+        or not {"email", "role"} <= set(data) <= {"email", "role", "current_password"}
     ):
         return error_response("INVALID_INVITATION", "حدد البريد والدور المسموح", 422)
+    if data["role"] in MANAGEMENT_ROLES:
+        # An invitation as manager hands out management as a promotion does, so it is confirmed the same way.
+        refused = step_up_refusal(current_user() or {}, data.get("current_password"), INVITATION_STEP_UP_MESSAGE)
+        if refused is not None:
+            return refused
+    email = data["email"].strip().lower()
     token = secrets.token_urlsafe(32)
-    expires = (utc_now() + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    now = utc_now()
+    expires = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
     with transaction():
+        # One live invitation per address: a new link (another role, a lost message) ends the earlier ones.
+        get_db().execute(
+            "UPDATE team_invitations SET expires_at = ? WHERE workspace_id = ? AND email = ? AND consumed_at IS NULL AND expires_at > ?",
+            (iso_now(), workspace_id(), email, iso_now()),
+        )
         get_db().execute(
             "INSERT INTO team_invitations (workspace_id, email, role, token_hash, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (workspace_id(), data["email"].strip().lower(), data["role"], hashlib.sha256(token.encode()).hexdigest(), actor_id(), expires),
+            (workspace_id(), email, data["role"], hashlib.sha256(token.encode()).hexdigest(), actor_id(), expires),
         )
         record_audit(get_db(), "invite", "team", workspace_id(), details={"role": data["role"]})
     return jsonify({"invitation_token": token, "expires_at": expires}), 201
@@ -329,8 +377,13 @@ def change_member(user_id):
             return error_response("REAUTHENTICATION_REQUIRED", message, 403)
         get_db().execute("UPDATE users SET role = ? WHERE id = ?", (data["role"], user_id))
         get_db().execute("UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (data["role"], workspace_id(), user_id))
-        # Sessions opened under the old role end, with the person's linked accounts in client teams.
+        # Sessions opened under the old role end, with the person's linked accounts in client teams, and a demoted
+        # manager's API tokens end with the management role they relied on.
         end_person_sessions(user_id, "role_changed")
+        if data["role"] not in MANAGEMENT_ROLES:
+            from .api_tokens import revoke_person_tokens
+
+            revoke_person_tokens(user_id, "role_changed")
         record_audit(get_db(), "role_change", "user", user_id, details={"from": member["role"], "to": data["role"]})
     return jsonify({"updated": True})
 
@@ -386,11 +439,12 @@ def assign_logs():
         .execute("SELECT id, role, workspace_id FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1", (data["assignee"], workspace_id()))
         .fetchone()
     )
-    if not case or not job or not member or member["role"] not in {"analyst", "l1_analyst", "l2_responder", "investigator", "soc_manager"}:
+    # Any team role may take the work its permissions allow (checked below); the role list is not repeated here.
+    if not case or not job or not member or member["role"] not in allowed_roles():
         return error_response("ASSIGNMENT_SCOPE_INVALID", "اختر قضية واستيرادًا مشتركين وعضوًا من الفريق", 422)
     if job["case_id"] != case["id"]:
         return error_response("ASSIGNMENT_SCOPE_INVALID", "دفعة السجلات تابعة لقضية أخرى", 422)
-    if job["status"] not in {"completed", "completed_with_errors"} or case["status"] == "closed":
+    if job["status"] not in {"completed", "completed_with_errors"} or case["status"] in NO_NEW_WORK:
         return error_response("ASSIGNMENT_NOT_READY", "يلزم استيراد مكتمل وقضية مفتوحة", 409)
     policy = get_db().execute("SELECT permissions FROM team_role_permissions WHERE workspace_id = ? AND role = ?", (workspace_id(), member["role"])).fetchone()
     principal = dict(member)
@@ -409,7 +463,7 @@ def assign_logs():
     if missing:
         return error_response("CASE_LOGS_REQUIRED", "اربط سجلات الاستيراد بالقضية أولًا", 409)
     with transaction():
-        if get_db().execute("SELECT status FROM incident_cases WHERE id = ?", (case["id"],)).fetchone()[0] == "closed":
+        if get_db().execute("SELECT status FROM incident_cases WHERE id = ?", (case["id"],)).fetchone()[0] in NO_NEW_WORK:
             return error_response("ASSIGNMENT_NOT_READY", "القضية مغلقة", 409)
         from .autopsy_pipeline import job_visible
 
@@ -473,6 +527,9 @@ def update_assignment_status(assignment_id, status, expected_status=None):
         )
         if not row or not manager() and row["assignee"] != actor_id():
             return error_response("ASSIGNMENT_NOT_FOUND", "المهمة غير موجودة", 404)
+        if status in {"reviewed", "pending"} and not manager():
+            # The assignee starts and completes the work; reviewing it or sending it back is the manager's decision.
+            return error_response("PERMISSION_DENIED", "مراجعة المهمة وإعادة فتحها للمدير", 403)
         if not case_visible(row["case_id"], current_user() or {}):
             return error_response("ASSIGNMENT_NOT_FOUND", "المهمة غير متاحة بعد سحب عضوية القضية", 404)
         from .autopsy_pipeline import job_visible
@@ -498,7 +555,7 @@ def update_assignment_status(assignment_id, status, expected_status=None):
             ("completed" if completed else "assigned" if status == "pending" else status, completed_at, assignment_id),
         )
         _history(get_db(), row["case_id"], "assigned_logs_updated", None, {"assignment_id": assignment_id, "status": status})
-        record_audit(get_db(), "update", "team_logs", assignment_id, details={"status": status})
+        record_audit(get_db(), "update", "team_logs", assignment_id, details={"status": status, "case_id": row["case_id"]})
         version = get_db().execute("SELECT version FROM incident_cases WHERE id=?", (row["case_id"],)).fetchone()[0]
     return jsonify({"id": row["task_id"], "status": status, "updated": True, "case_version_before": row["case_version"], "case_version": version})
 
@@ -522,11 +579,17 @@ def deactivate_member(user_id: int):
             raise ValidationError("حدد عضوًا آخر لتسليم المسؤوليات")
     except ValueError as exc:
         return error_response("INVALID_HANDOFF", public_error_message(exc, "تحقق من أعضاء التسليم والمسؤوليات"), 422)
+    if user_id == actor_id():
+        # Nobody switches off the session they are using; another manager does it, with a handoff.
+        return error_response("SELF_DISABLE_DENIED", "لا يمكن تعطيل حساب الجلسة الحالية", 409)
     member_query = "SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ? AND is_active = 1"
     before = get_db().execute(member_query, (user_id, workspace_id())).fetchone()
     verified = False
     if before is not None and before["delegate_of"] is None and before["role"] != "admin":
         refused = delegate_persistence_refused(current_user())
+        if refused is None and removes_last_manager(before, {"is_active": 0}, workspace_id(), user_id):
+            # An impossible change is refused before any password is asked for.
+            refused = error_response("LAST_MANAGER", "لا يمكن إيقاف آخر مدير", 409)
         if refused is None and member_change_needs_step_up(before, {"is_active": 0}):
             # Switching off a manager is confirmed with the acting manager's password, before the write transaction.
             refused = step_up_refusal(current_user() or {}, data.get("current_password"), "إيقاف مدير: أدخل كلمة مرورك للمتابعة")
@@ -546,7 +609,7 @@ def deactivate_member(user_id: int):
                 return refused
             if member_change_needs_step_up(member, {"is_active": 0}) and not verified:
                 return error_response("REAUTHENTICATION_REQUIRED", "إيقاف مدير: أدخل كلمة مرورك للمتابعة", 403)
-        if member["role"] == "soc_manager" and member["delegate_of"] is None and native_managers(workspace_id(), excluding=user_id) < 1:
+        if removes_last_manager(member, {"is_active": 0}, workspace_id(), user_id):
             return error_response("LAST_MANAGER", "لا يمكن إيقاف آخر مدير", 409)
         cases, open_work = member_open_work(workspace_id(), user_id)
         if len(cases) > 2000:
@@ -600,7 +663,7 @@ def deactivate_member(user_id: int):
                 )
                 handoff_records(case["id"], user_id, target, reason)
             get_db().execute(
-                "UPDATE team_log_assignments SET assignee = ? WHERE workspace_id = ? AND assignee = ? AND state != 'completed'",
+                f"UPDATE team_log_assignments SET assignee = ? WHERE workspace_id = ? AND assignee = ? AND state != 'completed' AND case_id IN (SELECT c.id FROM incident_cases c WHERE {OPEN_CASE})",  # nosec B608  # fixed SQL list
                 (target, workspace_id(), user_id),
             )
         grants_ended = 0
@@ -617,6 +680,9 @@ def deactivate_member(user_id: int):
             grants_ended = revoke_member_grants(user_id, actor_id(), reason)
         get_db().execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
         end_person_sessions(user_id, "deactivated")
+        from .api_tokens import revoke_person_tokens
+
+        revoke_person_tokens(user_id, "deactivated")
         details = {"handoff_to": target, "reason": reason, "cases": len(cases)}
         if member["delegate_of"] is not None or grants_ended:
             details["grants_revoked"] = grants_ended

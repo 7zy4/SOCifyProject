@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import hashlib
 import html
 import io
@@ -30,6 +31,7 @@ from .report_language import GENERATED
 from .report_language import english as report_english
 from .roles import BY_SLUG, ROLES
 from .task_titles import TITLES, task_title
+from .validation import BIDI_CONTROLS
 
 FORMATS = {
     "json": "application/json",
@@ -213,7 +215,7 @@ LABELS = {
     "timeline": "الخط الزمني والتعليقات",
     "hypothesis": "الفرضيات والأدلة",
     "foothold": "أقدم نقطة اختراق مثبتة وحدود الاستنتاج",
-    "root_cause": "الأسباب الجذرية و5 Whys",
+    "root_cause": "الأسباب الجذرية وتحليل لماذا الخمس",
     "playbook": "كتيبات الاستجابة ونتائج الخطوات",
     "response": "الاستجابة والاحتواء والتحقق",
     "escalation": "سجل التصعيد والاستلام والاستجابة",
@@ -316,6 +318,32 @@ ENUM_LABELS = {
     "owner": "مسؤول القضية",
     "previous_shift": "المناوبة السابقة",
     "monitoring": "المراقبة",
+    # Workflow, approval, verdict, scope and asset values the report prints, in the interface's own words.
+    "draft": "مسودة",
+    "acknowledged": "تم الاستلام",
+    "approved": "معتمد",
+    "needs_followup": "يتطلب متابعة",
+    "metadata_only_v1": "منقح: بيانات إحصائية وحالة فقط",
+    "full": "كامل للاستخدام الداخلي المصرح",
+    "high_risk": "مؤشرات خطورة مرتفعة",
+    "low_signal_static_only": "لا مؤشرات بارزة في الفحص الساكن",
+    "suspicious": "يحتاج إلى مراجعة",
+    "user_account": "حساب مستخدم",
+    "web_server": "خادم ويب",
+    "confirmed": "متأثر مؤكد",
+    "suspected": "مشتبه",
+    "checked_clear": "فُحص ضمن نطاق موثق",
+    "unexamined": "لم يُفحص",
+    "planned": "مخطط",
+    "in_progress": "جارٍ",
+    "succeeded": "نجح",
+    "not_applicable": "غير منطبق",
+    "pending": "لم تبدأ",
+    "rolled_back": "تم التراجع",
+    "requested": "طُلبت",
+    "completed": "مكتمل",
+    "reviewed": "تمت المراجعة",
+    "rejected": "مرفوض",
     # Roles read as their SCyWF job titles (socify.roles); escalation levels, case responsibilities and playbook step
     # roles name the role that holds them.
     **{role.slug: role.title_ar for role in ROLES},
@@ -353,7 +381,7 @@ def say(text: str, language: str = "ar") -> str:
 
 def display(value, language: str = "ar") -> str:
     text = str(value) if value is not None else say("غير مسجل", language)
-    return re.sub("[\u202a-\u202e\u2066-\u2069]", lambda match: f"\\u{ord(match[0]):04x}", text)
+    return BIDI_CONTROLS.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
 
 
 INTERNAL_FIELDS = {"schema", "revision", "version", "source_version", "parser_version", "system_key", "display_title"}
@@ -745,6 +773,15 @@ def line_html(text, rtl=False):
     return value_html(text, rtl)
 
 
+# The SOCify mark beside the wordmark on an unbranded cover, drawn with its own colours (the cover is always graphite)
+# so the isolated renderer needs no stylesheet for it; a team's own branding replaces both.
+REPORT_MARK = (
+    '<svg class="report-mark" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">'
+    '<rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="#EDEDED" stroke-width="1.75"/>'
+    '<path d="M12 6.5v11M6.5 12h11" stroke="#EDEDED" stroke-width="2" stroke-linecap="round"/>'
+    '<circle cx="12" cy="12" r="2.1" fill="#4F6FD1"/></svg>'
+)
+WORDMARK = f'<p class="report-wordmark" translate="no">{REPORT_MARK}<bdi lang="en" dir="ltr">SOCify</bdi></p>'
 LOGO_URL = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")
 ACCENT = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -758,7 +795,7 @@ def brand_cover(payload, cover):
     logo = brand.get("logo")
     image = f'<img class="report-logo" src="{logo}" alt="{name}">' if isinstance(logo, str) and LOGO_URL.fullmatch(logo) else ""
     cover = cover.replace(
-        '<p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p>',
+        WORDMARK,
         f'<div class="report-brand">{image}<p class="report-wordmark" translate="no"><bdi dir="auto">{name}</bdi></p></div>',
         1,
     )
@@ -892,7 +929,7 @@ def _regulatory_html(payload, model, print_fonts) -> str:
         else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة."
     )
     cover = (
-        f'<header class="report-cover"><p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p><p class="report-type">{html.escape(template_title(template, language))}</p>'
+        f'<header class="report-cover">{WORDMARK}<p class="report-type">{html.escape(template_title(template, language))}</p>'
         f'<h1{title_class}><bdi dir="auto">{directional_html(display(name))}</bdi></h1>{cover_meta(case["reference"], revision)}</header>'
         f'<p class="report-note">{html.escape(note)}</p>'
     )
@@ -955,7 +992,9 @@ def _render_html(payload, model, print_fonts) -> str:
         primary, secondary = say(REDACTED_TITLE, language), None
     title_class = ' class="report-title-long"' if len(primary) > 100 else ""
     other = ("ar", "rtl") if english else ("en", "ltr")
-    second_title = f'<p class="report-title-en"><bdi lang="{other[0]}" dir="{other[1]}">{html.escape(secondary)}</bdi></p>' if secondary else ""
+    second_title = (
+        f'<p class="report-title-en"><bdi lang="{other[0]}" dir="{other[1]}">{html.escape(display(secondary, language))}</bdi></p>' if secondary else ""
+    )
     subtitle = "Security incident triage and rapid investigation report" if english else "تقرير فرز وتحقيق سريع في حادثة أمنية"
     revision = f"Revision {payload['revision']}" if english else f"الإصدار {payload['revision']}"
     note = (
@@ -963,7 +1002,7 @@ def _render_html(payload, model, print_fonts) -> str:
         if english
         else "نسخة ثابتة من بيانات القضية عند إعدادها. اعتماد هذه النسخة محفوظ منفصلًا في سجل المنصة. البصمة أدناه تخص JSON المعياري، لا بايتات PDF."
     )
-    cover = f'<header class="report-cover"><p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p><p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}{cover_meta(case["reference"], revision)}</header><p class="report-note">{html.escape(note)}</p><p class="report-digest"><bdi dir="ltr">SHA-256: {digest}</bdi></p>'
+    cover = f'<header class="report-cover">{WORDMARK}<p>{subtitle}</p><h1{title_class}><bdi dir="auto">{directional_html(display(primary, language))}</bdi></h1>{second_title}{cover_meta(case["reference"], revision)}</header><p class="report-note">{html.escape(note)}</p><p class="report-digest"><bdi dir="ltr">SHA-256: {digest}</bdi></p>'
     contents = ("Report sections", "Contents") if language == "en" else ("أقسام التقرير", "محتويات التقرير")
     navigation = f'<nav class="report-outline" aria-label="{contents[0]}"><h2>{directional_html(contents[1])}</h2><ul>' + "".join(outline) + "</ul></nav>"
     cover, footer = brand_cover(payload, cover)
@@ -1197,7 +1236,9 @@ def _render_docx(payload, model) -> bytes:
 
     logo = brand.get("logo")
     if isinstance(logo, str) and LOGO_URL.fullmatch(logo):
-        document.add_picture(io.BytesIO(png_logo(base64.b64decode(logo.split(",", 1)[1]))), width=Pt(120))
+        # Checked again where it is drawn, as for the PDF: a logo that fails is left out, never a failed document.
+        with contextlib.suppress(ValueError, OSError):
+            document.add_picture(io.BytesIO(png_logo(base64.b64decode(logo.split(",", 1)[1], validate=True))), width=Pt(120))
     wordmark = line(display(brand.get("display_name") or "SOCify"), bold=True)
     for run in wordmark.runs:
         run.font.name = heading

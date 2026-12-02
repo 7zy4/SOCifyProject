@@ -275,7 +275,7 @@ def test_print_fonts_are_the_manifest_checked_truetype_files():
         assert hashlib.sha256(path.read_bytes()).hexdigest() == manifest[path.name]
         assert path.read_bytes()[:4] in {b"\x00\x01\x00\x00", b"true", b"OTTO"}
     style = report_style(print_fonts=True)
-    assert "data:font/woff2" not in style and style.count('format("truetype")') == len(PRINT_FACES)
+    assert "data:font/woff2" not in style and style.count('format("truetype")') == len(PRINT_FACES) + sum(family == "Kufam" for family, _, _ in PRINT_FACES)
     assert all(url in style for url in files)
     # The downloadable HTML keeps the self-contained WOFF2 faces.
     assert "data:font/woff2;base64," in report_style() and "file:" not in report_style()

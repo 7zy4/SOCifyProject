@@ -13,9 +13,9 @@ def test_printed_report_reads_times_in_utc_and_skips_empty_review_reasons(autops
 
     printed = client.get(f"/cases/{autopsy_case}/quick-report/print").text
 
-    assert "<th>وقت الرصد (UTC)</th>" in printed
+    assert '<th>وقت الرصد <bdi dir="ltr">(UTC)</bdi></th>' in printed
     assert stored not in printed, "the stored ISO timestamp is printed as is"
-    assert re.search(rf'<span class="mono" dir="ltr">{stored[:10]} {stored[11:19]}</span>', printed)
+    assert re.search(rf'<bdi class="mono" dir="ltr">{stored[:10]} {stored[11:19]}</bdi>', printed)
     assert '<p dir="auto">—</p>' not in printed and '<p dir="auto"></p>' not in printed
 
 

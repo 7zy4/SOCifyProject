@@ -5,6 +5,14 @@
 // countdown badges in the case header and list, a deadlines panel on the case list, and the team's settings.
 window.SOCifyCompliance = (() => {
   const t = (value) => SOCifyLocale.text(value);
+  // A catalog's source as a link only when it is an http(s) address; anything else (a malformed or a javascript: address in
+  // an imported catalog) is shown as plain text, never followed.
+  const sourceLink = (raw) => {
+    let url = null;
+    try { url = new URL(String(raw ?? "")); } catch (_) { url = null; }
+    if (!url || !["http:", "https:"].includes(url.protocol)) return node("bdi", { dir: "ltr", text: raw ? String(raw) : "—" });
+    return node("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", dir: "ltr", text: url.hostname });
+  };
   const english = () => SOCifyLocale.language === "en";
   const pair = (value) => (value ? (english() ? value.en || value.ar : value.ar || value.en) : "");
   const regulators = { nca: "NCA", sama: "SAMA" };
@@ -91,13 +99,17 @@ window.SOCifyCompliance = (() => {
       value ? field(kind === "reference" ? t("الرقم المرجعي") : t("الحالة"), value) : null,
       field(t("الوقت (اتركه فارغًا للآن)"), occurred), field(t("ملاحظة"), note), submit, errors,
     ].filter(Boolean));
-    form.addEventListener("submit", async (event) => {
+    onSubmit(form, async (event) => {
       event.preventDefault();
       errors.hidden = true;
       submit.disabled = true;
       const body = { gate };
       if (value) body.value = value.value.trim();
-      if (occurred.value) body.occurred_at = new Date(occurred.value).toISOString();
+      if (occurred.value) {
+        const moment = new Date(occurred.value);
+        if (!Number.isFinite(moment.getTime())) { errors.textContent = t("وقت غير صالح"); errors.hidden = false; occurred.focus(); return; }
+        body.occurred_at = moment.toISOString();
+      }
       if (note.value.trim()) body.note = note.value.trim();
       try { done(await api(`/api/cases/${caseId}/compliance/gates`, { method: "POST", body })); }
       catch (error) { errors.textContent = error.message; errors.hidden = false; }
@@ -126,6 +138,7 @@ window.SOCifyCompliance = (() => {
     const render = (data) => {
       const parts = [];
       parts.push(node("p", { class: "panel-caption", text: t("تُطبق الجهات التي اختارها مدير الأمن السيبراني تلقائيًا على القضايا العالية والحرجة؛ عدّلها لهذه القضية عند الحاجة. المهل من إعدادات الفريق، وتبدأ من وقت اكتشاف الحادثة.") }));
+      // Every form below saves through onSubmit, so a second press while a save is in flight sends nothing.
       const save = async (changes) => {
         try { render(await api(`/api/cases/${caseId}/compliance`, { method: "PUT", body: { version: data.version, ...changes } })); showMessage(t("حُفظ الامتثال"), "success"); }
         catch (error) { handleError(error); }
@@ -138,7 +151,7 @@ window.SOCifyCompliance = (() => {
         node("div", { class: "compliance-regulator-choices" }, boxes.map((box) => node("label", { class: "check-field" }, [box, regulatorTag(box.value)]))),
         data.can_update ? node("button", { type: "submit", class: "button ghost compact", text: t("حفظ الجهات") }) : null,
       ].filter(Boolean));
-      regulatorForm.addEventListener("submit", (event) => { event.preventDefault(); save({ regulators: boxes.filter((box) => box.checked).map((box) => box.value) }); });
+      onSubmit(regulatorForm, () => save({ regulators: boxes.filter((box) => box.checked).map((box) => box.value) }));
       parts.push(regulatorForm);
       // Clock start.
       const clockSlot = node("div");
@@ -147,7 +160,11 @@ window.SOCifyCompliance = (() => {
         const when = node("input", { type: "datetime-local", required: true });
         const reason = node("input", { required: true, minlength: 5, maxlength: 500, autocomplete: "off" });
         const form = node("form", { class: "inline-action" }, [field(t("وقت اكتشاف الحادثة"), when), field(t("سبب التعديل"), reason), node("button", { type: "submit", class: "button primary", text: t("حفظ") })]);
-        form.addEventListener("submit", (event) => { event.preventDefault(); save({ clock_started_at: new Date(when.value).toISOString(), reason: reason.value.trim() }); });
+        onSubmit(form, () => {
+          const moment = new Date(when.value);
+          if (!Number.isFinite(moment.getTime())) { when.setCustomValidity(t("وقت غير صالح")); when.reportValidity(); when.setCustomValidity(""); return undefined; }
+          return save({ clock_started_at: moment.toISOString(), reason: reason.value.trim() });
+        });
         clockSlot.replaceChildren(form);
       }));
       parts.push(clock, clockSlot);
@@ -193,8 +210,7 @@ window.SOCifyCompliance = (() => {
           figureErrors,
           data.can_update ? node("div", { class: "action-row span-2" }, node("button", { type: "submit", class: "button", text: t("حفظ الأرقام") })) : null,
         ].filter(Boolean));
-        form.addEventListener("submit", (event) => {
-          event.preventDefault();
+        onSubmit(form, () => {
           // Strict: a value that does not read as a number stops the save with the field marked, so a typo never
           // replaces a saved figure with nothing.
           const parsed = {
@@ -207,9 +223,9 @@ window.SOCifyCompliance = (() => {
           if (invalid) {
             figureErrors.textContent = t("أدخل أرقامًا فقط في الحقول المعلّمة، دون حروف أو فواصل آلاف (عدد العملاء رقم صحيح).");
             invalid.focus();
-            return;
+            return undefined;
           }
-          save({ figures: { customers_impacted: parsed.customers_impacted.value, estimated_cost: parsed.estimated_cost.value, corrective_cost: parsed.corrective_cost.value, currency: inputs.currency.value.trim(), impact: inputs.impact.value.trim() } });
+          return save({ figures: { customers_impacted: parsed.customers_impacted.value, estimated_cost: parsed.estimated_cost.value, corrective_cost: parsed.corrective_cost.value, currency: inputs.currency.value.trim(), impact: inputs.impact.value.trim() } });
         });
         parts.push(node("h3", { text: t("أرقام الأثر لتقرير البنك المركزي") }), form);
       }
@@ -248,10 +264,9 @@ window.SOCifyCompliance = (() => {
         };
         catalog.addEventListener("change", () => load().catch(handleError));
         const add = node("form", { class: "inline-action" }, [field(t("الكتالوج"), catalog), field(t("الضابط"), control), node("button", { type: "submit", class: "button", text: t("إضافة الضابط") })]);
-        add.addEventListener("submit", (event) => {
-          event.preventDefault();
-          if (!control.value || data.controls.some((item) => item.catalog === catalog.value && item.id === control.value)) return;
-          save({ controls: [...keep(data.controls), { catalog: catalog.value, id: control.value, source: "manual" }] });
+        onSubmit(add, () => {
+          if (!control.value || data.controls.some((item) => item.catalog === catalog.value && item.id === control.value)) return undefined;
+          return save({ controls: [...keep(data.controls), { catalog: catalog.value, id: control.value, source: "manual" }] });
         });
         const details = node("details", {}, [node("summary", { text: t("إضافة ضابط من كتالوج") }), add]);
         details.addEventListener("toggle", () => { if (details.open && !control.options.length) load().catch(handleError); }, { once: true });
@@ -338,7 +353,7 @@ window.SOCifyCompliance = (() => {
         errors,
         current.can_manage ? node("div", { class: "action-row span-2" }, node("button", { type: "submit", class: "button primary", text: t("حفظ") })) : null,
       ].filter(Boolean));
-      form.addEventListener("submit", async (event) => {
+      onSubmit(form, async (event) => {
         event.preventDefault();
         errors.hidden = true;
         const deadlines = {};
@@ -367,7 +382,7 @@ window.SOCifyCompliance = (() => {
         { label: t("الإطار"), value: (item) => node("div", { class: "cell-title" }, [node("bdi", { dir: "ltr", text: item.code }), node("small", { text: pair(item.name) })]) },
         { label: t("الجهة"), value: (item) => item.authority },
         { label: t("الضوابط"), value: (item) => String(item.controls) },
-        { label: t("المصدر"), value: (item) => node("a", { href: item.source.url, target: "_blank", rel: "noopener noreferrer", dir: "ltr", text: new URL(item.source.url).hostname }) },
+        { label: t("المصدر"), value: (item) => sourceLink(item.source?.url) },
         { label: t("النوع"), value: (item) => (item.builtin ? t("مدمج") : t("مستورد")) },
       ], current.catalogs));
       if (current.can_manage) {

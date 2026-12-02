@@ -53,3 +53,15 @@ def test_delivery_retries_preserve_case_evidence_and_remain_scoped(autopsy_case,
     assert client.get(case_path + "/logs").json["total"] == 2
     database.execute("UPDATE incident_cases SET status = 'closed' WHERE id = ?", (autopsy_case,))
     assert client.post(path, headers=headers, json=payload).status_code == 422
+
+
+def test_a_case_bound_source_pulls_into_its_own_case_only(client, login_as):
+    login_as("admin")
+    own = client.post("/api/cases", json={"title": "Bound source case"}).json["id"]
+    other = client.post("/api/cases", json={"title": "Separate source case"}).json["id"]
+    source = client.post(f"/api/cases/{own}/siem-connectors", json={"name": "Identity gateway", "type": "http"}).json
+    for target in (None, other):
+        refused = client.post(f"/api/sources/{source['id']}/pull", json={"case_id": target})
+        assert refused.status_code == 403 and refused.json["error"]["code"] == "SOURCE_CASE_MISMATCH"
+    # Its own case passes this check and stops at the next one: the connector has no address to pull from.
+    assert client.post(f"/api/sources/{source['id']}/pull", json={}).json["error"]["code"] != "SOURCE_CASE_MISMATCH"

@@ -133,21 +133,33 @@ async function teamSlaPanel() {
   const toggle = () => { for (const item of businessFields) { item.hidden = mode.value !== "business"; item.querySelector("input,select").required = !item.hidden && item.querySelector("[name=holidays]") === null; } };
   mode.addEventListener("change", toggle);
   toggle();
-  form.addEventListener("submit", async (event) => {
+  onSubmit(form, async (event) => {
     event.preventDefault();
     errors.hidden = true;
+    // Strict reads: "1,5", "8h" or an empty required field is marked on the form, never sent as NaN or a guess.
+    const business = mode.value === "business";
+    const readings = severities.map((severity) => [hours[severity], parseNumberField(hours[severity].value, { min: 1 / 60, max: 8760 })]);
+    if (business) readings.push([start, parseNumberField(start.value, { integer: true, min: 0, max: 23 })], [end, parseNumberField(end.value, { integer: true, min: 1, max: 24 })]);
+    const invalid = markInvalidNumbers(readings.map(([input, result]) => [input, result.value === null ? { invalid: true } : result]));
+    if (invalid) {
+      errors.textContent = t("أدخل المهلة بالساعات وساعات العمل أرقامًا صحيحة ضمن حدودها");
+      errors.hidden = false;
+      invalid.focus();
+      return;
+    }
+    const value = (input) => readings.find(([candidate]) => candidate === input)[1].value;
     const calendar = { mode: mode.value, timezone: zone.input.autopsyValue() || "UTC" };
-    if (mode.value === "business") {
+    if (business) {
       Object.assign(calendar, {
         weekdays: weekdays.value === "sun_thu" ? [6, 0, 1, 2, 3] : [0, 1, 2, 3, 4],
-        start_hour: Number(start.value),
-        end_hour: Number(end.value),
+        start_hour: value(start),
+        end_hour: value(end),
         holidays: holidays.value.split(/[\s,،]+/).map((value) => value.trim()).filter(Boolean),
       });
     }
     submit.disabled = true;
     try {
-      await api("/api/team/sla-policy", { method: "PUT", body: { minutes: Object.fromEntries(severities.map((severity) => [severity, Math.round(Number(hours[severity].value) * 60)])), calendar } });
+      await api("/api/team/sla-policy", { method: "PUT", body: { minutes: Object.fromEntries(severities.map((severity) => [severity, Math.round(value(hours[severity]) * 60)])), calendar } });
       SOCifyDrafts.saved(form);
       showMessage(t("حُفظت سياسة المهلة"), "success");
       await window.SOCifyAutopsy.team();
@@ -166,7 +178,7 @@ window.SOCifyAutopsy.team = async () => {
   const t = (value) => SOCifyLocale.text(value);
   // A linked MSSP account: the person's name, and in place of an address the provider it acts for. Its role and access
   // come from the provider's grant, so the only action here is withdrawing it, which ends the grant too.
-  const contact = (row) => (row.is_delegate ? delegateBadge(row.provider_name) : row.email);
+  const contact = (row) => (row.is_delegate ? delegateBadge(row.provider_name) : row.email || "—");
   const manage = (row) => {
     let dialog = null;
     const reload = async () => { dialog?.close(); await window.SOCifyAutopsy.team(); };
@@ -191,7 +203,8 @@ window.SOCifyAutopsy.team = async () => {
   if (window.SOCifyBranding) root.append(await window.SOCifyBranding.panel());
   if (data.can_manage_members) {
     root.append(panel(SOCifyLocale.text("دعوة عضو جديد"), node("div", { class: "panel-body" }, autopsyForm({ email: { required: true, max: 254 }, role: { label: SOCifyLocale.text("الدور"), required: true, choices: data.roles.map((role) => role.role) } }, async (body) => {
-      const invitation = await api("/api/team/invitations", { method: "POST", body });
+      // An invitation as manager is confirmed with the inviting manager's password, as a promotion is.
+      const invitation = await withPasswordStepUp((extra) => api("/api/team/invitations", { method: "POST", body: { ...body, ...extra } }));
       const url = new URL("/register", window.location.origin);
       url.hash = new URLSearchParams({ invitation_token: invitation.invitation_token }).toString();
       autopsyModal(SOCifyLocale.text("رابط دعوة سري؛ سلّمه داخليًا لصاحب البريد المحدد"), node("div", {}, [node("p", {}, metaPair(SOCifyLocale.text("ينتهي"), timeNode(invitation.expires_at))), field(SOCifyLocale.text("رابط التسجيل بالدعوة"), node("input", { readonly: true, value: url.toString(), dir: "ltr" }))]));

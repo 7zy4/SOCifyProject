@@ -3,7 +3,7 @@ from flask import Blueprint, current_app, jsonify, request
 from .autopsy_pipeline import full_case_scope_sql
 from .case_counts import consistent_read
 from .case_states import SQL_NO_NEW_WORK
-from .db import get_db
+from .db import contains, get_db
 from .operational import case_scope
 from .security import current_user, error_response, has_permission, require_permission, workspace_id
 from .timeutils import iso_now
@@ -61,7 +61,7 @@ def monitoring():
         args.extend(parameters)
     if query:
         where += " AND (a.alert_id LIKE ? ESCAPE '\\' OR r.name LIKE ? ESCAPE '\\' OR c.reference LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\' OR c.title_en LIKE ? ESCAPE '\\')"
-        like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        like = contains(query)
         args.extend([like] * 5)
     if severity:
         where += " AND a.severity=?"

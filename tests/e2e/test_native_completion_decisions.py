@@ -31,7 +31,7 @@ from tests.e2e.test_source_lifecycle_journeys import source_row
 from tests.e2e.test_timeline_decision_journeys import local_input
 from tests.integration.test_source_https_transport import tls_source  # noqa: F401 -- real owned TLS peer
 
-ARTIFACTS = Path("artifacts/usability_campaign/native-completion-decisions")
+ARTIFACTS = Path("artifacts/e2e/native-completion")
 NOTE = "The retained owner approval covers this synthetic maintenance replay; no compromise or live endpoint action is established."
 FILENAME = "approved-maintenance.json"
 

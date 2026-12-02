@@ -36,6 +36,29 @@ def test_manager_close_cannot_bypass_case_requirements(autopsy_case, client, log
     assert database.execute("SELECT COUNT(*) FROM case_history WHERE case_id=? AND new_value=?", (autopsy_case, '"closed"')).fetchone()[0] == 0
 
 
+@pytest.mark.parametrize(
+    ("status", "after"), [("new", "escalated"), ("investigating", "escalated"), ("contained", "contained"), ("awaiting_review", "awaiting_review")]
+)
+def test_escalating_the_quick_report_moves_the_case_only_where_the_lifecycle_allows(autopsy_case, client, database, status, after):
+    base = f"/api/cases/{autopsy_case}"
+    database.execute("UPDATE incident_cases SET status = ? WHERE id = ?", (status, autopsy_case))
+    answer = client.post(base + "/quick-report/escalate", json={"answers": ANSWERS})
+    # The report always reaches the manager; the case moves only by a step its lifecycle has, and is recorded when it does.
+    assert answer.status_code == 200 and answer.json["report"]["status"] == "escalated"
+    assert client.get(base).json["status"] == after
+    moved = database.execute("SELECT COUNT(*) FROM case_history WHERE case_id = ? AND new_value = ?", (autopsy_case, '"escalated"')).fetchone()[0]
+    assert moved == (1 if after == "escalated" else 0)
+
+
+@pytest.mark.parametrize("status", ["closed", "cancelled", "false_positive"])
+def test_a_case_that_takes_no_new_work_cannot_be_escalated(autopsy_case, client, database, status):
+    base = f"/api/cases/{autopsy_case}"
+    database.execute("UPDATE incident_cases SET status = ? WHERE id = ?", (status, autopsy_case))
+    answer = client.post(base + "/quick-report/escalate", json={"answers": ANSWERS})
+    assert answer.status_code == 409 and answer.json["error"]["code"] == "CASE_CLOSED"
+    assert client.get(base).json["status"] == status
+
+
 @pytest.mark.parametrize("action", ["save", "escalate", "approve"])
 def test_stale_review_cannot_replace_newer_case_work(autopsy_case, client, login_as, action):
     base = f"/api/cases/{autopsy_case}"

@@ -27,9 +27,11 @@ def test_language_toggle_persists_and_preserves_case_content(app, tmp_path):
             page.screenshot(path=str(output / "login-ar-desktop.png"), full_page=True)
             page.set_viewport_size({"width": 390, "height": 844})
             page.screenshot(path=str(output / "login-ar-mobile.png"), full_page=True)
-            # Authentication stays focused on the form and honours the saved language.
-            assert page.locator("[data-language-toggle]").count() == 0
-            page.evaluate("localStorage.setItem('socify-interface-language', 'en')")
+            # The sign-in page offers the other language, and the choice is kept for the next visit.
+            toggle = page.locator("[data-language-toggle]")
+            assert toggle.inner_text() == "English" and toggle.get_attribute("lang") == "en"
+            with page.expect_navigation():
+                toggle.click()
             page.reload()
             page.wait_for_function("() => document.documentElement.lang === 'en'")
             assert page.locator("html").get_attribute("dir") == "ltr"

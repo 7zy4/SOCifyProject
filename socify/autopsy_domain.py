@@ -398,7 +398,7 @@ def normalize_indicator(kind: str, value: str) -> str:
         return value.strip().upper()
     if kind == "email":
         local, separator, domain = value.partition("@")
-        host, dot, suffix = domain.rpartition(".")
-        if not (local and separator and host and dot and suffix) or "@" in domain or any(char.isspace() for char in value):
+        # A dot with at least one character on each side anywhere in the domain, as in name@host.suffix.
+        if not (local and separator and "." in domain[1:-1]) or "@" in domain or any(char.isspace() for char in value):
             raise ValidationError("البريد الإلكتروني غير صالح")
     return value

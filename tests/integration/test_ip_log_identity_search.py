@@ -167,7 +167,7 @@ def test_sparse_ip_lookup_with_ten_thousand_case_records(autopsy_case, client, d
         elapsed = perf_counter() - started
         assert result.status_code == 200 and result.json["total"] == total
         measurements.append({"query": query, "expected_matches": total, "elapsed_seconds": round(elapsed, 4)})
-    target = Path("artifacts/usability_campaign/blue-team-decisions/ip-query-measurements.json")
+    target = Path("artifacts/integration/ip-query-measurements.json")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         json.dumps(

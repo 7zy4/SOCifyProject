@@ -5,7 +5,7 @@ import sqlite3
 from flask import Blueprint, abort, current_app, jsonify, request
 
 from .api_tokens import accepts_token
-from .db import get_db
+from .db import contains, get_db
 from .security import ALL_PERMISSIONS, ROLE_PERMISSIONS, current_user, error_response, login_required, require_permission, workspace_id
 from .timeutils import iso_now
 from .version import VERSION
@@ -34,6 +34,11 @@ def health_ready():
 
 IMPORT_STATES = ("queued", "processing", "interrupted", "completed", "completed_with_errors", "failed", "cancelled")
 ANALYSIS_STATES = ("queued", "processing", "completed", "failed", "cancelled")
+
+
+def label_value(value: object) -> str:
+    """A Prometheus label value: backslash, double quote and line feed escaped as the text exposition format requires."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 def _state_counts(sql: str, states: tuple[str, ...]) -> dict[str, int]:
@@ -135,7 +140,7 @@ def health_metrics():
         (
             "socify_worker_heartbeat_age_seconds",
             "Seconds since each worker last reported; a worker that never reported has no sample.",
-            [(f'{{worker="{name}"}}', age) for name, age in sorted(heartbeat_ages(get_db()).items())],
+            [(f'{{worker="{label_value(name)}"}}', age) for name, age in sorted(heartbeat_ages(get_db()).items())],
         ),
     ]
     last_backup = get_db().execute("SELECT MAX(finished_at) FROM backup_runs WHERE status = 'succeeded'").fetchone()[0]
@@ -196,10 +201,17 @@ def health_api():
     )
 
 
+# The case an audit row is about: the resource itself for a case, its autopsy record, its compliance gates or an
+# investigation selection, otherwise the case_id its details were recorded with (evidence, notes, attached events and
+# alerts, case connectors, assigned tasks), or NULL.
+AUDIT_CASE_ID = "(CASE WHEN a.resource_type IN ('case', 'autopsy_case', 'case_compliance', 'investigation') THEN CAST(a.resource_id AS INTEGER) ELSE json_extract(a.details, '$.case_id') END)"
+
+
 @platform_api.get("/api/audit")
 @accepts_token("audit:read")
 @require_permission("audit.read")
 def audit_logs():
+    from .autopsy_pipeline import full_case_scope_sql
     from .operational import case_scope
 
     try:
@@ -227,7 +239,7 @@ def audit_logs():
         clauses.append("a.result = ?")
         parameters.append(result)
     if query:
-        pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        pattern = contains(query)
         fields = [
             "a.action",
             "a.resource_type",
@@ -242,6 +254,24 @@ def audit_logs():
         clauses.append("(" + " OR ".join(f"{field} LIKE ? ESCAPE '\\'" for field in fields) + ")")
         parameters.extend([pattern] * len(fields))
     scope, scope_args = case_scope(current_user() or {})
+    if scope:
+        # A member who is not a manager reads the team's audit, but a row about a case (the case itself, a selection
+        # naming it, or anything recorded with its case_id) only for a case they can open in full, restricted import
+        # batches included; a selection only when every case it names is such a case.
+        reader = current_user() or {}
+        case_only, case_args = case_scope(reader, "s")
+        batches, batch_args = full_case_scope_sql(reader, "s")
+        clauses.append(
+            f"({AUDIT_CASE_ID} IS NULL OR EXISTS (SELECT 1 FROM incident_cases s WHERE s.id = {AUDIT_CASE_ID} "
+            f"AND s.workspace_id = a.workspace_id AND s.archived_at IS NULL{case_only}{batches}))"
+        )
+        parameters.extend([*case_args, *batch_args])
+        clauses.append(
+            "(a.resource_type != 'investigation' OR NOT EXISTS (SELECT 1 FROM json_each(a.details, '$.case_ids') n "
+            "WHERE NOT EXISTS (SELECT 1 FROM incident_cases s WHERE s.id = n.value AND s.workspace_id = a.workspace_id "
+            f"AND s.archived_at IS NULL{case_only}{batches})))"
+        )
+        parameters.extend([*case_args, *batch_args])
     joins = f"""LEFT JOIN users u ON u.id = a.actor_id
         LEFT JOIN incident_cases c ON a.resource_type = 'case' AND c.id = a.resource_id
         AND c.workspace_id = a.workspace_id AND c.archived_at IS NULL{scope}"""
@@ -251,7 +281,7 @@ def audit_logs():
     rows = (
         get_db()
         .execute(
-            f"SELECT a.id, a.actor_id, socify_user_name(u.name,u.name_ar,u.name_en) AS actor_name, a.action, a.resource_type, a.resource_id, a.result, a.details, a.correlation_id, a.ip_address, a.created_at, c.reference AS resource_reference, c.title AS resource_title FROM security_audit_logs a {joins} WHERE {where} ORDER BY a.id DESC LIMIT ? OFFSET ?",
+            f"SELECT a.id, a.actor_id, socify_user_name(u.name,u.name_ar,u.name_en) AS actor_name, a.action, a.resource_type, a.resource_id, a.result, a.details, a.correlation_id, a.ip_address, a.created_at, c.reference AS resource_reference, socify_case_title(c.title, c.title_en) AS resource_title FROM security_audit_logs a {joins} WHERE {where} ORDER BY a.id DESC LIMIT ? OFFSET ?",
             (*values, page_size, (page - 1) * page_size),
         )
         .fetchall()

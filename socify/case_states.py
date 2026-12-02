@@ -10,10 +10,11 @@ mistake) and ``false_positive`` (the verdict is in; only closure or reopening re
   cancelled case may still be documented (an alert linked as evidence of the false positive, a note on why it was
   cancelled) and may be reopened.
 
-``SQL_NO_NEW_WORK`` is the same set as a SQL list, for queries that filter on it.
+``SQL_NO_NEW_WORK`` and ``SQL_EVIDENCE_LOCKED`` are the same sets as SQL lists, for queries that filter on them.
 """
 
 NO_NEW_WORK = frozenset({"closed", "cancelled", "false_positive"})
 EVIDENCE_LOCKED = frozenset({"closed"})
 
 SQL_NO_NEW_WORK = "(" + ", ".join(f"'{state}'" for state in sorted(NO_NEW_WORK)) + ")"
+SQL_EVIDENCE_LOCKED = "(" + ", ".join(f"'{state}'" for state in sorted(EVIDENCE_LOCKED)) + ")"

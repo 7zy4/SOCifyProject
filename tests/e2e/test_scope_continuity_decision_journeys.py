@@ -19,7 +19,7 @@ from tests.e2e.test_performance_goal_journeys import counter, number
 from tests.e2e.test_report_recovery_journeys import report, report_path
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/scope-continuity-decisions")
+ARTIFACTS = Path("artifacts/e2e/scope-continuity")
 SCENARIOS = {
     "NEXT-26": "Continue my own investigation after my temporary management access ends.",
     "NEXT-27": "Use a shared workstation for my own case without accessing the previous account's team work.",
@@ -59,7 +59,7 @@ def decision_session(app, monkeypatch, language, scenario):
                 production_hashes={name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in PRODUCTION},
                 goal=SCENARIOS[scenario],
                 human_participants=0,
-                interpretation_kind="Scripted simulated task with retained-state assessment; no claim of blind human comprehension",
+                interpretation_kind="Scripted simulated task with retained-state assessment; no claim of human comprehension",
                 initial_interpretation=SCENARIOS[scenario],
                 setup_provenance="Isolated seeded accounts and prepared history; all task actions use visible controls. API/DB only set up preconditions or verify retained results.",
                 evidence_folder=str(folder),

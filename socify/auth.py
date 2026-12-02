@@ -4,6 +4,8 @@ import re
 import secrets
 import sqlite3
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any, TypeGuard
 from urllib.parse import unquote
@@ -183,13 +185,14 @@ def _note_account_failure(identity: str, user: sqlite3.Row | None) -> None:
         )
 
 
-def _failures_since_last_success(identity: str) -> int:
+def _failures_since_last_success(identity: str, before: int) -> int:
+    """Failures for this identity after its previous success and before attempt ``before`` (the one now succeeding)."""
     digest = _identifier_hash(identity)
     return int(
         get_db()
         .execute(
-            "SELECT COUNT(*) FROM login_attempts WHERE identifier_hash = ? AND succeeded = 0 AND id > COALESCE((SELECT MAX(id) FROM login_attempts WHERE identifier_hash = ? AND succeeded = 1), 0)",
-            (digest, digest),
+            "SELECT COUNT(*) FROM login_attempts WHERE identifier_hash = ? AND succeeded = 0 AND id < ? AND id > COALESCE((SELECT MAX(id) FROM login_attempts WHERE identifier_hash = ? AND succeeded = 1 AND id < ?), 0)",
+            (digest, before, digest, before),
         )
         .fetchone()[0]
     )
@@ -205,11 +208,33 @@ def record_failed_attempt(identity: str) -> None:
     _record_attempt(identity, request.remote_addr or "unknown", False)
 
 
-def _record_attempt(email: str, ip_address: str, succeeded: bool) -> None:
-    get_db().execute(
+def _record_attempt(email: str, ip_address: str, succeeded: bool) -> int:
+    cursor = get_db().execute(
         "INSERT INTO login_attempts (identifier_hash, ip_address, succeeded, occurred_at) VALUES (?, ?, ?, ?)",
         (_identifier_hash(email), ip_address, 1 if succeeded else 0, iso_now()),
     )
+    return inserted_id(cursor)
+
+
+@contextmanager
+def _short_write() -> Iterator[sqlite3.Connection]:
+    """A short write transaction, or the caller's own when one is already open (SQLite transactions do not nest)."""
+    connection = get_db()
+    if connection.in_transaction:
+        yield connection
+        return
+    with transaction(connection) as active:
+        yield active
+
+
+def _settle_attempt(attempt: int, succeeded: bool) -> None:
+    """Mark a reserved attempt as a success, or withdraw it when it turned out not to be an attempt at all (the first
+    step of a two-step sign-in). A reserved attempt left as it is stays counted as a failure."""
+    with _short_write() as connection:
+        if succeeded:
+            connection.execute("UPDATE login_attempts SET succeeded = 1 WHERE id = ?", (attempt,))
+        else:
+            connection.execute("DELETE FROM login_attempts WHERE id = ?", (attempt,))
 
 
 def step_up_account(user: dict[str, Any]) -> tuple[int, str | None]:
@@ -268,11 +293,23 @@ def _reauthentication_limited(user_id: int):
     )
 
 
-def _reauthentication_failed(user_id: int, code: str, message: str, status: int):
-    _record_reauthentication(user_id, False)
+def _reauthentication_failed(user_id: int, code: str, message: str, status: int, *, counted: bool = False):
+    """Refuse a wrong re-check; ``counted`` when the attempt was already reserved as a failure (``_reserve_reauthentication``)."""
+    if not counted:
+        _record_reauthentication(user_id, False)
     if _reauthentication_blocked(user_id):
         return _reauthentication_limited(user_id)
     return error_response(code, message, status)
+
+
+def _reserve_reauthentication(user_id: int) -> int | None:
+    """Check the re-check limit and count this attempt, as a failure until it succeeds, in one short write before the slow
+    password comparison: requests sent at once queue here, so a burst cannot run more guesses than the limit allows.
+    Returns the reserved attempt, or None when the limit is already used up."""
+    with _short_write():
+        if _reauthentication_blocked(user_id):
+            return None
+        return _record_attempt(_reauthentication_identity(user_id), request.remote_addr or "unknown", False)
 
 
 def step_up_refusal(user: dict[str, Any], supplied: object, message: str):
@@ -285,9 +322,12 @@ def step_up_refusal(user: dict[str, Any], supplied: object, message: str):
         return _reauthentication_limited(account)
     if supplied is None:
         return error_response("REAUTHENTICATION_REQUIRED", message, 403)
+    attempt = _reserve_reauthentication(account)
+    if attempt is None:
+        return _reauthentication_limited(account)
     if not _password_matches(supplied, stored):
-        return _reauthentication_failed(account, "REAUTHENTICATION_REQUIRED", message, 403)
-    _record_reauthentication(account, True)
+        return _reauthentication_failed(account, "REAUTHENTICATION_REQUIRED", message, 403, counted=True)
+    _settle_attempt(attempt, True)
     return None
 
 
@@ -398,26 +438,32 @@ def _login_response(data: dict[str, Any]):
     if not _bounded_utf8(email, 320) or not isinstance(email, str) or not _bounded_utf8(password, 72) or not email.strip() or not password:
         return error_response("INVALID_CREDENTIALS", "بيانات الدخول غير صحيحة", 401)
     normalized_email = email.strip().lower()
-    if _rate_limited(normalized_email, ip_address) or _address_rate_limited(ip_address):
-        return error_response("LOGIN_RATE_LIMITED", "تجاوزت الحد المسموح لمحاولات الدخول. حاول لاحقًا", 429)
-    wait = _account_throttle_seconds(normalized_email, ip_address)
-    if wait:
-        body, status = error_response("LOGIN_RATE_LIMITED", "محاولات دخول خاطئة كثيرة لهذا الحساب. أعد المحاولة بعد قليل", 429, {"retry_after": wait})
-        body.headers["Retry-After"] = str(wait)
-        return body, status
+    # The limits are checked and this attempt counted (as a failure until it succeeds) in one short write transaction,
+    # before the slow password check: concurrent requests queue here, so a burst sent at once cannot all pass a limit
+    # that only some of them should.
+    with transaction():
+        if _rate_limited(normalized_email, ip_address) or _address_rate_limited(ip_address):
+            return error_response("LOGIN_RATE_LIMITED", "تجاوزت الحد المسموح لمحاولات الدخول. حاول لاحقًا", 429)
+        wait = _account_throttle_seconds(normalized_email, ip_address)
+        if wait:
+            body, status = error_response("LOGIN_RATE_LIMITED", "محاولات دخول خاطئة كثيرة لهذا الحساب. أعد المحاولة بعد قليل", 429, {"retry_after": wait})
+            body.headers["Retry-After"] = str(wait)
+            return body, status
+        attempt = _record_attempt(normalized_email, ip_address, False)
     user = (
         get_db()
         .execute(
-            "SELECT id, email, password_hash, name, role, workspace_id, is_active, delegate_of FROM users WHERE lower(email) = ?",
+            "SELECT u.id, u.email, u.password_hash, u.name, u.role, u.workspace_id, u.is_active, u.delegate_of, "
+            "w.is_active AS workspace_active FROM users u JOIN workspaces w ON w.id = u.workspace_id WHERE lower(u.email) = ?",
             (normalized_email,),
         )
         .fetchone()
     )
     matched = _password_matches(password, user["password_hash"] if user else None)
-    # A linked MSSP account never signs in by password; its owner switches into it.
-    valid_password = bool(user and user["is_active"] and matched and user["delegate_of"] is None)
+    # A linked MSSP account never signs in by password; its owner switches into it. A member of a switched-off team
+    # gets the same answer as a wrong password, before any MFA step, so the second step tells nothing about them.
+    valid_password = bool(user and user["is_active"] and user["workspace_active"] and matched and user["delegate_of"] is None)
     if not valid_password:
-        _record_attempt(normalized_email, ip_address, False)
         _note_account_failure(normalized_email, user)
         if user:
             record_audit(
@@ -434,14 +480,30 @@ def _login_response(data: dict[str, Any]):
     enrollment = get_db().execute("SELECT enabled FROM mfa_enrollments WHERE user_id = ?", (user["id"],)).fetchone()
     if enrollment and enrollment["enabled"] and not data.get("mfa_code"):
         # The first step of a two-step sign-in: the password was right and no code was sent yet. This is not a failure.
+        _settle_attempt(attempt, False)
         return error_response("MFA_REQUIRED", "أدخل رمز المصادقة متعددة العوامل", 428)
-    if not _mfa_valid(int(user["id"]), data.get("mfa_code"), consume=True):
-        _record_attempt(normalized_email, ip_address, False)
-        _note_account_failure(normalized_email, user)
-        return error_response("INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 401)
-    missed = _failures_since_last_success(normalized_email)
-    _record_attempt(normalized_email, ip_address, True)
-    signed_in = _start_session(user)
+    missed = _failures_since_last_success(normalized_email, attempt)
+    with transaction():
+        # Read again where the session is written: an account switched off (or a team deactivated) while the password
+        # was being checked opens no session.
+        current = (
+            get_db()
+            .execute(
+                "SELECT u.id, u.email, u.name, u.role, u.workspace_id, u.is_active, u.delegate_of FROM users u JOIN workspaces w ON w.id = u.workspace_id "
+                "WHERE u.id = ? AND u.is_active = 1 AND u.delegate_of IS NULL AND w.is_active = 1",
+                (user["id"],),
+            )
+            .fetchone()
+        )
+        if current is None:
+            return error_response("INVALID_CREDENTIALS", "بيانات الدخول غير صحيحة", 401)
+        # The code is checked, and a TOTP step or recovery code used up, only for an account that may open a session
+        # now and in the same transaction as that session.
+        if not _mfa_valid(int(user["id"]), data.get("mfa_code"), consume=True):
+            _note_account_failure(normalized_email, user)
+            return error_response("INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 401)
+        _settle_attempt(attempt, True)
+        signed_in = _start_session(current)
     limit = int(current_app.config.get("RATE_LIMIT_LOGIN_ACCOUNT_ATTEMPTS") or 0)
     if limit > 0 and missed >= limit:
         # Shown once to the owner after sign-in: someone failed to sign in to this account many times.
@@ -600,7 +662,10 @@ def _revoke_current_session() -> None:
     workspace = session.get("workspace_id")
     if isinstance(raw, str):
         digest = hashlib.sha256(raw.encode()).hexdigest()
-        get_db().execute("UPDATE auth_sessions SET revoked_at = ? WHERE session_hash = ?", (iso_now(), digest))
+        # A session already ended (by an administrator, a password change) keeps the time and reason it ended with.
+        get_db().execute(
+            "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'logout' WHERE session_hash = ? AND revoked_at IS NULL", (iso_now(), digest)
+        )
     if isinstance(user_id, int):
         record_audit(get_db(), "logout", "auth", user_id, actor=user_id, workspace=int(workspace or 1))
     session.clear()
@@ -738,18 +803,23 @@ def change_password():
     problem = password_error(new)
     if not _bounded_utf8(current, 72) or problem:
         return error_response("INVALID_PASSWORD_CHANGE", problem or "كلمة المرور الحالية مطلوبة", 422)
-    if _reauthentication_blocked(actor_id()):
+    attempt = _reserve_reauthentication(actor_id())
+    if attempt is None:
         return _reauthentication_limited(actor_id())
     user = get_db().execute("SELECT password_hash FROM users WHERE id = ? AND is_active = 1", (actor_id(),)).fetchone()
     if not _password_matches(current, user["password_hash"] if user else None):
         record_audit(get_db(), "password_change", "user", actor_id(), "denied", {"reason": "current_password_mismatch"})
-        return _reauthentication_failed(actor_id(), "CURRENT_PASSWORD_INCORRECT", "كلمة المرور الحالية غير صحيحة", 403)
-    _record_reauthentication(actor_id(), True)
+        return _reauthentication_failed(actor_id(), "CURRENT_PASSWORD_INCORRECT", "كلمة المرور الحالية غير صحيحة", 403, counted=True)
+    _settle_attempt(attempt, True)
     replacement = bcrypt.hashpw(str(new).encode(), bcrypt.gensalt(rounds=12)).decode()
     with transaction():
         get_db().execute("UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?", (replacement, iso_now(), actor_id()))
-        # Every other session ends, including those of the person's linked accounts in client teams.
+        # Every other session ends, including those of the person's linked accounts in client teams, and so do the
+        # person's API tokens, which act as the account whose password just changed.
         ended = end_person_sessions(actor_id(), "password_changed", current_session_hash())
+        from .api_tokens import revoke_person_tokens
+
+        revoke_person_tokens(actor_id(), "password_changed")
         record_audit(get_db(), "password_change", "user", actor_id(), details={"sessions_ended": ended})
     return jsonify({"message": "تم تغيير كلمة المرور وإلغاء الجلسات الأخرى"})
 
@@ -759,13 +829,14 @@ def change_password():
 def mfa_enroll():
     if _active_user().get("delegate_of"):
         return _delegate_account_refused()
-    if _reauthentication_blocked(actor_id()):
+    attempt = _reserve_reauthentication(actor_id())
+    if attempt is None:
         return _reauthentication_limited(actor_id())
     supplied = _payload().get("current_password")
     user = get_db().execute("SELECT password_hash FROM users WHERE id = ?", (actor_id(),)).fetchone()
     if not _password_matches(supplied, user["password_hash"] if user else None):
-        return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "أدخل كلمة المرور الحالية لبدء إعداد المصادقة", 403)
-    _record_reauthentication(actor_id(), True)
+        return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "أدخل كلمة المرور الحالية لبدء إعداد المصادقة", 403, counted=True)
+    _settle_attempt(attempt, True)
     enrollment = get_db().execute("SELECT enabled FROM mfa_enrollments WHERE user_id = ?", (actor_id(),)).fetchone()
     if enrollment and enrollment["enabled"]:
         return error_response("MFA_ALREADY_ENABLED", "ألغِ التفعيل الحالي بعد التحقق قبل إعادة التسجيل", 409)
@@ -808,26 +879,31 @@ def mfa_verify():
     replace the recovery codes; the code used here is consumed, so it cannot open a session afterwards either."""
     if _active_user().get("delegate_of"):
         return _delegate_account_refused()
-    if _reauthentication_blocked(actor_id()):
+    # The guess is counted before the code is compared, in one short write with the limit check, so codes sent at once
+    # cannot run past the limit; a request that turns out not to be a guess (nothing to verify) is withdrawn.
+    attempt = _reserve_reauthentication(actor_id())
+    if attempt is None:
         return _reauthentication_limited(actor_id())
-    identity, address = f"mfa-verification:{actor_id()}", request.remote_addr or "unknown"
-    if _rate_limited(identity, address):
-        return error_response("RATE_LIMITED", "محاولات تحقق كثيرة؛ انتظر ثم أعد المحاولة", 429)
     code = normalize_code(_payload().get("code"))
     enrollment = get_db().execute("SELECT secret_ciphertext, enabled FROM mfa_enrollments WHERE user_id = ?", (actor_id(),)).fetchone()
-    if not enrollment or code is None:
+    if not enrollment:
+        _settle_attempt(attempt, False)
         return error_response("MFA_ENROLLMENT_NOT_FOUND", "ابدأ إعداد المصادقة أولًا", 404)
+    if code is None:
+        _settle_attempt(attempt, False)
+        return error_response("INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 422)
     if enrollment["enabled"]:
+        _settle_attempt(attempt, False)
         return error_response("MFA_ALREADY_ENABLED", "المصادقة متعددة العوامل مفعّلة؛ لا تُصدر رموز استرداد جديدة من هنا", 409)
     try:
         secret = decrypt_secret(enrollment["secret_ciphertext"])
     except ValueError:
+        _settle_attempt(attempt, False)
         return error_response("MFA_KEY_MISMATCH", "تعذر فك إعداد المصادقة. أعد التسجيل", 409)
     counter = matching_totp_counter(secret, code)
     if counter is None:
-        _record_attempt(identity, address, False)
         record_audit(get_db(), "verify", "mfa", actor_id(), "denied")
-        return _reauthentication_failed(actor_id(), "INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 422)
+        return _reauthentication_failed(actor_id(), "INVALID_MFA_CODE", "رمز المصادقة غير صحيح", 422, counted=True)
     codes = [secrets.token_hex(16).upper() for _ in range(10)]
     with transaction():
         # Enabled only from the pending state and only with a code newer than any already used: two verifications sent
@@ -844,7 +920,7 @@ def mfa_verify():
             "INSERT INTO mfa_backup_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)",
             [(actor_id(), hash_recovery_code(item), iso_now()) for item in codes],
         )
-        _record_attempt(identity, address, True)
+        _settle_attempt(attempt, True)
         record_audit(get_db(), "enabled", "mfa", actor_id())
     return jsonify({"message": "تم تفعيل المصادقة متعددة العوامل", "backup_codes": codes})
 
@@ -854,24 +930,29 @@ def mfa_verify():
 def mfa_disable():
     if _active_user().get("delegate_of"):
         return _delegate_account_refused()
-    if _reauthentication_blocked(actor_id()):
-        return _reauthentication_limited(actor_id())
     data = _payload()
     password = data.get("current_password")
     code = data.get("code")
+    attempt = _reserve_reauthentication(actor_id())
+    if attempt is None:
+        return _reauthentication_limited(actor_id())
     user = get_db().execute("SELECT password_hash FROM users WHERE id = ?", (actor_id(),)).fetchone()
     if not _password_matches(password, user["password_hash"] if user else None):
-        return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "يلزم التحقق من كلمة المرور ورمز المصادقة", 403)
+        return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "يلزم التحقق من كلمة المرور ورمز المصادقة", 403, counted=True)
     with transaction():
         # The code is checked and used up in the same write that removes MFA, as at sign-in: a code that already opened a
         # session cannot be replayed inside its validity window, and a recovery code is used once whatever happens next.
         if not _mfa_valid(actor_id(), code, consume=True):
-            return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "يلزم التحقق من كلمة المرور ورمز المصادقة", 403)
-        _record_reauthentication(actor_id(), True)
+            return _reauthentication_failed(actor_id(), "REAUTHENTICATION_FAILED", "يلزم التحقق من كلمة المرور ورمز المصادقة", 403, counted=True)
+        _settle_attempt(attempt, True)
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (actor_id(),))
         get_db().execute("DELETE FROM mfa_enrollments WHERE user_id = ?", (actor_id(),))
-        # Sessions opened while MFA guarded the account do not outlive its removal, here or in a client team.
+        # Sessions opened while MFA guarded the account do not outlive its removal, here or in a client team; nor do
+        # the person's API tokens.
         ended = end_person_sessions(actor_id(), "mfa_disabled", current_session_hash())
+        from .api_tokens import revoke_person_tokens
+
+        revoke_person_tokens(actor_id(), "mfa_disabled")
         record_audit(get_db(), "disabled", "mfa", actor_id(), details={"sessions_ended": ended})
     return "", 204
 
@@ -927,13 +1008,16 @@ def update_user(user_id: int):
             return error_response("SELF_DISABLE_DENIED", "لا يمكن تعطيل حساب الجلسة الحالية", 409)
         updates["is_active"] = 1 if data["is_active"] else 0
     assignments = ", ".join(f"{field} = ?" for field in updates)
-    from .teams import MANAGEMENT_STEP_UP_MESSAGE, delegate_persistence_refused, member_change_needs_step_up, removes_last_manager
+    from .teams import MANAGEMENT_STEP_UP_MESSAGE, delegate_persistence_refused, member_change_needs_step_up, removes_last_admin, removes_last_manager
 
     # Handing out or taking away management (promotion, demotion, switching a manager off or back on) needs the acting
     # administrator's password again. Checked before the write transaction (a password check is slow) and again inside
     # it on the account as it is; a change that would remove the team's last manager is refused before any password.
     verified = False
     before = get_db().execute("SELECT id, role, is_active, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, workspace)).fetchone()
+    if before is not None and removes_last_admin(before, updates, workspace, user_id):
+        # Accounts are managed by administrators only: the team's last one is never demoted or switched off.
+        return error_response("LAST_ADMIN", "لا يمكن إزالة آخر مسؤول نظام في الفريق", 409)
     if before is not None and before["delegate_of"] is None and member_change_needs_step_up(before, updates):
         refused = delegate_persistence_refused(_active_user())
         if refused is None and removes_last_manager(before, updates, workspace, user_id):
@@ -961,6 +1045,8 @@ def update_user(user_id: int):
                 return refused
         if not updates:
             return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
+        if removes_last_admin(row, updates, workspace, user_id):
+            return error_response("LAST_ADMIN", "لا يمكن إزالة آخر مسؤول نظام في الفريق", 409)
         if removes_last_manager(row, updates, workspace, user_id):
             return error_response("LAST_MANAGER", "لا يمكن إزالة آخر مدير", 409)
         if row["delegate_of"] is None and member_change_needs_step_up(row, updates) and not verified:
@@ -994,6 +1080,14 @@ def update_user(user_id: int):
             # As on the team page: a session opened under the old role does not keep its permissions, and the person's
             # linked accounts in client teams end with it.
             end_person_sessions(user_id, "deactivated" if updates.get("is_active") == 0 else "role_changed")
+        from .api_tokens import MANAGER_ROLES as TOKEN_ROLES
+        from .api_tokens import revoke_person_tokens
+
+        if updates.get("is_active") == 0:
+            revoke_person_tokens(user_id, "deactivated")
+        elif role_changed and updates["role"] not in TOKEN_ROLES:
+            # Only managers hold tokens; a demoted account's tokens end with its management role.
+            revoke_person_tokens(user_id, "role_changed")
         details: dict[str, Any] = {"fields": list(updates)}
         if role_changed:
             details.update({"from": row["role"], "to": updates["role"]})
@@ -1010,7 +1104,12 @@ def admin_reset_mfa(user_id: int):
     reason = data.get("reason")
     if not isinstance(reason, str) or len(reason.strip()) < 10:
         return error_response("RESET_REASON_REQUIRED", "يلزم سبب واضح لإعادة ضبط MFA", 422)
-    user = get_db().execute("SELECT id, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, int(_active_user()["workspace_id"]))).fetchone()
+    if user_id == actor_id():
+        # An administrator removes their own MFA with their password and a current code (DELETE /api/auth/mfa), never
+        # with the reset meant for someone who has lost their device: that would skip the second factor entirely.
+        return error_response("SELF_MFA_RESET_DENIED", "أوقف مصادقتك من صفحة ملفك بكلمة المرور ورمز المصادقة", 409)
+    workspace = int(_active_user()["workspace_id"])
+    user = get_db().execute("SELECT id, delegate_of FROM users WHERE id = ? AND workspace_id = ?", (user_id, workspace)).fetchone()
     if not user:
         return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
     if user["delegate_of"] is not None:
@@ -1024,8 +1123,14 @@ def admin_reset_mfa(user_id: int):
     if refused is not None:
         return refused
     with transaction():
+        # Read again where the reset is written: the account is still this team's own member, not a linked account.
+        if not get_db().execute("SELECT 1 FROM users WHERE id = ? AND workspace_id = ? AND delegate_of IS NULL", (user_id, workspace)).fetchone():
+            return error_response("USER_NOT_FOUND", "المستخدم غير موجود", 404)
         get_db().execute("DELETE FROM mfa_backup_codes WHERE user_id = ?", (user_id,))
         get_db().execute("DELETE FROM mfa_enrollments WHERE user_id = ?", (user_id,))
         ended = end_person_sessions(user_id, "mfa_reset")
+        from .api_tokens import revoke_person_tokens
+
+        revoke_person_tokens(user_id, "mfa_reset")
         record_audit(get_db(), "admin_reset", "mfa", user_id, details={"reason": reason.strip(), "sessions_ended": ended})
     return "", 204

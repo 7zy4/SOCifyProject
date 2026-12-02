@@ -22,7 +22,7 @@ from tests.e2e.test_report_recovery_journeys import report, report_path
 from tests.e2e.test_review_workflow import review_session
 from tests.unit.test_telemetry import zeek
 
-ARTIFACTS = Path("artifacts/usability_campaign/evidence-interpretation-decisions")
+ARTIFACTS = Path("artifacts/e2e/evidence-interpretation")
 FILES = (
     "socify/autopsy_email.py",
     "socify/network_insights.py",

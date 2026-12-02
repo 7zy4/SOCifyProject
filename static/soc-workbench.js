@@ -205,7 +205,7 @@
         field(t("ملاحظة"), noteInput),
         node("button", { type: "submit", class: "button primary", text: t("إضافة لقائمة المراقبة") }),
       ]);
-      addForm.addEventListener("submit", async e => {
+      onSubmit(addForm, async e => {
         e.preventDefault();
         try {
           const payload = { indicator_type: typeSel.value, value: valInput.value.trim(), severity: sevSel.value, note: noteInput.value.trim() };
@@ -239,7 +239,8 @@
         { label: t("الحالة"), value: item => item.is_active ? t("نشط") : t("متوقف") },
         {
           label: t("إدارة"),
-          value: item => permission("cases.update") ? node("div", { class: "action-row" }, [
+          // Switching an indicator off or on, or deleting it, changes what the whole team watches (intel.manage).
+          value: item => permission("intel.manage") ? node("div", { class: "action-row" }, [
             button(item.is_active ? t("إيقاف") : t("تفعيل"), async () => {
               try { await api(`/api/watchlist/${item.id}`, { method: "PATCH", body: { is_active: !item.is_active } }); await start("threat-intel"); }
               catch (error) { handleError(error); }

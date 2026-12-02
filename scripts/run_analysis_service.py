@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - Windows compatibility
 
 from socify.analysis_transport import MAX_REQUEST, MAX_RESPONSE, receive, send
 from socify.autopsy_report_render import FORMATS
-from socify.autopsy_worker import ANALYSIS_LIMITS, AnalysisChild, analysis_limit, compute_artifacts, report_timeout
+from socify.autopsy_worker import ANALYSIS_LIMITS, ANALYSIS_OPERATIONS, AnalysisChild, analysis_limit, compute_artifacts, report_timeout
 from socify.version import VERSION
 
 
@@ -48,6 +48,20 @@ def verify_container():
     return scratch_roots
 
 
+def verify_ipc_directory(directory: Path) -> None:
+    """The socket's directory: a real directory (never a link to somewhere else), owned by this service or shared with
+    one of its groups by the operator who started it, and never open to other users."""
+    metadata = os.lstat(directory)
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise RuntimeError("Analysis IPC storage must be a directory, not a link or another file")
+    if metadata.st_uid == os.getuid():
+        return  # The service sets its own directory's mode below: 0770 while binding, then 0550.
+    if metadata.st_gid not in os.getgroups():
+        raise RuntimeError("Analysis IPC storage must belong to this service or share its group")
+    if metadata.st_mode & 0o007:
+        raise RuntimeError("Analysis IPC storage must not be accessible to other users")
+
+
 @contextmanager
 def singleton(path):
     descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o400)
@@ -69,6 +83,7 @@ def main():
     if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:
         raise RuntimeError("Unable to protect analysis coordinator memory")
     path = Path("/analysis-ipc/analysis.sock")
+    verify_ipc_directory(path.parent)
     os.umask(0o007)
     with singleton(path.parent / "analysis.lock"), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         if any(entry.name not in {"analysis.sock", "analysis.lock"} for entry in path.parent.iterdir()):
@@ -80,7 +95,7 @@ def main():
         path.chmod(0o660)
         server.listen(8)
         with suppress(PermissionError):
-            path.parent.chmod(0o555)
+            path.parent.chmod(0o550)
         deadline = time.monotonic() + 30
         while os.access(path.parent, os.W_OK):
             if time.monotonic() >= deadline:
@@ -103,9 +118,13 @@ def main():
                             raise ValueError("Invalid analysis ping")
                         send(stream, {"version": VERSION}, MAX_RESPONSE)
                         continue
-                    if operation not in {"report", "sample", "probe", "yara_validation"}:
+                    if operation not in ANALYSIS_OPERATIONS:
                         raise ValueError("Unknown analysis operation")
-                    formats = list(FORMATS) if operation == "report" else [{"sample": "analysis", "probe": "probe", "yara_validation": "validation"}[operation]]
+                    formats = (
+                        list(FORMATS)
+                        if operation == "report"
+                        else [{"sample": "analysis", "probe": "probe", "yara_validation": "validation", "triage": "triage"}[operation]]
+                    )
                     # A report takes the waiting process; any other job stops it, since scratch storage is cleared after
                     # every job and the waiting process keeps its directory there.
                     if operation == "report":

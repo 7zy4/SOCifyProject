@@ -39,7 +39,7 @@ from .security import (
     workspace_id,
 )
 from .timeutils import iso_now, utc_now
-from .validation import TECHNIQUE_ID, TECHNIQUE_IN_TEXT, ValidationError
+from .validation import BIDI_CONTROL_CHARS, TECHNIQUE_ID, TECHNIQUE_IN_TEXT, ValidationError
 
 ai_triage_api = Blueprint("ai_triage", __name__)
 logger = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ MAX_ITEMS = 140
 LEASE_SECONDS = 300
 MAX_ATTEMPTS = 3
 QUEUE_LIMIT = 50
-CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
+CONTROL = re.compile(rf"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f{BIDI_CONTROL_CHARS}]")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ai_settings (
@@ -688,7 +688,11 @@ def _view(row: sqlite3.Row, user: dict[str, Any]) -> dict[str, Any]:
     }
     if view["result"]:
         # What each cited id points at, so a reader can check a claim without opening the pack; raw alert lines only for triagers.
-        pack = json.loads(decrypt_secret(row["pack_ciphertext"]))
+        try:
+            pack = json.loads(decrypt_secret(row["pack_ciphertext"]))
+        except ValueError:  # a pack no configured key opens: the result still shows, its citations without their text
+            logger.warning("ai_triage run %s: the evidence pack cannot be read for its citations", row["id"])
+            pack = {"items": []}
         cited = {
             citation
             for part in [view["result"].get("summary"), view["result"].get("hypothesis"), *view["result"]["findings"]]
@@ -820,8 +824,8 @@ def decide(run_id: int):
     with transaction():
         if data["decision"] == "accepted" and row["subject_type"] == "case":
             # Accepting changes the case (techniques, a note, custody); a closed or cancelled case is not changed.
-            status = get_db().execute("SELECT status FROM incident_cases WHERE id = ?", (row["subject_id"],)).fetchone()
-            if status is None or status["status"] in NO_NEW_WORK:
+            status = get_db().execute("SELECT status, archived_at FROM incident_cases WHERE id = ?", (row["subject_id"],)).fetchone()
+            if status is None or status["status"] in NO_NEW_WORK or status["archived_at"] is not None:
                 return error_response("CASE_CLOSED", "القضية مغلقة؛ لا تُطبق عليها نتيجة الفرز. استبعد النتيجة أو أعد فتح القضية", 409)
         changed = (
             get_db()

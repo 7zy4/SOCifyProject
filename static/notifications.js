@@ -8,6 +8,7 @@ window.SOCifyNotifications = (() => {
   const POLL_MILLISECONDS = 60000;
   const bells = [];
   let panel = null;
+  let anchor = null;
   let unread = 0;
   let started = false;
 
@@ -63,6 +64,8 @@ window.SOCifyNotifications = (() => {
     if (item.kind === "intake_alert") return "/monitoring?channel=intake";
     if (item.kind === "batch_assigned") return "/my-tasks";
     if (item.kind === "delegate_withdrawn_open_work") return "/team";
+    // A case this account can no longer see (closed to it, or removed) leads to the case list rather than failing.
+    if (!item.case) return "/cases";
     const base = `/cases/${item.case.id}`;
     if (["review_requested", "report_approved", "escalated", "escalation_decided"].includes(item.kind)) return `${base}?tab=reports`;
     if (["sla_warning", "sla_breached"].includes(item.kind)) return `${base}?tab=response`;
@@ -94,10 +97,20 @@ window.SOCifyNotifications = (() => {
     } catch (_) { /* The next check tries again. */ }
   }
 
+  // Open from the bell toward the workspace: the panel's near edge lines up with the bell, inside the window.
+  function place(bell) {
+    const box = bell.getBoundingClientRect();
+    const width = panel.getBoundingClientRect().width;
+    panel.style.top = `${Math.round(box.bottom + 8)}px`;
+    const left = document.documentElement.dir === "rtl" ? box.right - width : box.left;
+    panel.style.left = `${Math.round(Math.min(Math.max(8, left), window.innerWidth - width - 8))}px`;
+  }
+
   function close() {
     if (!panel) return;
     panel.remove();
     panel = null;
+    anchor = null;
     for (const bell of bells) { bell.setAttribute("aria-expanded", "false"); bell.removeAttribute("aria-controls"); }
   }
 
@@ -105,19 +118,22 @@ window.SOCifyNotifications = (() => {
     if (panel) { close(); return; }
     const list = node("ul", { class: "notification-list" });
     const markAll = button(t("تحديد الكل كمقروء"), async () => {
-      try { await api("/api/notifications/read-all", { method: "POST" }); close(); await open(bell); } catch (error) { handleError(error); }
+      try {
+        await api("/api/notifications/read-all", { method: "POST" });
+        // Shown again as read only while this panel is still open at a visible bell: one closed meanwhile stays closed.
+        if (panel !== view || !bell.isConnected || !bell.getClientRects().length) return;
+        close();
+        await open(bell);
+      } catch (error) { handleError(error); }
     });
-    panel = node("section", { class: "notification-panel", id: "notification-panel", "aria-label": t("الإشعارات") }, [
+    const view = node("section", { class: "notification-panel", id: "notification-panel", "aria-label": t("الإشعارات") }, [
       node("header", { class: "notification-head" }, [node("h2", { text: t("الإشعارات") }), markAll]),
       list,
     ]);
+    panel = view;
     document.body.append(panel);
-    // Open from the bell toward the workspace: the panel's near edge lines up with the bell, inside the window.
-    const box = bell.getBoundingClientRect();
-    const width = panel.getBoundingClientRect().width;
-    panel.style.top = `${Math.round(box.bottom + 8)}px`;
-    const left = document.documentElement.dir === "rtl" ? box.right - width : box.left;
-    panel.style.left = `${Math.round(Math.min(Math.max(8, left), window.innerWidth - width - 8))}px`;
+    anchor = bell;
+    place(bell);
     bell.setAttribute("aria-expanded", "true");
     bell.setAttribute("aria-controls", "notification-panel");
     list.append(node("li", { class: "notification-empty", text: t("جارٍ التحميل…") }));
@@ -161,7 +177,15 @@ window.SOCifyNotifications = (() => {
     refresh();
     window.setInterval(() => { if (!document.hidden) refresh(); }, POLL_MILLISECONDS);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+    document.addEventListener("socify:session-renewed", () => { polling = true; refresh(); });
     document.addEventListener("click", (event) => { if (panel && !panel.contains(event.target)) close(); });
+    // A resized window moves the bell: the panel follows it, or closes when that bell is no longer shown (the layout
+    // switched to the other bell at a breakpoint).
+    window.addEventListener("resize", () => {
+      if (!panel || !anchor) return;
+      if (!anchor.isConnected || !anchor.getClientRects().length) close();
+      else place(anchor);
+    });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && panel) {
         const owner = bells.find((bell) => bell.getAttribute("aria-expanded") === "true");

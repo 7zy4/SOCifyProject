@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from ..outbound import policy_address
+from ..validation import BIDI_CONTROL_CHARS
 
 Transport = Callable[[str, str, dict[str, str], bytes | None], tuple[int, Any]]
 
@@ -34,7 +35,7 @@ CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
 # sendable(), the one test the application, the outbox and the egress service all apply before a domain leaves.
 RESERVED_SUFFIXES = ("local", "localhost", "localdomain", "lan", "internal", "intranet", "corp", "home", "home.arpa", "test", "example", "invalid", "arpa")
 # Control characters and the bidirectional marks that could reorder how a provider's text reads on screen.
-CONTROL = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+CONTROL = re.compile(rf"[\x00-\x1f\x7f{BIDI_CONTROL_CHARS}]")
 
 
 class EnrichmentFailure(Exception):
@@ -72,6 +73,16 @@ def _clean(value: Any, limit: int = 120) -> str | None:
         return None
     text = CONTROL.sub(" ", str(value)).strip()
     return text[:limit] or None
+
+
+def _object(value: Any) -> dict[str, Any]:
+    """A JSON object from a provider's answer, or an empty one when the provider sent something else there."""
+    return value if isinstance(value, dict) else {}
+
+
+def _objects(value: Any) -> list[dict[str, Any]]:
+    """The JSON objects in a provider's list, or none when the provider sent something else there."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
 def _number(value: Any) -> int | None:
@@ -116,8 +127,8 @@ def _virustotal(key: str, transport: Transport, indicator_type: str, value: str)
     if status == 404:
         return {"state": "not_found", "summary": {}}
     _expect(status)
-    attributes = ((body or {}).get("data") or {}).get("attributes") or {}
-    stats = attributes.get("last_analysis_stats") or {}
+    attributes = _object(_object(_object(body).get("data")).get("attributes"))
+    stats = _object(attributes.get("last_analysis_stats"))
     return {
         "state": "found",
         "summary": {
@@ -135,7 +146,7 @@ def _abuseipdb(key: str, transport: Transport, indicator_type: str, value: str) 
     query = urlencode({"ipAddress": value, "maxAgeInDays": 90})
     status, body = transport("GET", f"https://api.abuseipdb.com/api/v2/check?{query}", {"Key": key, "Accept": "application/json"}, None)
     _expect(status)
-    data = (body or {}).get("data") or {}
+    data = _object(_object(body).get("data"))
     return {
         "state": "found",
         "summary": {
@@ -169,7 +180,7 @@ def _threatfox(key: str, transport: Transport, indicator_type: str, value: str) 
     _expect(status)
     if _abusech_status(body, {"no_result"}) == "not_found":
         return {"state": "not_found", "summary": {}}
-    items = [item for item in body.get("data") or [] if isinstance(item, dict)]
+    items = _objects(body.get("data"))
     if indicator_type == "ip":
         items = [
             item for item in items if str(item.get("ioc", "")) in {value, f"[{value}]"} or str(item.get("ioc", "")).startswith((f"{value}:", f"[{value}]:"))
@@ -201,7 +212,7 @@ def _urlhaus(key: str, transport: Transport, indicator_type: str, value: str) ->
     _expect(status)
     if _abusech_status(body, {"no_results"}) == "not_found":
         return {"state": "not_found", "summary": {}}
-    urls = [item for item in body.get("urls") or [] if isinstance(item, dict)]
+    urls = _objects(body.get("urls"))
     blacklists = body.get("blacklists") if isinstance(body.get("blacklists"), dict) else {}
     return {
         "state": "found",
@@ -226,7 +237,7 @@ def _malwarebazaar(key: str, transport: Transport, indicator_type: str, value: s
     _expect(status)
     if _abusech_status(body, {"hash_not_found"}) == "not_found":
         return {"state": "not_found", "summary": {}}
-    sample = next((item for item in body.get("data") or [] if isinstance(item, dict)), {})
+    sample = next(iter(_objects(body.get("data"))), {})
     return {
         "state": "found",
         "summary": {

@@ -10,8 +10,16 @@ def test_case_search_and_facets_do_not_disclose_other_workspaces_or_hidden_title
     app.config.update(REQUIRE_CASE_APPROVAL=False, REQUIRE_INVESTIGATION_SELECTION=False)
     login_as("soc_manager")
     case = request_case(client, "Private identity investigation")
+    second = request_case(client, "Second private investigation")
     reference = client.get(f"/api/cases/{case}").json["reference"]
     record_audit(database, "review", "case", case, details={"decision": "approved"}, actor=user_ids["soc_manager"], workspace=1)
+    # Rows about the case under other resource names: its autopsy record, its compliance gates, an assigned task, and a
+    # selection that also names a case the auditor will never open.
+    manager = user_ids["soc_manager"]
+    record_audit(database, "scope-probe", "autopsy_case", case, details={}, actor=manager, workspace=1)
+    record_audit(database, "scope-probe", "case_compliance", case, details={}, actor=manager, workspace=1)
+    record_audit(database, "scope-probe", "team_logs", 77, details={"status": "completed", "case_id": case}, actor=manager, workspace=1)
+    record_audit(database, "scope-probe", "investigation", case, details={"case_ids": [case, second]}, actor=manager, workspace=1)
     other = database.execute("INSERT INTO workspaces(public_id,name,created_at) VALUES ('audit-other','Other','2026-11-02T00:00:00Z')").lastrowid
     record_audit(database, "foreign-only", "foreign-resource", 99, details={"note": "Private identity investigation"}, workspace=other)
     found = client.get("/api/audit", query_string={"q": reference, "action": "review", "resource": "case", "result": "success"}).json
@@ -22,12 +30,16 @@ def test_case_search_and_facets_do_not_disclose_other_workspaces_or_hidden_title
     assert "foreign-resource" not in found["filters"]["resources"]
     login_as("auditor")
     assert client.get("/api/audit", query_string={"q": "Private identity investigation"}).json["total"] == 0
-    rows = client.get("/api/audit?action=review&resource=case").json["items"]
-    assert rows and all(row["resource_reference"] is None and row["resource_title"] is None for row in rows)
+    # A row about a case the auditor cannot open is not listed at all, so no case reference or title can show.
+    assert client.get("/api/audit?action=review&resource=case").json["items"] == []
+    assert client.get("/api/audit?action=scope-probe").json["items"] == []
     login_as("soc_manager")
     assert client.post(f"/api/cases/{case}/members", json={"user_id": user_ids["auditor"], "responsibility": "reviewer"}).status_code == 200
     login_as("auditor")
     assert client.get("/api/audit", query_string={"q": reference, "action": "review"}).json["total"] == 1
+    # Now a member: every row about the case shows, but not the selection that also names the second case.
+    shown = {row["resource_type"] for row in client.get("/api/audit?action=scope-probe").json["items"]}
+    assert shown == {"autopsy_case", "case_compliance", "team_logs"}
     login_as("analyst")
     assert client.get("/api/audit", query_string={"q": reference}).status_code == 403
 

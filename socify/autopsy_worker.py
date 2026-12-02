@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import logging
@@ -39,6 +40,12 @@ def analysis_limit(name: str) -> int:
 
 def report_timeout() -> int:
     return analysis_limit("SOCIFY_ANALYSIS_TIMEOUT_SECONDS")
+
+
+# What the isolated analysis process computes: a report, a quarantined sample's analysis, the self-check, a YARA pack's
+# validation, and the quick static triage of an upload (a file, a message with its attachments, a quarantined message).
+ANALYSIS_OPERATIONS = frozenset({"report", "sample", "probe", "yara_validation", "triage"})
+TRIAGE_KINDS = ("file", "email", "email_review")
 
 
 def deny_network(*args, **kwargs):
@@ -148,7 +155,7 @@ class AnalysisChild:
 def compute_artifacts(payload, operation, formats, timeout, isolated_container=False, child=None):
     """Compute in an isolated process. ``child`` is a waiting AnalysisChild for this operation (the analysis service's
     prepared report process); without one, a process is started for the request."""
-    if operation not in {"report", "sample", "probe", "yara_validation"} or set(formats) - {
+    if operation not in ANALYSIS_OPERATIONS or set(formats) - {
         "json",
         "html",
         "md",
@@ -157,6 +164,7 @@ def compute_artifacts(payload, operation, formats, timeout, isolated_container=F
         "analysis",
         "probe",
         "validation",
+        "triage",
     }:
         raise ValueError("Unknown local analysis operation")
     if not isolated_container and os.environ.get("SOCIFY_ANALYSIS_SOCKET"):
@@ -183,6 +191,36 @@ def compute_report(payload, timeout=None):
 
 def compute_sample(payload, timeout=30):
     return json.loads(compute_artifacts(payload, "sample", ["analysis"], timeout)["analysis"])
+
+
+def compute_triage(kind, content, filename="", declared_mime=None, yara_source=None, timeout=30):
+    """Statically inspect an untrusted upload in the isolated analysis process, never in the web process: a file's quick
+    triage, a message with its attachments' triage, or a quarantined message's review. Input the inspection itself
+    refuses (empty, too large, malformed MIME) comes back as that ValidationError, by one of the inspectors' own
+    messages; an analysis service that cannot answer raises as it does for any other analysis."""
+    from .email_static import TRIAGE_REFUSALS
+    from .validation import ValidationError
+
+    if kind not in TRIAGE_KINDS:
+        raise ValueError("Unknown triage kind")
+    payload = {
+        "kind": kind,
+        "content": base64.b64encode(content).decode("ascii"),
+        "filename": filename,
+        "declared_mime": declared_mime,
+        "yara_source": yara_source,
+    }
+    answer = json.loads(compute_artifacts(payload, "triage", ["triage"], timeout)["triage"])
+    if not isinstance(answer, dict) or len(answer) != 1:
+        raise ValueError("Isolated triage returned an invalid result")
+    if "refused" in answer:
+        # Only a message the inspectors are known to raise reaches the person, never text the analysis process chose.
+        if answer["refused"] not in TRIAGE_REFUSALS:
+            raise ValueError("Isolated triage refused the input")
+        raise ValidationError(answer["refused"])
+    if not isinstance(answer.get("result"), dict):
+        raise ValueError("Isolated triage returned an invalid result")
+    return answer["result"]
 
 
 def claim_job(identity):

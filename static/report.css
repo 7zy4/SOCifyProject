@@ -1,13 +1,13 @@
 /* Exported case report (HTML and PDF). The same system as the interface on white paper:
    Kufam for headings, IBM Plex Sans Arabic for text, graphite ink, hairlines and one navy accent. */
-@page { size: 595pt 842pt; margin: 42pt 44pt 40pt; background: #FFFFFF; @bottom-right { content: counter(page); font: 400 9pt "IBM Plex Sans Arabic", sans-serif; color: var(--paper-muted); } }
-@page:first { @bottom-right { content: none; } }
+@page { size: 595pt 842pt; margin: 42pt 44pt 40pt; background: #FFFFFF; @bottom-center { content: counter(page); font: 400 9pt "IBM Plex Sans Arabic", sans-serif; color: var(--paper-muted); } }
+@page:first { @bottom-center { content: none; } }
 :root { color-scheme: light; font-synthesis: none; }
 * { box-sizing: border-box; }
 html { background: var(--bg); color: var(--paper-text); font: 400 11pt/1.7 "IBM Plex Sans Arabic", sans-serif; letter-spacing: 0; }
 html[lang="en"] { line-height: 1.55; }
 body { max-width: 595pt; margin: 24pt auto; padding: 36pt 40pt; background: #FFFFFF; border: 1pt solid var(--line-soft); border-radius: 4pt; overflow-wrap: anywhere; }
-h1, h2, h3 { font-family: "Kufam", "IBM Plex Sans Arabic", sans-serif; font-weight: 700; line-height: 1.45; color: var(--paper-text); margin: 0 0 10pt; letter-spacing: 0; }
+h1, h2, h3 { font-family: "Kufam Arabic", "IBM Plex Sans Arabic", sans-serif; font-weight: 700; line-height: 1.45; color: var(--paper-text); margin: 0 0 10pt; letter-spacing: 0; }
 h1 { font-size: 20pt; }
 /* Kufam is an Arabic display face: its Latin letters (a case reference such as INV-042 inside an Arabic title) are
    drawn by the text face, whose Latin is complete, at the heading's own weight. */
@@ -33,6 +33,10 @@ tr { break-inside: avoid; }
 .report-section { break-before: page; scroll-margin-block-start: 16pt; }
 .report-section h2 { margin-block-start: 0; }
 .report-cover { background: var(--terminal-bg); color: var(--terminal-text); padding: 24pt; border-radius: 6pt; border-inline-start: 3pt solid #4F6FD1; margin-block-end: 18pt; }
+/* The accent edge is square: a rounded corner would curve the coloured edge into the next side. */
+html[dir="rtl"] .report-cover { border-radius: 6pt 0 0 6pt; }
+html[dir="ltr"] .report-cover { border-radius: 0 6pt 6pt 0; }
+.report-mark { inline-size: 18pt; block-size: 18pt; vertical-align: -3pt; margin-inline-end: 6pt; }
 .report-cover h1, .report-cover h2, .report-cover p { color: var(--terminal-text); }
 .report-cover h1 { font-size: 22pt; line-height: 1.4; }
 .report-title-long { font-size: 16pt !important; }

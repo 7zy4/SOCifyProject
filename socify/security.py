@@ -104,7 +104,18 @@ for _role in ("auditor", "reviewer"):
 ADMIN_ONLY_PERMISSIONS = frozenset({"users.manage", "team.manage"})
 ALL_PERMISSIONS = frozenset(set().union(*(permissions for permissions in ROLE_PERMISSIONS.values() if "*" not in permissions)) | ADMIN_ONLY_PERMISSIONS)
 
-SENSITIVE_KEYS = {"password", "current_password", "new_password", "api_key", "secret", "token", "credential", "authorization", "backup_codes"}
+# A detail is redacted when its key names a secret, however the key is spelt: password, client_secret, X-API-Key,
+# accessToken, smtp_password, backup_codes. A key that names something about a secret rather than the secret itself
+# (token_id, password_changed_at, secret_count, credential_configured) stays readable.
+SENSITIVE_WORDS = frozenset({"password", "passwd", "secret", "token", "credential", "credentials", "authorization", "cookie", "apikey"})
+SENSITIVE_PAIRS = frozenset({("api", "key"), ("private", "key"), ("backup", "codes")})
+ABOUT_A_SECRET = frozenset({"id", "ids", "name", "count", "hint", "prefix", "at", "configured", "stored", "required"})
+
+
+def sensitive_key(key: object) -> bool:
+    words = [word for word in re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(key)).lower()) if word]
+    names_secret = any(word in SENSITIVE_WORDS for word in words) or any(pair in SENSITIVE_PAIRS for pair in zip(words, words[1:], strict=False))
+    return names_secret and words[-1] not in ABOUT_A_SECRET
 
 
 def correlation_id() -> str:
@@ -129,7 +140,7 @@ def error_response(code: str, message: str, status: int, details: dict[str, Any]
 
 def redact(value: object) -> object:
     if isinstance(value, dict):
-        return {key: "[REDACTED]" if key.lower() in SENSITIVE_KEYS else redact(item) for key, item in value.items()}
+        return {key: "[REDACTED]" if sensitive_key(key) else redact(item) for key, item in value.items()}
     if isinstance(value, list):
         return [redact(item) for item in value]
     if isinstance(value, tuple):
@@ -222,13 +233,15 @@ def authentication_required():
 
 
 def load_principal(user_id: int) -> dict[str, Any] | None:
-    """An active account as every request sees it: its row and its team's policy for its role (``role_permissions``), or
-    None. The one loader behind a session (current_user), an API token and an integration acting for its creator, so
+    """An active account in an active team as every request sees it: its row and its team's policy for its role
+    (``role_permissions``), or None. The one loader behind a session (current_user), an API token and an integration acting for its creator, so
     no path builds a principal that skips the team policy or the linked-account marker."""
     row = (
         get_db()
         .execute(
-            "SELECT id, email, socify_user_name(name,name_ar,name_en) AS name, name AS account_name, name_ar, name_en, role, team, workspace_id, leaderboard_opt_in, is_active, delegate_of FROM users WHERE id = ? AND is_active = 1",
+            "SELECT u.id, u.email, socify_user_name(u.name,u.name_ar,u.name_en) AS name, u.name AS account_name, u.name_ar, u.name_en, u.role, u.team, "
+            "u.workspace_id, u.leaderboard_opt_in, u.is_active, u.delegate_of FROM users u JOIN workspaces w ON w.id = u.workspace_id AND w.is_active = 1 "
+            "WHERE u.id = ? AND u.is_active = 1",
             (user_id,),
         )
         .fetchone()
@@ -250,7 +263,7 @@ def current_user() -> dict[str, Any] | None:
     if isinstance(cached, dict):
         return cached
     user_id = session.get("user_id")
-    if not isinstance(user_id, int):
+    if type(user_id) is not int:
         if session.get(ENDED_IDLE) is True:
             g.session_end_reason = "idle"
         return None

@@ -22,7 +22,7 @@ from tests.e2e.test_followup_decision_journeys import preview_note
 from tests.e2e.test_investigation_link_journeys import records
 from tests.e2e.test_report_recovery_journeys import report, report_path
 
-ARTIFACTS = Path("artifacts/usability_campaign/reputation-decisions")
+ARTIFACTS = Path("artifacts/e2e/reputation")
 PRODUCT_FILES = ("socify/autopsy_samples.py", "socify/autopsy_reports.py", "static/autopsy.js", "static/autopsy_analysis.js", "static/localization.js")
 SPECIMEN_A = b"Inert text specimen A; no instructions or executable content."
 SPECIMEN_B = b"Inert text specimen B; a different retained subject."

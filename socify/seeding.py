@@ -202,7 +202,7 @@ def seed_demo_data(connection: sqlite3.Connection, password: str) -> dict[str, s
         _seed_rules(connection, creator)
         _seed_iocs(connection)
         connection.commit()
-    except Exception:
+    except BaseException:
         connection.rollback()
         raise
     return {entry[0]: password for entry in DEMO_USERS}

@@ -10,6 +10,7 @@ from typing import Any
 from flask import Blueprint, current_app, jsonify, request
 
 from .audit import record_audit
+from .case_states import EVIDENCE_LOCKED
 from .db import get_db, inserted_id, transaction
 from .events import ingest_event
 from .ingestion import _attach_import_result, parse_records
@@ -289,6 +290,17 @@ def _ingest_records_for_source(
     alert_ids: list[int] = []
 
     with transaction():
+        # Read again where the batch is written: a source or team switched off meanwhile accepts nothing.
+        if (
+            get_db()
+            .execute(
+                "SELECT 1 FROM event_sources s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ? AND s.is_active = 1 AND w.is_active = 1",
+                (source_id,),
+            )
+            .fetchone()
+            is None
+        ):
+            raise ValidationError("the source or its team is switched off")
         job_db_id: int | None = None
         if target_case_id is not None:
             case_check = (
@@ -299,7 +311,7 @@ def _ingest_records_for_source(
                 )
                 .fetchone()
             )
-            if not case_check or case_check["archived_at"] is not None or case_check["status"] == "closed":
+            if not case_check or case_check["archived_at"] is not None or case_check["status"] in EVIDENCE_LOCKED:
                 raise ValidationError("linked target case is closed or unavailable")
             retained = _retained_case_batch(ws_id, source_id, target_case_id, content_hash, fmt, now, effective_actor)
             if retained is not None:
@@ -363,22 +375,46 @@ def _ingest_records_for_source(
     }
 
 
-@sources_api.get("/api/sources")
-@require_permission("sources.read")
-def list_sources():
-    rows = get_db().execute("SELECT * FROM event_sources WHERE workspace_id = ? ORDER BY name", (workspace_id(),)).fetchall()
+def _source_access(case_id: int | None) -> bool:
+    """Whether the signed-in person may see and act on a source linked to ``case_id``. A source with no case is the
+    team's; one linked to a case follows that case's access, as the case's own pages do: visible to them, approved,
+    selected when the team requires a selection, and with every import batch it draws on open to them. Every source
+    endpoint applies it, so a source never reaches into a case its user cannot open."""
+    if case_id is None:
+        return True
     from .autopsy_pipeline import case_full_access
     from .autopsy_workspace import case_approved, selected_ids
     from .cases import _case_row
 
-    selected = set(selected_ids()) if current_app.config["REQUIRE_INVESTIGATION_SELECTION"] else None
-    allowed = {
-        case_id
-        for case_id in {row["default_case_id"] for row in rows if row["default_case_id"] is not None}
-        if _case_row(case_id) and case_approved(case_id) and (selected is None or case_id in selected) and case_full_access(case_id)
-    }
-    rows = [row for row in rows if row["default_case_id"] is None or row["default_case_id"] in allowed]
-    return jsonify([_source_view(row) for row in rows])
+    if not _case_row(case_id) or not case_approved(case_id) or not case_full_access(case_id):
+        return False
+    return not current_app.config["REQUIRE_INVESTIGATION_SELECTION"] or case_id in set(selected_ids())
+
+
+def _case_target_refusal(case_id: int | None):
+    """The refusal for linking or pulling into ``case_id``, or None: the case must be open to the person and not closed."""
+    if case_id is None:
+        return None
+    if type(case_id) is not int or not _source_access(case_id):
+        return error_response("CASE_NOT_FOUND", "القضية المرتبطة غير متاحة", 404)
+    status = get_db().execute("SELECT status FROM incident_cases WHERE id = ?", (case_id,)).fetchone()
+    if status is None or status["status"] in EVIDENCE_LOCKED:
+        return error_response("CASE_CLOSED", "القضية مغلقة", 409)
+    return None
+
+
+def _team_source(source_id: int) -> sqlite3.Row | None:
+    """A source of the signed-in team that the person may act on (``_source_access``), or None."""
+    row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
+    return row if row is not None and _source_access(row["default_case_id"]) else None
+
+
+@sources_api.get("/api/sources")
+@require_permission("sources.read")
+def list_sources():
+    rows = get_db().execute("SELECT * FROM event_sources WHERE workspace_id = ? ORDER BY name", (workspace_id(),)).fetchall()
+    allowed = {case_id for case_id in {row["default_case_id"] for row in rows} if _source_access(case_id)}
+    return jsonify([_source_view(row) for row in rows if row["default_case_id"] in allowed])
 
 
 def _source_payload(require_all: bool = True) -> tuple[dict[str, Any] | None, object | None]:
@@ -431,11 +467,8 @@ def create_source():
     if data is None:
         raise RuntimeError("source payload validation did not return data")
     default_case_id = data.pop("default_case_id", None)
-    if default_case_id is not None:
-        from .cases import _case_row
-
-        if not _case_row(default_case_id):
-            return error_response("CASE_NOT_FOUND", "القضية المرتبطة غير متاحة", 404)
+    if refusal := _case_target_refusal(default_case_id):
+        return refusal
     generate_key = bool(data.pop("generate_ingest_key", False))
     if generate_key and (refusal := _linked_account_refused()):
         return refusal
@@ -477,7 +510,7 @@ def create_source():
 @sources_api.patch("/api/sources/<int:source_id>")
 @require_permission("sources.manage")
 def update_source(source_id: int):
-    row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
+    row = _team_source(source_id)
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
     data, failure = _source_payload(False)
@@ -487,11 +520,8 @@ def update_source(source_id: int):
         raise RuntimeError("source payload validation did not return data")
     updates: dict[str, Any] = {key: value for key, value in data.items() if key in {"name", "type", "endpoint"}}
     if "default_case_id" in data:
-        if data["default_case_id"] is not None:
-            from .cases import _case_row
-
-            if not _case_row(data["default_case_id"]):
-                return error_response("CASE_NOT_FOUND", "القضية المرتبطة غير متاحة", 404)
+        if data["default_case_id"] != row["default_case_id"] and (refusal := _case_target_refusal(data["default_case_id"])):
+            return refusal
         updates["default_case_id"] = data["default_case_id"]
     if "is_active" in data:
         updates["is_active"] = 1 if data["is_active"] else 0
@@ -517,7 +547,7 @@ def update_source(source_id: int):
 @sources_api.post("/api/sources/<int:source_id>/rotate-key")
 @require_permission("sources.manage")
 def rotate_source_key(source_id: int):
-    row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
+    row = _team_source(source_id)
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
     if refusal := _linked_account_refused():
@@ -535,7 +565,7 @@ def rotate_source_key(source_id: int):
 @sources_api.delete("/api/sources/<int:source_id>")
 @require_permission("sources.manage")
 def disable_source(source_id: int):
-    row = get_db().execute("SELECT id FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
+    row = _team_source(source_id)
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
     with transaction():
@@ -547,7 +577,7 @@ def disable_source(source_id: int):
 @sources_api.post("/api/sources/<int:source_id>/test")
 @require_permission("sources.manage")
 def test_source(source_id: int):
-    row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
+    row = _team_source(source_id)
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
     source_type = row["type"]
@@ -586,7 +616,14 @@ def source_webhook_ingest(source_id: int):
     if not token:
         record_failed_attempt(limiter)
         return error_response("INVALID_SOURCE_KEY", "مفتاح إرسال المصدر مفقود أو غير صالح", 401)
-    row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND is_active = 1", (source_id,)).fetchone()
+    row = (
+        get_db()
+        .execute(
+            "SELECT s.* FROM event_sources s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ? AND s.is_active = 1 AND w.is_active = 1",
+            (source_id,),
+        )
+        .fetchone()
+    )
     expected_hash = str(row["ingest_token_hash"]) if row and row["ingest_token_hash"] else ""
     provided_hash = hashlib.sha256(token.encode()).hexdigest()
     if not row or not expected_hash or not hmac.compare_digest(provided_hash, expected_hash):
@@ -620,7 +657,10 @@ def _execute_source_pull(row: sqlite3.Row, target_case_id: int | None) -> tuple[
         return error_response("UNSAFE_SOURCE_ENDPOINT", reason, 422)
     headers: dict[str, str] = {}
     if row["credential_ciphertext"]:
-        secret = decrypt_secret(row["credential_ciphertext"])
+        try:
+            secret = decrypt_secret(row["credential_ciphertext"])
+        except ValueError:
+            return error_response("SOURCE_CREDENTIAL_UNREADABLE", "تعذر فك اعتماد المصدر بالمفتاح الحالي؛ أعد إدخاله", 409)
         if secret:
             headers["Authorization"] = secret if " " in secret else f"Bearer {secret}"
     try:
@@ -634,25 +674,23 @@ def _execute_source_pull(row: sqlite3.Row, target_case_id: int | None) -> tuple[
 @sources_api.post("/api/sources/<int:source_id>/pull")
 @require_permission("sources.manage")
 def pull_source(source_id: int):
-    row = get_db().execute("SELECT * FROM event_sources WHERE id = ? AND workspace_id = ?", (source_id, workspace_id())).fetchone()
+    row = _team_source(source_id)
     if not row:
         return error_response("SOURCE_NOT_FOUND", "المصدر غير موجود", 404)
     body = request.get_json(silent=True) or {}
     target_case = body.get("case_id", row["default_case_id"]) if isinstance(body, dict) else row["default_case_id"]
-    if target_case is not None:
-        from .cases import _case_row
-
-        if type(target_case) is not int or not _case_row(target_case):
-            return error_response("CASE_NOT_FOUND", "القضية المرتبطة غير متاحة", 404)
+    if row["default_case_id"] is not None and target_case != row["default_case_id"]:
+        # A case-bound source pulls only into its own case, never into the team's queue or another case.
+        return error_response("SOURCE_CASE_MISMATCH", "هذا المصدر مرتبط بقضية واحدة ولا يسحب إلى غيرها", 403)
+    if refusal := _case_target_refusal(target_case):
+        return refusal
     return _execute_source_pull(row, target_case)
 
 
 @sources_api.get("/api/cases/<int:case_id>/siem-connectors")
 @require_permission("cases.read")
 def list_case_siem_connectors(case_id: int):
-    from .cases import _case_row
-
-    if not _case_row(case_id):
+    if not _source_access(case_id):
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
     rows = (
         get_db()
@@ -668,13 +706,8 @@ def list_case_siem_connectors(case_id: int):
 @sources_api.post("/api/cases/<int:case_id>/siem-connectors")
 @require_permission("evidence.add")
 def create_case_siem_connector(case_id: int):
-    from .cases import _case_row
-
-    case = _case_row(case_id)
-    if not case:
-        return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] == "closed":
-        return error_response("CASE_CLOSED", "القضية مغلقة", 409)
+    if refusal := _case_target_refusal(case_id):
+        return refusal
     if refusal := _linked_account_refused():
         return refusal
     data, failure = _source_payload()
@@ -715,10 +748,8 @@ def create_case_siem_connector(case_id: int):
 @sources_api.post("/api/cases/<int:case_id>/siem-connectors/<int:source_id>/pull")
 @require_permission("evidence.add")
 def pull_case_siem_connector(case_id: int, source_id: int):
-    from .cases import _case_row
-
-    if not _case_row(case_id):
-        return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+    if refusal := _case_target_refusal(case_id):
+        return refusal
     row = (
         get_db()
         .execute(

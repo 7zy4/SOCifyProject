@@ -59,14 +59,35 @@ class _DeadlineReader(io.RawIOBase):
             super().close()
 
 
+NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+# The private networks an operator's own service may sit on (RFC 1918 and RFC 4193 unique local addresses). Python's
+# is_private is wider: it also covers shared, documentation, benchmarking and tunnelling ranges that are not a LAN.
+PRIVATE_NETWORKS = tuple(ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+
+
 def policy_address(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """The address a network policy is decided on. An IPv4-mapped IPv6 address (::ffff:a.b.c.d) reaches the IPv4
-    address it carries, so it is judged as that address; a scope suffix (fe80::1%eth0) is dropped. Raises ValueError
-    for anything that is not an address."""
+    """The address a network policy is decided on. An IPv4-mapped IPv6 address (::ffff:a.b.c.d), an address in the
+    well-known NAT64 prefix (64:ff9b::a.b.c.d, which a NAT64 gateway forwards to a.b.c.d), a 6to4 address
+    (2002:aabb:ccdd::) and a Teredo address (2001::/32, whose client address it carries) reach the IPv4 address they
+    embed, so they are judged as that address; a scope suffix (fe80::1%eth0) is dropped. Raises ValueError for anything
+    that is not an address."""
     ip = ipaddress.ip_address(str(value).split("%", 1)[0])
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip in NAT64_PREFIX:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if ip.sixtofour is not None:
+            return ip.sixtofour
+        if ip.teredo is not None:
+            return ip.teredo[1]
     return ip
+
+
+def private_network_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for an address on a private LAN (PRIVATE_NETWORKS); loopback, link-local, shared (CGNAT) and every other
+    special range are not."""
+    return any(ip in network for network in PRIVATE_NETWORKS)
 
 
 def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_hosts: frozenset[str] = frozenset()) -> ExternalTarget:
@@ -103,7 +124,7 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_h
             ip = policy_address(address[0])
         except ValueError as exc:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة") from exc
-        internal = hostname in internal_hosts and ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
+        internal = hostname in internal_hosts and private_network_address(ip)
         if family not in {socket.AF_INET, socket.AF_INET6} or not (ip.is_global or internal) or ip.is_multicast or ip.is_reserved:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة")
     path = parsed.path or "/"

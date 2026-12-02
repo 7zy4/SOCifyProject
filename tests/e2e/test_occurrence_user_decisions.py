@@ -17,7 +17,7 @@ from tests.e2e.test_report_recovery_journeys import report, report_path
 from tests.e2e.test_review_workflow import review_session
 from tests.e2e.test_scope_continuity_decision_journeys import save_note, stored_logs
 
-ARTIFACTS = Path("artifacts/usability_campaign/occurrence-user-decisions")
+ARTIFACTS = Path("artifacts/e2e/occurrence-user")
 PRODUCTION = (
     "socify/event_identity.py",
     "socify/autopsy_ingestion.py",
@@ -45,7 +45,7 @@ def occurrence_session(app, monkeypatch, language, scenario):
                 goal=GOALS[scenario],
                 human_participants=0,
                 semantic_conditions=1,
-                interpretation_kind="Scripted simulated task with visible evidence; not a blind human comprehension study",
+                interpretation_kind="Scripted simulated task with visible evidence; not a human comprehension study",
                 initial_interpretation=None,
                 checked_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),  # noqa: S603,S607
                 production_hashes={name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in PRODUCTION},

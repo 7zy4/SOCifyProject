@@ -294,14 +294,18 @@ def test_a_resolver_outage_is_retried(app, outbox, settings, sent):
     assert row["status"] == "pending" and row["attempts"] == 1 and "ResolutionError" in row["last_error"]
 
 
-def test_the_relay_refuses_a_bad_content_length(settings, sent):
+@pytest.mark.parametrize(
+    ("length", "status"),
+    [(b"Content-Length: abc\r\n", b"400"), (b"Content-Length: 0\r\n", b"400"), (b"", b"411"), (b"Content-Length: 99999999\r\n", b"413")],
+)
+def test_the_relay_refuses_a_missing_empty_or_bad_content_length(settings, sent, length, status):
     server = ThreadingHTTPServer(("127.0.0.1", 0), egress.relay_handler(settings))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         connection = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
-        connection.sendall(b"POST /relay HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + b"r" * 40 + b"\r\nContent-Length: abc\r\n\r\n")
+        connection.sendall(b"POST /relay HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + b"r" * 40 + b"\r\n" + length + b"\r\n")
         answer = connection.recv(200)
         connection.close()
-        assert answer.startswith(b"HTTP/1.0 413") or answer.startswith(b"HTTP/1.1 413")
+        assert answer.split(b" ", 2)[1] == status, answer
     finally:
         server.shutdown()

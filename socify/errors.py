@@ -14,17 +14,31 @@ def register_error_handlers(app: Flask) -> None:
             "The CSRF token is missing.": ("TOKEN_MISSING", "لم يصل رمز حماية النموذج. افتح صفحة تسجيل الدخول من جديد وأعد المحاولة."),
             "The CSRF session token is missing.": (
                 "SESSION_MISSING",
-                "تعذّر استعادة جلسة النموذج. افتح الموقع من Ports في نافذة متصفح مستقلة واسمح بملفات الارتباط.",
+                "تعذّر استعادة جلسة النموذج. اسمح بملفات الارتباط لهذا الموقع ثم افتح صفحة تسجيل الدخول من جديد.",
             ),
             "The CSRF token has expired.": ("TOKEN_EXPIRED", "انتهت صلاحية النموذج. أعد إدخال بياناتك في النموذج الجديد."),
             "The CSRF token is invalid.": ("TOKEN_INVALID", "تعذّر التحقق من رمز النموذج. افتح صفحة تسجيل الدخول من جديد وأعد المحاولة."),
             "The CSRF tokens do not match.": ("TOKEN_MISMATCH", "تغيرت جلسة النموذج. أعد إدخال بياناتك في النموذج الجديد."),
-            "The referrer header is missing.": ("REFERRER_MISSING", "لم يرسل المتصفح عنوان صفحة النموذج. افتح الموقع من Ports في نافذة متصفح مستقلة."),
+            "The referrer header is missing.": ("REFERRER_MISSING", "لم يرسل المتصفح عنوان صفحة النموذج. افتح صفحة تسجيل الدخول من عنوان الموقع مباشرة."),
+            "The referrer header is malformed.": ("REFERRER_MISMATCH", "عنوان صفحة النموذج غير صالح. افتح صفحة تسجيل الدخول من عنوان الموقع نفسه."),
             "The referrer does not match the host.": (
                 "REFERRER_MISMATCH",
-                "عنوان صفحة النموذج يختلف عن عنوان الخادم. افتح صفحة تسجيل الدخول من عنوان Ports نفسه.",
+                "عنوان صفحة النموذج يختلف عن عنوان الخادم. افتح صفحة تسجيل الدخول من عنوان الموقع نفسه.",
             ),
         }
+        if app.config.get("CODESPACE_PUBLIC_HOST"):
+            # Only a Codespace forwards the site through the Ports panel, so only there do the messages point to it.
+            reasons |= {
+                "The CSRF session token is missing.": (
+                    "SESSION_MISSING",
+                    "تعذّر استعادة جلسة النموذج. افتح الموقع من Ports في نافذة متصفح مستقلة واسمح بملفات الارتباط.",
+                ),
+                "The referrer header is missing.": ("REFERRER_MISSING", "لم يرسل المتصفح عنوان صفحة النموذج. افتح الموقع من Ports في نافذة متصفح مستقلة."),
+                "The referrer does not match the host.": (
+                    "REFERRER_MISMATCH",
+                    "عنوان صفحة النموذج يختلف عن عنوان الخادم. افتح صفحة تسجيل الدخول من عنوان Ports نفسه.",
+                ),
+            }
         reason, message = reasons.get(error.description, ("VALIDATION_FAILED", "تعذّر التحقق من حماية النموذج. افتح صفحة تسجيل الدخول من جديد."))
         identifier = correlation_id()
         app.logger.warning("csrf_rejected reason=%s correlation_id=%s", reason, identifier)

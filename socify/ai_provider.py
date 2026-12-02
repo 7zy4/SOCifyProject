@@ -20,7 +20,7 @@ import socket
 from typing import Any
 from urllib.parse import urlsplit
 
-from .outbound import ExternalTarget, pinned_connection, policy_address
+from .outbound import ExternalTarget, pinned_connection, policy_address, private_network_address
 from .triage_knowledge import static_risk
 from .validation import TECHNIQUE_IN_TEXT
 
@@ -76,40 +76,49 @@ Keep each text under 400 characters."""
 
 
 def local_address(value: object) -> bool:
-    """An address a local model may run on: loopback, or a private network address. Link-local addresses (the cloud
-    metadata service at 169.254.169.254 among them), the unspecified address, multicast and reserved ranges are not, and
-    an IPv4-mapped IPv6 address is judged as the IPv4 address it carries (socify.outbound.policy_address)."""
+    """An address a local model may run on: loopback, or an RFC 1918 or unique local network address. Link-local
+    addresses (the cloud metadata service at 169.254.169.254 among them), shared CGNAT space, the unspecified address,
+    multicast and reserved ranges are not, and an IPv6 address that carries an IPv4 one is judged as that IPv4 address
+    (socify.outbound.policy_address)."""
     try:
         ip = policy_address(value)
     except ValueError:
         return False
-    if ip.is_loopback:
-        return True
-    return ip.is_private and not (ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
+    return ip.is_loopback or private_network_address(ip)
 
 
 def forbidden_address(value: object) -> bool:
-    """An address no model endpoint may use, even a remote one the operator allowed with SOCIFY_AI_ALLOW_REMOTE:
-    link-local (the cloud metadata service among them), unspecified, multicast and reserved addresses, and anything that
-    is not an address. Loopback and private addresses are judged by local_address."""
+    """An address no model endpoint may use, even a remote one the operator allowed with SOCIFY_AI_ALLOW_REMOTE: every
+    address that is not globally routable (link-local with the cloud metadata service, shared CGNAT space with the
+    100.100.100.200 metadata service, documentation and tunnelling ranges), unspecified, multicast and reserved
+    addresses, and anything that is not an address. Loopback and private LAN addresses are judged by local_address."""
     if local_address(value):
         return False
     try:
         ip = policy_address(value)
     except ValueError:
         return True
-    return ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved
+    return not ip.is_global or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved
 
 
 def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
-    endpoint = urlsplit(str(config["AI_ENDPOINT"]))
-    if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.password:
+    raw = str(config["AI_ENDPOINT"])
+    # No spaces or control characters (a parser could read them differently from the connection), no credentials in
+    # the address (even empty ones), a port that is a number, and the host name in its ASCII (IDNA) form.
+    if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in raw):
         raise ProviderError("AI_ENDPOINT_INVALID")
-    port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    endpoint = urlsplit(raw)
+    if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username is not None or endpoint.password is not None:
+        raise ProviderError("AI_ENDPOINT_INVALID")
+    try:
+        host = endpoint.hostname.encode("idna").decode("ascii")
+        port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    except (UnicodeError, ValueError) as exc:
+        raise ProviderError("AI_ENDPOINT_INVALID") from exc
     # The name is resolved once. The addresses checked as local are the ones the connection uses (outbound pins them),
     # so a DNS answer that changes between the check and the connection cannot send case data elsewhere.
     try:
-        addresses = tuple(socket.getaddrinfo(endpoint.hostname, port, type=socket.SOCK_STREAM))
+        addresses = tuple(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
     except OSError as exc:
         raise ProviderError("AI_ENDPOINT_UNRESOLVED") from exc
     if not addresses:
@@ -140,7 +149,7 @@ def _local(config: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
     if config.get("AI_API_KEY"):
         headers["Authorization"] = f"Bearer {config['AI_API_KEY']}"
     timeout = float(config.get("AI_TIMEOUT_SECONDS") or 90)
-    target = ExternalTarget(endpoint.hostname, port, path, addresses)
+    target = ExternalTarget(host, port, path, addresses)
     # TLS still checks the certificate against the host name; one deadline covers the whole exchange.
     connection = pinned_connection(target, endpoint.scheme, timeout)
     try:
@@ -178,7 +187,12 @@ def parse_json_object(content: object) -> dict[str, Any]:
 
 # Offline rule-based assistant ------------------------------------------------------------------------------------
 
-BENIGN_MARKERS = ("authorized", "authorised", "approved", "scheduled", "scanner", "vulnerability scan", "backup job", "maintenance")
+# Wording that says the activity was sanctioned. "scheduled" alone, never "scheduled task": creating a scheduled task is
+# itself a persistence technique (T1053.005), and the platform's own knowledge text says so.
+BENIGN_MARKERS = re.compile(r"\b(?:authori[sz]ed|approved|scheduled(?!\s+tasks?\b)|scanner|vulnerability scan|backup job|maintenance)\b")
+# Evidence the platform itself added (technique names, LOLBin and D3FEND notes) describes techniques, not the activity's
+# sanction, so it is never read for benign wording.
+KNOWLEDGE_KINDS = frozenset({"attack", "lolbas", "d3fend"})
 CLASSIFY = (
     (("ransom", "encrypt", "t1486", "shadow cop", "vssadmin"), "ransomware_sabotage"),
     (("phish", "bec", "mailbox", "inbox rule", "t1566"), "phishing_bec"),
@@ -224,7 +238,8 @@ def offline_triage(pack: dict[str, Any]) -> dict[str, Any]:
     severity_items = [item["id"] for item in items if item.get("kind") == "field" and item.get("label") == "severity"]
     attack_items = [item["id"] for item in items if item.get("kind") == "attack"]
     intel_items = [item["id"] for item in items if item.get("kind") == "intel"]
-    benign = [key for key, value in text_of.items() if any(marker in value for marker in BENIGN_MARKERS)]
+    knowledge = {item["id"] for item in items if item.get("kind") in KNOWLEDGE_KINDS}
+    benign = [key for key, value in text_of.items() if key not in knowledge and BENIGN_MARKERS.search(value)]
     classification, class_items = "undetermined_pending_evidence", []
     for markers, label in CLASSIFY:
         hits = [key for key, value in text_of.items() if any(marker in value for marker in markers)]
@@ -289,10 +304,16 @@ def offline_triage(pack: dict[str, Any]) -> dict[str, Any]:
                 "citations": benign[:4],
             }
         )
-    if benign and not intel_items:
-        verdict, confidence = "benign_positive", 0.55
-    elif (intel_items or static_items) and severity in {"critical", "high"}:
+    # Risk evidence is weighed before wording: an intelligence match, a static verdict or YARA match, a LOLBin, or a
+    # malicious pattern is never outweighed by an alert that calls itself approved. Reconnaissance is the one pattern an
+    # authorised scanner produces, so it alone may still read as benign.
+    risky_pattern = bool(class_items) and classification != "policy_violation_recon"
+    if (intel_items or static_items) and severity in {"critical", "high"}:
         verdict, confidence = "true_positive", 0.6
+    elif intel_items or static_items or lolbin_items or risky_pattern:
+        verdict, confidence = "needs_investigation", 0.35
+    elif benign:
+        verdict, confidence = "benign_positive", 0.55
     else:
         verdict, confidence = "needs_investigation", 0.35
     basis = (class_items + intel_items + static_items + lolbin_items + severity_items + attack_items)[:6] or [item["id"] for item in items[:1]]

@@ -91,7 +91,7 @@ def test_late_response_stays_with_its_case_and_respects_navigation_intent(app, l
             manager.page.unroute(path, delay)
             manager.page.locator("a.case-link").filter(has_text=title).click()
             manager.settle()
-            expect(manager.page.locator(".workspace-head h2")).to_have_text(title)
+            expect(manager.page.locator(".workspace-head h1")).to_have_text(title)
             assert manager.page.evaluate("autopsy.current.id") == other_id
             other_value = "Save the separate investigation objective only to its own case."
             form = context_form(manager, other_value)

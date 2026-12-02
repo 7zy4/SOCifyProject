@@ -615,7 +615,7 @@ COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
 
 INDEX_SCHEMA = """
 CREATE INDEX IF NOT EXISTS idx_users_workspace ON users(workspace_id, is_active);
-CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_workspace_reference ON incident_cases(workspace_id, reference);
 CREATE INDEX IF NOT EXISTS idx_events_workspace_time ON security_events(workspace_id, event_time DESC);
 CREATE INDEX IF NOT EXISTS idx_events_source_time ON security_events(workspace_id, source, event_time DESC);
@@ -993,6 +993,18 @@ def baseline_schema(connection: sqlite3.Connection) -> None:
     protect_existing_recovery_codes(connection)
 
 
+def unique_account_emails(connection: sqlite3.Connection) -> None:
+    """Migration 4: one account per email address whatever its letter case. Every sign-up path stores the address in
+    lower case and signs in by lower(email); the lookup index becomes unique so no other path can add a second account
+    that differs only in case. A database that already holds such a pair stops the upgrade with what to fix."""
+    if any(row[1] == "idx_users_email_lower" and row[2] for row in connection.execute("PRAGMA index_list(users)")):
+        return
+    if connection.execute("SELECT 1 FROM users GROUP BY lower(email) HAVING COUNT(*) > 1 LIMIT 1").fetchone():
+        raise RuntimeError("Two accounts share an email address that differs only in letter case; rename or remove one, then start again")
+    connection.execute("DROP INDEX IF EXISTS idx_users_email_lower")
+    connection.execute("CREATE UNIQUE INDEX idx_users_email_lower ON users(lower(email))")
+
+
 def ensure_schema(connection: sqlite3.Connection) -> None:
     from .migrations import apply_migrations
 
@@ -1010,7 +1022,8 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             raise RuntimeError("foreign key check failed after rebuilding a table during the upgrade")
         prune_if_due(connection)
         connection.commit()
-    except Exception:
+    except BaseException:
+        # An interrupt (Ctrl+C, a stop signal) during the upgrade rolls back as an error does.
         connection.rollback()
         raise
     finally:

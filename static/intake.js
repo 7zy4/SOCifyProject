@@ -29,6 +29,8 @@ window.SOCifyIntake = (() => {
   const severityLabel = (value) => (value === "info" ? t("معلوماتي") : autopsyLabel(value));
   const severityBadge = (value) => node("span", { class: `badge badge-severity ${value === "info" ? "low" : value}`, text: severityLabel(value) });
   const columns = () => [t("التفاصيل"), t("الخطورة"), t("آخر ظهور"), t("التنبيه"), t("المصدر"), t("التكرار"), t("المسؤول"), t("الحالة")];
+  // The count column reads as numbers do in every table: header and values at the column's end.
+  const OCCURRENCES = 5;
 
   function facts(alert) {
     const n = alert.normalized;
@@ -53,7 +55,8 @@ window.SOCifyIntake = (() => {
         node("dt", { text: entityLabels[kind]() }),
         node("dd", {}, values.map((value) => node("bdi", { class: "badge", dir: "ltr", "data-user-content": "true", text: value }))),
       ])) : null,
-      alert.raw !== undefined ? node("details", { class: "intake-raw" }, [node("summary", { text: t("الحمولة الأصلية") }), node("pre", { dir: "ltr", "data-user-content": "true", text: JSON.stringify(alert.raw, null, 2) })]) : null,
+      alert.raw !== undefined ? node("details", { class: "intake-raw" }, [node("summary", { text: t("الحمولة الأصلية") }), node("pre", { dir: "ltr", "data-user-content": "true", text: JSON.stringify(alert.raw, null, 2) })])
+        : alert.raw_unreadable ? node("p", { class: "notice", text: t("تعذر قراءة الحمولة الأصلية بالمفتاح الحالي") }) : null,
     ]);
   }
 
@@ -141,7 +144,7 @@ window.SOCifyIntake = (() => {
     const [data, integrations, counts] = await Promise.all([
       api("/api/intake/alerts?" + query),
       api("/api/intake/integrations"),
-      api("/api/soc/monitoring?page_size=1").then((answer) => answer.counts).catch(() => ({})),
+      optional(api("/api/soc/monitoring?page_size=1").then((answer) => answer.counts), {}),
     ]);
     if (render.version !== version) return;
     const reload = () => render(head, channels).catch(handleError);
@@ -215,9 +218,9 @@ window.SOCifyIntake = (() => {
           personChip(item.claimed_by_name),
           statusCell,
         ];
-        body.append(node("tr", { "data-intake-row": item.id }, cells.map((value, index) => node("td", { "data-label": labels[index] }, value))), detail);
+        body.append(node("tr", { "data-intake-row": item.id }, cells.map((value, index) => node("td", { "data-label": labels[index], class: index === OCCURRENCES ? "numeric-cell" : "" }, value))), detail);
       }
-      const headRow = node("thead", {}, node("tr", {}, labels.map((label) => node("th", { scope: "col", text: label }))));
+      const headRow = node("thead", {}, node("tr", {}, labels.map((label, index) => node("th", { scope: "col", class: index === OCCURRENCES ? "numeric-cell" : "", text: label }))));
       surface.append(node("div", { class: "table-wrap", role: "region", tabindex: 0, "aria-label": t("جدول التنبيهات") }, node("table", { class: "monitoring-table" }, [headRow, body])));
     }
     root.append(surface);

@@ -13,7 +13,7 @@ from tests.e2e.test_investigation_link_journeys import note_dialog, records
 from tests.e2e.test_performance_goal_journeys import counter
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/performance-access-review")
+ARTIFACTS = Path("artifacts/e2e/performance-chart-access")
 
 
 def stamp(value):

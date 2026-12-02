@@ -11,6 +11,7 @@ from .autopsy_api import case_summary, manager, record_view
 from .autopsy_domain import canonical, custody, text_value
 from .autopsy_pipeline import case_full_access
 from .autopsy_report_render import FORMATS
+from .case_states import NO_NEW_WORK
 from .cases import _case_row, _history
 from .db import get_db, inserted_id, transaction
 from .file_names import attachment_disposition
@@ -19,8 +20,9 @@ from .timeutils import iso_now
 from .validation import ValidationError, public_error_message
 
 autopsy_reports_api = Blueprint("autopsy_reports", __name__)
+# A new case may go straight to the manager: an analyst escalates it with the quick report before any triage.
 STATES = {
-    "new": {"open", "triaged", "investigating", "cancelled"},
+    "new": {"open", "triaged", "investigating", "escalated", "cancelled"},
     "open": {"triaged", "investigating", "escalated", "cancelled"},
     "triaged": {"investigating", "escalated", "awaiting_review"},
     "investigating": {"contained", "escalated", "awaiting_review"},
@@ -142,7 +144,9 @@ def _build_snapshot(case, revision: int, profile: str, template: str, language: 
         "بصمات وسلسلة حيازة داخل قاعدة البيانات تكشف التعديل العرضي ولا تمنع مسؤول قاعدة بيانات مميزًا من العبث أو إعادة بناء السلسلة.",
     ]
     if profile == "metadata_only_v1":
+        # Both names are the case's own words; a redacted copy carries neither.
         payload["case"]["title"] = "قضية منقحة للعرض الإحصائي"
+        payload["case"]["title_en"] = None
         payload["context"] = {key: value for key, value in payload["context"].items() if key in {"classification", "attack_outcome", "alert_verdict"}}
         payload["limitations"].append("نسخة منقحة تقتصر على البيانات الإحصائية والحالة؛ لا تصلح وحدها لاعتماد إغلاق القضية.")
         return payload
@@ -404,7 +408,7 @@ def download_report(case_id: int, report_id: int, report_format: str):
     response.headers["Content-Disposition"] = attachment_disposition(f"SOCify-case-{case_id}-report-{report_id}.{report_format}")
     response.headers["X-Content-SHA256"] = row["sha256"]
     response.headers["Cache-Control"] = "private, no-store"
-    response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; sandbox"
     return response
 
 
@@ -609,7 +613,7 @@ def job_action(case_id: int, job_id: int, action: str):
 
                 if not detection_job_view(job, case)["can_retry"]:
                     return error_response("DETECTION_RETRY_NOT_ALLOWED", "تغير نطاق الفحص أو صلاحياته؛ ابدأ فحصًا جديدًا بعد مراجعة القضية", 409)
-            if job["kind"] == "sample" and (case["status"] == "closed" or not has_permission(current_user(), "cases.update")):
+            if job["kind"] in {"sample", "detection"} and (case["status"] in NO_NEW_WORK or not has_permission(current_user(), "cases.update")):
                 return error_response("ANALYSIS_NOT_ALLOWED", "إعادة التحليل تحتاج قضية مفتوحة وصلاحية تعديلها", 403)
             if job["state"] not in {"failed", "cancelled"} or job["attempts"] >= 3:
                 return error_response("JOB_STATE_CONFLICT", "راجع سبب الفشل ثم أنشئ طلب معالجة جديدًا", 409)

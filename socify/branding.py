@@ -18,12 +18,13 @@ from .db import get_db, transaction
 from .report_brand import MAX_LOGO, png_logo
 from .security import actor_id, current_user, error_response, login_required, workspace_id
 from .timeutils import iso_now
+from .validation import BIDI_CONTROL_CHARS
 
 branding_api = Blueprint("branding", __name__)
 
 MANAGER_ROLES = {"soc_manager", "admin"}
 ACCENT = re.compile(r"#[0-9a-fA-F]{6}")
-CONTROL = re.compile(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
+CONTROL = re.compile(rf"[\x00-\x1f\x7f{BIDI_CONTROL_CHARS}]")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspace_branding (
@@ -89,7 +90,9 @@ def branding_update():
     try:
         if not isinstance(data, dict) or set(data) - {"display_name", "accent", "header", "footer"}:
             raise ValueError("unknown fields")
-        accent = data.get("accent") or None
+        # An empty accent clears it; anything else must be a colour (0, false or a list is refused, not taken as empty).
+        accent = data.get("accent")
+        accent = None if accent == "" else accent
         if accent is not None and not (isinstance(accent, str) and ACCENT.fullmatch(accent)):
             raise ValueError("accent")
         values = (_text(data.get("display_name"), 80), accent.lower() if accent else None, _text(data.get("header"), 200), _text(data.get("footer"), 200))
@@ -115,7 +118,7 @@ def logo_upload():
     try:
         content = png_logo(upload.stream.read(MAX_LOGO + 1) if upload else b"")
     except (ValueError, struct.error):
-        return error_response("INVALID_LOGO", "الشعار ملف PNG حتى 200 KiB وأبعاده حتى 1200 × 600", 422)
+        return error_response("INVALID_LOGO", "الشعار ملف PNG حتى 200 KiB، عرضه حتى 1200 بكسل وارتفاعه حتى 600 بكسل", 422)
     with transaction():
         get_db().execute(
             "INSERT INTO workspace_branding(workspace_id, logo, updated_by, updated_at) VALUES (?, ?, ?, ?) "

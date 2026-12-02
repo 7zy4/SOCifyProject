@@ -76,7 +76,8 @@ window.SOCifyOnboarding = (() => {
   async function panelFor() {
     if (!["soc_manager", "admin"].includes(state.user?.role)) return null;
     let data;
-    try { data = await api("/api/onboarding"); } catch (_) { return null; }
+    data = await optional(api("/api/onboarding"), null);
+    if (!data) return null;
     if (!data.visible) return null;
     let current = null;
     const replace = (next) => {

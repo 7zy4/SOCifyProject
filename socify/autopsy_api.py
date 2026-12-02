@@ -10,7 +10,7 @@ from .case_counts import cached_case_count, consistent_read
 from .case_policy import case_policy
 from .case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
 from .cases import _case_row, _case_view, create_case, list_cases
-from .db import get_db, inserted_id, transaction
+from .db import contains, get_db, inserted_id, transaction
 from .security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from .task_titles import task_view
 from .timeutils import iso_now
@@ -70,7 +70,7 @@ def records_for_case(case_id: int, kind: str | None = None, limit: int = 100, be
         clauses.append(
             "LOWER(COALESCE(json_extract(payload, '$.title'), json_extract(payload, '$.conclusion'), json_extract(payload, '$.name'), '')) LIKE ? ESCAPE '\\'"
         )
-        args.append("%" + query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        args.append(contains(query.lower()))
     if not manager():
         clauses.append("(COALESCE(json_extract(payload, '$.visibility'), 'team') != 'private' OR created_by = ?)")
         args.append(actor_id())
@@ -264,7 +264,7 @@ def case_task_list(case_id: int):
         args.append(status)
     if query:
         where += " AND (LOWER(t.title) LIKE ? ESCAPE '\\' OR LOWER(socify_task_title(t.title,t.system_key)) LIKE ? ESCAPE '\\')"
-        pattern = "%" + query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        pattern = contains(query.lower())
         args.extend([pattern, pattern])
     total = get_db().execute(f"SELECT COUNT(*) FROM case_tasks t WHERE {where}", args).fetchone()[0]
     page_size = 25
@@ -654,6 +654,9 @@ def case_member(case_id: int):
             return error_response("MEMBER_NOT_FOUND", "العضو غير متاح", 404)
         if "version" in data and case["version"] != data["version"]:
             return error_response("CASE_VERSION_CONFLICT", "تغيرت القضية؛ حدّث قبل الحفظ", 409)
+        if data["responsibility"] == "owner" and case["status"] in NO_NEW_WORK:
+            # Ownership is open work; a closed, cancelled or false-positive case is reopened before it is handed over.
+            return error_response("CASE_CLOSED", "لا يمكن استلام ملكية قضية مغلقة أو ملغاة", 409)
         get_db().execute(
             "INSERT INTO autopsy_case_members(case_id, user_id, responsibility, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(case_id, user_id) DO UPDATE SET responsibility = excluded.responsibility, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at",
             (case_id, data["user_id"], data["responsibility"], actor_id(), iso_now()),

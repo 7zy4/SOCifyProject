@@ -55,6 +55,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> "Flask":
     from .db import close_db, connect_path
     from .errors import register_error_handlers
     from .extensions import csrf
+    from .https_scheme import HttpsScheme
     from .platform import platform_api
     from .request_limits import BoundedRequest
     from .responses import register_response_policy
@@ -80,6 +81,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> "Flask":
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_hops, x_proto=0, x_host=0, x_port=0, x_prefix=0)  # type: ignore[method-assign]
     if app.config["ENV_NAME"] == "development" and app.config.get("CODESPACE_PUBLIC_HOST"):
         app.wsgi_app = CodespacesProxy(app.wsgi_app, app.config["CODESPACE_PUBLIC_HOST"])  # type: ignore[method-assign]
+    elif app.config.get("SESSION_COOKIE_SECURE"):
+        # SOCIFY_HTTPS=1: the operator's TLS proxy terminates HTTPS, so requests are secure and CSRF checks the Referer.
+        app.wsgi_app = HttpsScheme(app.wsgi_app)  # type: ignore[method-assign]
 
     @app.context_processor
     def product_context():

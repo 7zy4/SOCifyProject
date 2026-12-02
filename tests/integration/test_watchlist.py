@@ -42,11 +42,20 @@ def test_watchlist_crud_normalization_and_rbac(app, client, login_as):
     assert client.post("/api/watchlist", json={"indicator_type": "ip", "value": "192.0.2.9"}).status_code == 403
     assert client.delete(f"/api/watchlist/{entry_id}").status_code == 403
 
-    # Analyst can toggle active state and delete
+    # Switching an indicator off or on, or removing it, is the intelligence owner's call.
     login_as("analyst")
+    refused = client.patch(f"/api/watchlist/{entry_id}", json={"is_active": False})
+    assert refused.status_code == 403 and refused.json["error"]["code"] == "PERMISSION_DENIED"
+    login_as("soc_manager")
     toggled = client.patch(f"/api/watchlist/{entry_id}", json={"is_active": False, "note": "Archived C2"})
     assert toggled.status_code == 200
     assert toggled.json["is_active"] is False
+    # Adding the switched-off value again would switch it back on: refused to the analyst as well.
+    login_as("analyst")
+    again = client.post("/api/watchlist", json={"indicator_type": "ip", "value": "198.51.100.77", "severity": "critical"})
+    assert again.status_code == 403 and again.json["error"]["code"] == "PERMISSION_DENIED"
+    assert client.delete(f"/api/watchlist/{entry_id}").status_code == 403
+    login_as("soc_manager")
     deleted = client.delete(f"/api/watchlist/{entry_id}")
     assert deleted.status_code == 200
 

@@ -116,13 +116,15 @@ def link(connection: sqlite3.Connection, provider: int, tenant: int) -> None:
 
 
 def grant_active(delegate_user_id: int, owner: int) -> bool:
-    """Whether a linked account is backed now: its owner's home account is active, the client is still linked to the
-    provider, and a grant from that owner to this account has not been revoked."""
+    """Whether a linked account is backed now: its owner's home account is active, both teams are active, the client is
+    still linked to the provider, and a grant from that owner to this account has not been revoked."""
     return (
         get_db()
         .execute(
             "SELECT 1 FROM tenant_grants g JOIN users home ON home.id = g.user_id AND home.is_active = 1 AND home.delegate_of IS NULL "
             "JOIN mssp_tenants t ON t.provider_workspace_id = g.provider_workspace_id AND t.tenant_workspace_id = g.tenant_workspace_id "
+            "JOIN workspaces provider ON provider.id = g.provider_workspace_id AND provider.is_active = 1 "
+            "JOIN workspaces tenant ON tenant.id = g.tenant_workspace_id AND tenant.is_active = 1 "
             "WHERE g.delegate_user_id = ? AND g.user_id = ? AND g.revoked_at IS NULL",
             (delegate_user_id, owner),
         )
@@ -174,7 +176,14 @@ def _switch_session(target_user_id: int, home: int | None) -> None:
             "UPDATE auth_sessions SET revoked_at = ?, revoked_reason = 'switched' WHERE session_hash = ? AND revoked_at IS NULL",
             (iso_now(), hashlib.sha256(raw.encode()).hexdigest()),
         )
-    row = get_db().execute("SELECT id, email, name, workspace_id, role FROM users WHERE id = ? AND is_active = 1", (target_user_id,)).fetchone()
+    row = (
+        get_db()
+        .execute(
+            "SELECT u.id, u.email, u.name, u.workspace_id, u.role FROM users u JOIN workspaces w ON w.id = u.workspace_id AND w.is_active = 1 WHERE u.id = ? AND u.is_active = 1",
+            (target_user_id,),
+        )
+        .fetchone()
+    )
     if row is None:
         raise PermissionError("account unavailable")
     _start_session(row)
@@ -244,7 +253,14 @@ def switch():
         return error_response("TENANT_NOT_GRANTED", "لا تملك صلاحية العمل لدى هذا العميل", 403)
     left = int(user["workspace_id"]) if user.get("delegate_of") and int(user["workspace_id"]) != int(grant["tenant_workspace_id"]) else None
     with transaction():
-        _switch_session(int(grant["delegate_user_id"]), home)
+        # Read again where the session is written: a grant revoked, or an account or team switched off, a moment ago
+        # opens no session in the client.
+        if not grant_active(int(grant["delegate_user_id"]), home):
+            return error_response("TENANT_NOT_GRANTED", "لا تملك صلاحية العمل لدى هذا العميل", 403)
+        try:
+            _switch_session(int(grant["delegate_user_id"]), home)
+        except PermissionError:
+            return error_response("TENANT_NOT_GRANTED", "لا تملك صلاحية العمل لدى هذا العميل", 403)
         if left is not None:
             # Moving straight from one client to another: the client left sees its linked account leave, and nothing
             # about the client it went to.
@@ -264,7 +280,12 @@ def return_home():
     home = int(user["delegate_of"])
     client = int(user["workspace_id"])
     with transaction():
-        _switch_session(home, None)
+        try:
+            _switch_session(home, None)
+        except PermissionError:
+            # The home account was switched off meanwhile: the linked session has ended and nothing new starts.
+            session.clear()
+            return error_response("AUTHENTICATION_REQUIRED", "يلزم تسجيل الدخول للوصول إلى هذا المورد", 401)
         # Both teams see the session end: the provider its member's return, the client its linked account leaving.
         for workspace in (_workspace_of(home), client):
             record_audit(get_db(), "return", "mssp_tenant", client, details={"home_user_id": home}, actor=home, workspace=workspace)
@@ -422,18 +443,31 @@ def grant_create():
     data = request.get_json(silent=True)
     if (
         not isinstance(data, dict)
-        or set(data) != {"tenant_workspace_id", "user_id", "role"}
+        or not {"tenant_workspace_id", "user_id", "role"} <= set(data) <= {"tenant_workspace_id", "user_id", "role", "current_password"}
         or type(data["tenant_workspace_id"]) is not int
         or type(data["user_id"]) is not int
         or not isinstance(data["role"], str)
         or data["role"] not in GRANT_ROLES
     ):
         return error_response("INVALID_TENANT_GRANT", "حدد العميل والعضو والدور", 422)
+    if data["role"] in MANAGER_ROLES:
+        # Management in a client team is handed out as on the team page: confirmed with the acting manager's password,
+        # before the write transaction.
+        from .auth import step_up_refusal
+
+        refused = step_up_refusal(user, data.get("current_password"), "منح دور مدير لدى العميل: أدخل كلمة مرورك للمتابعة")
+        if refused is not None:
+            return refused
     provider = int(user["workspace_id"])
     with transaction():
         if (
             not get_db()
-            .execute("SELECT 1 FROM mssp_tenants WHERE provider_workspace_id = ? AND tenant_workspace_id = ?", (provider, data["tenant_workspace_id"]))
+            .execute(
+                "SELECT 1 FROM mssp_tenants t JOIN workspaces tenant ON tenant.id = t.tenant_workspace_id AND tenant.is_active = 1 "
+                "JOIN workspaces provider ON provider.id = t.provider_workspace_id AND provider.is_active = 1 "
+                "WHERE t.provider_workspace_id = ? AND t.tenant_workspace_id = ?",
+                (provider, data["tenant_workspace_id"]),
+            )
             .fetchone()
         ):
             return error_response("TENANT_NOT_LINKED", "هذا الفريق ليس عميلًا لفريقك", 404)

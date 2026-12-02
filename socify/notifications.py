@@ -232,7 +232,7 @@ def check_sla_deadlines(now=None) -> int:
 # Reading --------------------------------------------------------------------------------------------------------
 
 
-def _visible_rows(user: dict[str, Any], *, unread_only: bool = False) -> list[sqlite3.Row]:
+def _visible_rows(user: dict[str, Any], *, unread_only: bool = False, limit: int | None = SCAN_LIMIT) -> list[sqlite3.Row]:
     rows = (
         get_db()
         .execute(
@@ -244,23 +244,25 @@ def _visible_rows(user: dict[str, Any], *, unread_only: bool = False) -> list[sq
             LEFT JOIN intake_alerts a ON a.id = n.intake_alert_id
             LEFT JOIN users u ON u.id = n.actor_id
             WHERE n.user_id = ? AND n.workspace_id = ?{" AND n.read_at IS NULL" if unread_only else ""}
-            ORDER BY n.id DESC LIMIT {SCAN_LIMIT}""",
+            ORDER BY n.id DESC{f" LIMIT {int(limit)}" if limit is not None else ""}""",
             (int(user["id"]), int(user["workspace_id"])),
         )
         .fetchall()
     )
     seen: dict[int, bool] = {}
-    visible = []
-    for row in rows:
-        if row["case_id"] is not None:
-            if row["case_id"] not in seen:
-                seen[row["case_id"]] = _sees_case(user, int(row["case_id"]))
-            if not seen[row["case_id"]]:
-                continue
-        if row["intake_alert_id"] is not None and (row["alert_workspace"] != user["workspace_id"] or not has_permission(user, "intake.read")):
-            continue
-        visible.append(row)
-    return visible
+    return [row for row in rows if _row_visible(user, row, seen)]
+
+
+def _row_visible(user: dict[str, Any], row: sqlite3.Row, seen: dict[int, bool] | None = None) -> bool:
+    """Whether a notification of the person's still points at something they may see: its case open to them, its alert
+    in their team's intake they may read. The list, the unread count and marking as read all apply it."""
+    seen = {} if seen is None else seen
+    if row["case_id"] is not None:
+        if row["case_id"] not in seen:
+            seen[row["case_id"]] = _sees_case(user, int(row["case_id"]))
+        if not seen[row["case_id"]]:
+            return False
+    return row["intake_alert_id"] is None or (row["alert_workspace"] == user["workspace_id"] and has_permission(user, "intake.read"))
 
 
 def _view(row: sqlite3.Row) -> dict[str, Any]:
@@ -280,14 +282,21 @@ def _view(row: sqlite3.Row) -> dict[str, Any]:
 @login_required
 def list_notifications():
     user = current_user() or {}
-    rows = _visible_rows(user)
-    return jsonify({"items": [_view(row) for row in rows[:LIST_LIMIT]], "unread": sum(row["read_at"] is None for row in rows)})
+    # Filtered first and cut after: rows the person may no longer see must not push older visible ones off the list.
+    rows = _visible_rows(user)[:LIST_LIMIT]
+    return jsonify({"items": [_view(row) for row in rows], "unread": _unread(user)})
+
+
+def _unread(user: dict[str, Any]) -> int:
+    """The badge count, counted the same way for the list and for the poll: among the latest unread notifications, not
+    among the latest notifications whatever their state (the two disagreed once more than SCAN_LIMIT had arrived)."""
+    return len(_visible_rows(user, unread_only=True))
 
 
 @notifications_api.get("/api/notifications/unread")
 @login_required
 def unread_count():
-    return jsonify({"unread": len(_visible_rows(current_user() or {}, unread_only=True))})
+    return jsonify({"unread": _unread(current_user() or {})})
 
 
 @notifications_api.post("/api/notifications/<int:notification_id>/read")
@@ -295,13 +304,20 @@ def unread_count():
 def mark_read(notification_id: int):
     user = current_user() or {}
     with transaction():
-        changed = (
+        row = (
             get_db()
-            .execute("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND user_id = ?", (iso_now(), notification_id, int(user["id"])))
-            .rowcount
+            .execute(
+                "SELECT n.*, a.workspace_id AS alert_workspace FROM notifications n LEFT JOIN intake_alerts a ON a.id = n.intake_alert_id "
+                "WHERE n.id = ? AND n.user_id = ? AND n.workspace_id = ?",
+                (notification_id, int(user["id"]), int(user["workspace_id"])),
+            )
+            .fetchone()
         )
-    if not changed:
-        return error_response("NOTIFICATION_NOT_FOUND", "الإشعار غير موجود", 404)
+        # Only a notification the person can see in their list is theirs to mark: one of another team they were part
+        # of, or about a case or alert since closed to them, answers as if it did not exist.
+        if row is None or not _row_visible(user, row):
+            return error_response("NOTIFICATION_NOT_FOUND", "الإشعار غير موجود", 404)
+        get_db().execute("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ?", (iso_now(), notification_id))
     return jsonify({"id": notification_id, "read": True})
 
 
@@ -312,5 +328,9 @@ def mark_all_read():
     if request.get_json(silent=True) not in (None, {}):
         return error_response("INVALID_NOTIFICATION_ACTION", "لا يقبل هذا الإجراء حقولًا", 422)
     with transaction():
-        changed = get_db().execute("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL", (iso_now(), int(user["id"]))).rowcount
-    return jsonify({"marked": changed})
+        # What the bell shows as unread in this team, and nothing else (another team's, or about a case now closed to
+        # the person, stays as it was).
+        visible = [int(row["id"]) for row in _visible_rows(user, unread_only=True, limit=None)]
+        now = iso_now()
+        get_db().executemany("UPDATE notifications SET read_at = ? WHERE id = ? AND read_at IS NULL", [(now, identifier) for identifier in visible])
+    return jsonify({"marked": len(visible)})

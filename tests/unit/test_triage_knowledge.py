@@ -77,3 +77,31 @@ def test_a_yara_match_is_static_risk():
     assert static_risk(static_finding({"yara_matches": [{"rule": "Office_Macro_AutoOpen"}]}))
     assert static_risk(static_finding({"verdict": "low_signal_static_only", "risk_score": 20, "yara_matches": [{"rule": "X"}]}))
     assert not static_risk(static_finding({"flags": ["macro"], "filename": "YARA.docm"}))
+
+
+def _alert_pack(title, description, severity="high", extra=()):
+    items = [
+        {"id": "F1", "kind": "field", "label": "title", "text": title},
+        {"id": "F2", "kind": "field", "label": "description", "text": description},
+        *extra,
+    ]
+    return {"subject": {"severity": severity}, "items": items}
+
+
+def test_an_alert_that_calls_itself_approved_is_still_investigated_when_it_shows_an_attack():
+    assert offline_triage(_alert_pack("Brute force against VPN", "Approved weekly scanner run"))["verdict"] == "needs_investigation"
+    assert offline_triage(_alert_pack("Port scan from the vulnerability scanner", "Approved weekly scanner run", "low"))["verdict"] == "benign_positive"
+
+
+@pytest.mark.parametrize(
+    ("description", "benign"),
+    [("A scheduled task was created on WS-7", False), ("Scheduled tasks registered by a new service", False), ("Scheduled backup window", True)],
+)
+def test_creating_a_scheduled_task_is_never_read_as_sanctioned(description, benign):
+    result = offline_triage(_alert_pack("Host change", description, "low"))
+    assert (result["verdict"] == "benign_positive") is benign
+
+
+def test_knowledge_the_platform_adds_is_never_read_as_the_activity_being_approved():
+    knowledge = [{"id": "K1", "kind": "attack", "label": "T1053.005", "text": "Authorized administrators also schedule tasks; maintenance jobs look alike."}]
+    assert offline_triage(_alert_pack("Host change", "New service on WS-7", "low", knowledge))["verdict"] == "needs_investigation"

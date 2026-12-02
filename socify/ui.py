@@ -48,7 +48,8 @@ def dashboard(case_id: int | None = None):
         "/reports",
     } and not has_permission(current_user(), "cases.read"):
         return render_template("unavailable.html"), 403
-    if case_id is not None and not _case_row(case_id):
+    # An id past SQLite's integer range names no case: the same page as any other unknown case, not an error.
+    if case_id is not None and (case_id > 9223372036854775807 or not _case_row(case_id)):
         return render_template("unavailable.html"), 404
     if (
         request.path

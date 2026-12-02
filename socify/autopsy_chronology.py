@@ -12,7 +12,7 @@ from .autopsy_pipeline import case_full_access
 from .case_counts import read_snapshot
 from .cases import _case_row
 from .chronology_time import record_clock, sql_utc_key, utc_key
-from .db import get_db
+from .db import contains, get_db
 from .event_identity import visible_provenance
 from .security import actor_id, current_user, error_response, has_permission, require_permission
 from .timeutils import parse_timestamp, utc_now
@@ -130,7 +130,7 @@ def source_filter(case_id, source, clock, private_clause):
             clauses.append("0=1")
         for word in words:
             clauses.append(f"({text}) LIKE ? ESCAPE '\\'")
-            args.append("%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+            args.append(contains(word))
     for key, operator in (("start", ">="), ("end", "<=")):
         if request.args.get(key):
             clauses.append(f"{sql_utc_key(clock)} {operator} ?")

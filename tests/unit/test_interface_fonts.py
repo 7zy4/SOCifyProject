@@ -51,7 +51,7 @@ def test_the_wordmark_alone_uses_the_whole_kufam_face_and_is_never_machine_trans
     assert re.search(r"^h1, h2, h3, h4 \{[^}]*font-family: var\(--font-heading\)", interface, re.M)
     assert re.search(r"^\.brand-wordmark \{[^}]*font-family: var\(--font-brand\)", interface, re.M)
     printed = (STATIC / "quick-report-print.css").read_text(encoding="utf-8")
-    for selector in (r"\.toolbar-brand strong", r"\.brand-kicker", r"\.report-footer span:first-child"):
+    for selector in (r"\.toolbar-brand strong", r"\.brand-kicker", r"\.report-footer > span:first-child"):
         assert re.search(selector + r" \{[^}]*var\(--font-brand\)", printed), selector
     template = Path("templates/quick_report_print.html").read_text(encoding="utf-8")
     wordmarks = re.findall(r"<(?:span|strong)([^>]*)>SOCify</(?:span|strong)>", template)

@@ -1,7 +1,9 @@
 # Trust X-Forwarded-For from your TLS reverse proxy only. Copy this file to deploy/trusted-proxy.conf, write the
 # address the ingress container sees your proxy connect from, and start the stack with docker-compose.tls-proxy.yml
 # (docs/operations.md). A proxy on the same host connects through the Docker network's gateway: find it with
-#   docker network inspect socifyproject_ingress --format '{{(index .IPAM.Config 0).Gateway}}'
+#   docker network inspect <project>_ingress --format '{{(index .IPAM.Config 0).Gateway}}'
+# where <project> is the stack's Compose project name (the folder name unless COMPOSE_PROJECT_NAME is set; see
+# `docker compose ls`).
 # One set_real_ip_from line per proxy. Never list 0.0.0.0/0 or ::/0: any client could then choose its own address.
 set_real_ip_from 192.0.2.10;
 real_ip_header X-Forwarded-For;

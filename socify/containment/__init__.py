@@ -256,7 +256,9 @@ def _blast_radius(case_id: int, workspace: int, target_type: str, value: str) ->
     strongest = _ranked(found)
     criticality = _recorded_importance(strongest[1]) if strongest else "unknown"
     own = _ranked([entry for entry in found if int(entry[0]["case_id"]) == case_id])
-    payload = own[1] if own else strongest[1] if strongest else {}
+    # What the target is (its type, role, assessment and owner) comes only from this case's own record: another case may
+    # be closed to the requester, so only its importance, never its words, informs the decision.
+    payload = own[1] if own else {}
     own_rank = IMPORTANCE_RANK.get(_recorded_importance(own[1]), 0) if own else 0
     radius = {
         "target_type": target_type,
@@ -777,7 +779,9 @@ def sync_results() -> int:
         pending = [row for row in rows if (row["state"] == "executing" and row["outbox_id"]) or (row["state"] == "rolling_back" and row["rollback_outbox_id"])]
         for row in pending:
             message_id = row["rollback_outbox_id"] if row["state"] == "rolling_back" else row["outbox_id"]
-            message = connection.execute("SELECT status, last_error FROM outbox_messages WHERE id = ?", (message_id,)).fetchone()
+            message = connection.execute(
+                "SELECT status, last_error FROM outbox_messages WHERE id = ? AND workspace_id = ?", (message_id, workspace_id())
+            ).fetchone()
             if message is None or message["status"] not in {"sent", "failed"}:
                 continue
             result = connection.execute("SELECT detail FROM outbox_results WHERE message_id = ? ORDER BY id DESC LIMIT 1", (message_id,)).fetchone()

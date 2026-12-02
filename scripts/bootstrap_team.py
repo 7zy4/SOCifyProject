@@ -113,6 +113,10 @@ def private_password_file(app, prefix: str) -> Iterator[tuple[Path, str]]:
     directory = Path(app.config["DATABASE"]).resolve().parent / ".account-recovery"
     destination = None
     try:
+        # The folder is proven private by its POSIX owner and mode, which Windows does not have: there the password is
+        # typed in instead.
+        if not hasattr(os, "geteuid"):
+            raise ValueError("حفظ كلمة المرور في ملف خاص يتطلب نظام Linux أو macOS؛ استخدم الإدخال التفاعلي")
         if directory.is_symlink():
             raise ValueError("مجلد الاستعادة يجب ألا يكون رابطًا رمزيًا")
         directory.mkdir(mode=0o700, exist_ok=True)

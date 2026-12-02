@@ -23,7 +23,7 @@ function autopsyGraphLabel(value) {
 window.SOCifyAutopsy.investigation = async (caseId) => {
   const root = node("div");
   const viewport = node("div");
-  const filters = node("form", { class: "filter-row" });
+  const filters = node("form", { class: "filter-row timeline-filters" });
   const query = node("input", { name: "timeline_q", type: "search", maxlength: 200 });
   const start = node("input", { name: "timeline_start", type: "datetime-local" });
   const end = node("input", { name: "timeline_end", type: "datetime-local" });
@@ -147,11 +147,17 @@ window.SOCifyAutopsy.investigation = async (caseId) => {
     group.append(svgNode("rect", { width: nodeWidth, height: nodeHeight, rx: 8 }));
     // The type reads first in the interface language: on the right in Arabic, on the left in English.
     const rtl = document.documentElement.dir === "rtl";
-    const kind = svgNode("text", { class: "graph-kind", x: rtl ? nodeWidth - 12 : 12, y: 21, direction: "ltr", "text-anchor": rtl ? "end" : "start" });
-    kind.textContent = autopsyGraphLabel(item.type);
-    const label = svgNode("text", { class: "graph-label", x: rtl ? 12 : nodeWidth - 12, y: 21, direction: "ltr", "text-anchor": rtl ? "start" : "end" });
+    const kindText = autopsyGraphLabel(item.type);
+    const kind = svgNode("text", { class: "graph-kind", x: rtl ? nodeWidth - 12 : 12, y: 21, direction: rtl ? "rtl" : "ltr", "text-anchor": "start" });
+    kind.textContent = kindText;
+    // The value reads in its own direction (its first strong letter) from the opposite edge, cut to the room the type
+    // leaves so the two never overlap.
     const text = displayText(item.label);
-    label.textContent = text.length > 26 ? `${text.slice(0, 25)}…` : text;
+    const strong = text.match(/[A-Za-z\u00C0-\u024F\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/);
+    const valueRtl = Boolean(strong && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(strong[0]));
+    const label = svgNode("text", { class: "graph-label", x: rtl ? 12 : nodeWidth - 12, y: 21, direction: valueRtl ? "rtl" : "ltr", "text-anchor": rtl === valueRtl ? "end" : "start" });
+    const room = Math.max(6, Math.floor((nodeWidth - 32 - kindText.length * 6.5) / 7.5));
+    label.textContent = text.length > room ? `${text.slice(0, room - 1)}…` : text;
     const title = svgNode("title");
     title.textContent = `${autopsyGraphLabel(item.type)}: ${text}`;
     group.append(title, kind, label);

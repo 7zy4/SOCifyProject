@@ -10,12 +10,13 @@ from .audit import record_audit
 from .autopsy_domain import custody, touch_case
 from .autopsy_pipeline import visibility_sql
 from .case_counts import consistent_read
+from .case_states import NO_NEW_WORK
 from .case_titles import localized_case_title
 from .cases import _case_row
 from .db import get_db, transaction
 from .security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from .timeutils import iso_now, parse_timestamp
-from .validation import ValidationError, public_error_message
+from .validation import BIDI_CONTROLS, ValidationError, public_error_message
 
 quick_reports_api = Blueprint("quick_reports", __name__)
 
@@ -184,6 +185,23 @@ def _validate_answers(raw_answers: object) -> dict[str, str]:
     return validated
 
 
+NOTE_LIMIT_MESSAGE = "الملاحظة المختصرة يجب ألا تتجاوز 280 محرفًا"
+COMMENT_LIMIT_MESSAGE = "تعليق المدير يجب ألا يتجاوز 500 محرف"
+
+
+def _free_text(value: object, limit: int, message: str) -> str:
+    """A note or comment a person typed: text only, within its limit, and without the direction controls that would
+    reorder the printed report around it."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValidationError(message)
+    text = BIDI_CONTROLS.sub("", value).strip()
+    if len(text) > limit:
+        raise ValidationError(message)
+    return text
+
+
 def _is_manager_user() -> bool:
     user = current_user()
     if not user:
@@ -304,11 +322,12 @@ def _collect_case_auto_summary(case_row: sqlite3.Row) -> dict[str, Any]:
                 {
                     "id": a_row["id"],
                     "kind": "email",
-                    "name": p.get("title") or "Email (.eml)",
+                    "name": _report_excerpt(p.get("title"), 255) or None,
                     "sha256": p.get("sha256") or "",
-                    "verdict": p.get("email_verdict") or "reviewed",
+                    "verdict": p.get("email_verdict"),
                     "risk_score": p.get("email_risk_score", 0),
-                    "detail": f"From: {p.get('sender_email') or '—'} | Attachments: {len(p.get('attachments') or [])}",
+                    "sender": _report_excerpt(p.get("sender_email"), 320) or None,
+                    "attachments_count": len(p.get("attachments") or []),
                 }
             )
         else:
@@ -316,11 +335,12 @@ def _collect_case_auto_summary(case_row: sqlite3.Row) -> dict[str, Any]:
                 {
                     "id": a_row["id"],
                     "kind": "file",
-                    "name": p.get("filename") or p.get("title") or f"Sample #{p.get('sample_id', '')}",
+                    "name": _report_excerpt(p.get("filename") or p.get("title"), 255) or None,
                     "sha256": p.get("sha256") or "",
-                    "verdict": p.get("verdict") or "static_only",
+                    "verdict": p.get("verdict"),
                     "risk_score": p.get("risk_score", 0),
-                    "detail": f"{p.get('file_type_observation') or ''} {'[EXTENSION MISMATCH]' if p.get('extension_mismatch') else ''}".strip(),
+                    "file_type": _report_excerpt(p.get("file_type_observation"), 255) or None,
+                    "extension_mismatch": bool(p.get("extension_mismatch")),
                 }
             )
 
@@ -344,7 +364,7 @@ def _collect_case_auto_summary(case_row: sqlite3.Row) -> dict[str, Any]:
             "severity": case_row["severity"],
             "priority": case_row["priority"],
             "status": case_row["status"],
-            "owner_name": owner_row["name"] if owner_row else "Unassigned",
+            "owner_name": owner_row["name"] if owner_row else None,
             "owner_role": owner_row["role"] if owner_row else "",
             "created_at": case_row["created_at"],
             "updated_at": case_row["updated_at"],
@@ -380,7 +400,7 @@ def get_quick_report(case_id: int):
             "ai_suggested_answers": _ai_suggestions(case_id),
             "report": _report_view(row),
             "auto_summary": _collect_case_auto_summary(case),
-            "can_acknowledge_as_manager": _is_manager_user() and has_permission(current_user(), "cases.update") and case["status"] != "closed",
+            "can_acknowledge_as_manager": _is_manager_user() and has_permission(current_user(), "cases.update") and case["status"] not in NO_NEW_WORK,
             "closure": closure_readiness(case),
             "case_version": case["version"],
             "print_url": f"/cases/{case_id}/quick-report/print",
@@ -400,16 +420,14 @@ def save_quick_report(case_id: int):
     case = _case_row(case_id)
     if not case:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] == "closed":
+    if case["status"] in NO_NEW_WORK:
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return error_response("INVALID_JSON", "يلزم إرسال كائن JSON صالح", 400)
     try:
         answers = _validate_answers(body.get("answers"))
-        note = str(body.get("executive_note") or "").strip()
-        if len(note) > 280:
-            raise ValidationError("الملاحظة المختصرة يجب ألا تتجاوز 280 محرفًا")
+        note = _free_text(body.get("executive_note"), 280, NOTE_LIMIT_MESSAGE)
     except ValueError as exc:
         return error_response("INVALID_QUICK_REPORT", public_error_message(exc, "تحقق من حقول التقرير وإجاباته"), 422)
 
@@ -419,7 +437,7 @@ def save_quick_report(case_id: int):
         case = _case_row(case_id)
         if not case:
             return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-        if case["status"] == "closed":
+        if case["status"] in NO_NEW_WORK:
             return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         if "case_version" in body and (type(body["case_version"]) is not int or body["case_version"] != case["version"]):
             return error_response("CASE_VERSION_CONFLICT", "تغيرت القضية؛ حدّث قبل الحفظ", 409)
@@ -447,10 +465,12 @@ def save_quick_report(case_id: int):
 @quick_reports_api.post("/api/cases/<int:case_id>/quick-report/escalate")
 @require_permission("cases.update")
 def escalate_quick_report(case_id: int):
+    from .autopsy_reports import STATES, record_case_transition
+
     case = _case_row(case_id)
     if not case:
         return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-    if case["status"] == "closed":
+    if case["status"] in NO_NEW_WORK:
         return error_response("CASE_CLOSED", "القضية مغلقة", 409)
 
     body = request.get_json(silent=True) or {}
@@ -463,7 +483,7 @@ def escalate_quick_report(case_id: int):
         case = _case_row(case_id)
         if not case:
             return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-        if case["status"] == "closed":
+        if case["status"] in NO_NEW_WORK:
             return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         if "case_version" in body and (type(body["case_version"]) is not int or body["case_version"] != case["version"]):
             return error_response("CASE_VERSION_CONFLICT", "تغيرت القضية؛ حدّث قبل التصعيد", 409)
@@ -471,9 +491,7 @@ def escalate_quick_report(case_id: int):
         if "answers" in body:
             try:
                 answers = _validate_answers(body.get("answers"))
-                note = str(body.get("executive_note", existing["executive_note"] if existing else "") or "").strip()
-                if len(note) > 280:
-                    raise ValidationError("الملاحظة المختصرة يجب ألا تتجاوز 280 محرفًا")
+                note = _free_text(body.get("executive_note", existing["executive_note"] if existing else ""), 280, NOTE_LIMIT_MESSAGE)
             except ValueError as exc:
                 return error_response("INVALID_QUICK_REPORT", public_error_message(exc, "تحقق من حقول التقرير وإجاباته"), 422)
             if existing:
@@ -500,8 +518,10 @@ def escalate_quick_report(case_id: int):
                 (user_id, now, now, case_id),
             )
 
-        if case["status"] not in {"closed", "resolved", "escalated"}:
-            get_db().execute("UPDATE incident_cases SET status = 'escalated', updated_at = ?, version = version + 1 WHERE id = ?", (now, case_id))
+        if "escalated" in STATES.get(case["status"], set()):
+            # The case moves to escalated as any transition does (history, custody, notifications), and only from a
+            # state the lifecycle allows it from; otherwise the report is escalated and the case keeps its state.
+            record_case_transition(case_id, case, "escalated", "تصعيد التقرير السريع للمدير")
         else:
             touch_case(case_id)
         custody(case_id, "quick_report_escalated_to_manager", {"escalated_by": user_id, "escalated_at": now})
@@ -517,9 +537,11 @@ def escalate_quick_report(case_id: int):
 @quick_reports_api.get("/api/reports/escalated")
 @require_permission("cases.read")
 def list_escalated_reports():
-    from .operational import case_scope
+    from .soc_insights import authorized_cases
 
-    scope, scope_args = case_scope(current_user() or {})
+    # The cases every case list shows the person: their membership, batches they may open, the session's selection and,
+    # when the team requires it, approval.
+    scope, scope_args = authorized_cases()
     rows = (
         get_db()
         .execute(
@@ -528,7 +550,7 @@ def list_escalated_reports():
                FROM case_quick_reports qr
                JOIN incident_cases c ON c.id = qr.case_id
                LEFT JOIN users u ON u.id = COALESCE(qr.escalated_by, qr.prepared_by)
-               WHERE qr.workspace_id = ? AND qr.status IN ('escalated', 'acknowledged') AND c.archived_at IS NULL{scope}
+               WHERE qr.workspace_id = ? AND qr.status IN ('escalated', 'acknowledged') AND {scope}
                ORDER BY CASE WHEN qr.status = 'escalated' THEN 0 ELSE 1 END, qr.escalated_at DESC, qr.updated_at DESC
                LIMIT 100""",
             (workspace_id(), *scope_args),
@@ -579,9 +601,10 @@ def acknowledge_escalated_report(case_id: int):
     decision = str(body.get("decision") or "").strip().lower()
     if decision not in MANAGER_DECISIONS:
         return error_response("INVALID_DECISION", "اختر قرار المدير: اعتماد أو طلب متابعة أو إغلاق", 422)
-    comment = str(body.get("comment") or "").strip()
-    if len(comment) > 500:
-        return error_response("INVALID_COMMENT", "تعليق المدير يجب ألا يتجاوز 500 محرف", 422)
+    try:
+        comment = _free_text(body.get("comment"), 500, COMMENT_LIMIT_MESSAGE)
+    except ValidationError:
+        return error_response("INVALID_COMMENT", COMMENT_LIMIT_MESSAGE, 422)
     if "case_version" in body and type(body["case_version"]) is not int:
         return error_response("INVALID_CASE_VERSION", "حدد إصدار القضية الحالي", 422)
     if decision == "closed" and type(body.get("case_version")) is not int:
@@ -593,7 +616,7 @@ def acknowledge_escalated_report(case_id: int):
         case = _case_row(case_id)
         if not case:
             return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-        if case["status"] == "closed":
+        if case["status"] in NO_NEW_WORK:
             return error_response("CASE_CLOSED", "أعد فتح القضية قبل تعديل قرار المراجعة", 409)
         if "case_version" in body and case["version"] != body["case_version"]:
             return error_response("CASE_VERSION_CONFLICT", "تغيرت القضية؛ حدّث قبل الاعتماد", 409)
@@ -725,4 +748,7 @@ def print_quick_report(case_id: int):
         label=lambda value: ENUM_LABELS.get(value, value),
         tone=_badge_tone,
     )
-    return Response(document, status=200, mimetype="text/html; charset=utf-8")
+    response = Response(document, status=200, mimetype="text/html; charset=utf-8")
+    # The page carries case evidence: never kept by a shared or browser cache.
+    response.headers["Cache-Control"] = "private, no-store"
+    return response

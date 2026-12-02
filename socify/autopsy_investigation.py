@@ -10,7 +10,7 @@ from .case_counts import consistent_read
 from .case_policy import case_policy
 from .cases import _case_row, annotate_technique
 from .chronology_time import sql_utc_key
-from .db import get_db
+from .db import contains, get_db
 from .event_identity import visible_provenance
 from .security import current_user, error_response, require_permission
 from .validation import ValidationError, public_error_message
@@ -113,8 +113,9 @@ def case_attack(case_id: int):
     techniques = (
         get_db()
         .execute(
-            "SELECT technique_id, name, tactic, attack_version, deprecated, revoked FROM attack_techniques WHERE technique_id LIKE ? OR name LIKE ? ORDER BY technique_id LIMIT 50",
-            (f"%{query}%", f"%{query}%"),
+            "SELECT technique_id, name, tactic, attack_version, deprecated, revoked FROM attack_techniques "
+            "WHERE technique_id LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' ORDER BY technique_id LIMIT 50",
+            (contains(query), contains(query)),
         )
         .fetchall()
     )

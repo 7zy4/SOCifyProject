@@ -17,7 +17,7 @@ def test_theme_system_persistence_languages_and_operational_surfaces(app):
     server = make_server("127.0.0.1", 0, app)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    screenshots = Path("work/interface-review")
+    screenshots = Path("artifacts/e2e/interface-theme")
     screenshots.mkdir(parents=True, exist_ok=True)
     try:
         with shared_playwright() as playwright:
@@ -207,7 +207,7 @@ def test_public_pages_theme_typography_and_responsive_layout(app):
     server = make_server("127.0.0.1", 0, app)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    screenshots = Path("work/interface-review")
+    screenshots = Path("artifacts/e2e/interface-theme")
     screenshots.mkdir(parents=True, exist_ok=True)
     try:
         with shared_playwright() as playwright:
@@ -255,7 +255,7 @@ def test_operational_governance_routes_render_their_authorized_content(app):
             for route, heading in (("audit", "التدقيق"), ("admin", "الصلاحيات")):
                 page.goto(base + "/" + route)
                 page.locator('#workspace[aria-busy="false"]').wait_for()
-                assert page.locator("#workspace .workspace-head h2").inner_text() == heading
+                assert page.locator("#workspace .workspace-head h1").inner_text() == heading
                 assert page.locator("#workspace table").count() >= 1
                 assert page.locator(f'#primary-nav [data-section="{route}"]').is_visible()
             keep_request_interception(page)
@@ -271,12 +271,12 @@ def test_operational_governance_routes_render_their_authorized_content(app):
             page.unroute("**/api/audit?*")
             page.get_by_role("button", name="إعادة المحاولة", exact=True).click()
             page.locator("#workspace table").wait_for()
-            assert page.locator("#workspace .workspace-head h2").inner_text() == "التدقيق"
+            assert page.locator("#workspace .workspace-head h1").inner_text() == "التدقيق"
             page.evaluate("localStorage.setItem('socify-interface-language', 'en')")
             for route, heading in (("audit", "Audit"), ("admin", "Permissions")):
                 page.goto(base + "/" + route)
                 page.locator('#workspace[aria-busy="false"]').wait_for()
-                assert page.locator("#workspace .workspace-head h2").inner_text() == heading
+                assert page.locator("#workspace .workspace-head h1").inner_text() == heading
                 if route == "audit":
                     page.get_by_text("Activity", exact=True).wait_for()
                     assert page.locator(".workspace-head").inner_text() == heading

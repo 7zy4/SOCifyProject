@@ -26,7 +26,7 @@ from tests.e2e.test_report_recovery_journeys import report, report_path
 from tests.e2e.test_report_sharing_journeys import open_preview
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/performance-decision-review")
+ARTIFACTS = Path("artifacts/e2e/performance-journeys")
 SCENARIOS = [
     "NEXT-01-cohort-versus-closure-flow",
     "NEXT-02-sla-partial-measurement",

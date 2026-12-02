@@ -71,14 +71,10 @@ def test_handoff_refuses_last_manager_and_unauthorized_changes(autopsy_case, cli
     assert client.post(f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Unauthorized attempt"}).status_code == 403
     login_as("soc_manager")
     database.execute("UPDATE users SET is_active = 0 WHERE role = 'admin'")
-    # Switching a manager off is confirmed with the acting manager's password; the last own manager is still kept.
-    assert client.post(f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Must retain a manager"}).status_code == 403
-    assert (
-        client.post(
-            f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Must retain a manager", "current_password": DEMO_LOGIN_VALUE}
-        ).status_code
-        == 409
-    )
+    # A manager never switches off their own account, with or without their password, so the last own manager is kept.
+    for confirmation in ({}, {"current_password": DEMO_LOGIN_VALUE}):
+        refused = client.post(f"/api/team/members/{user_ids['soc_manager']}/deactivate", json={"reason": "Must retain a manager", **confirmation})
+        assert refused.status_code == 409 and refused.json["error"]["code"] == "SELF_DISABLE_DENIED"
     assert client.post("/api/team/members/999999/deactivate", json={"reason": "Unknown member"}).status_code == 404
     assert client.post(f"/api/team/members/{user_ids['analyst']}/deactivate", json={"reason": "Reason", "handoff_to": 999999}).status_code == 422
 

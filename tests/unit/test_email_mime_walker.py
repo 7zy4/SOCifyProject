@@ -65,7 +65,8 @@ def test_both_inspections_refuse_the_same_trees(message):
 
 
 def test_there_is_one_walker():
-    source = (ROOT / "socify" / "autopsy_email.py").read_text(encoding="utf-8")
+    # The inspectors live where the isolated analysis process can load them (socify/email_static.py).
+    source = (ROOT / "socify" / "email_static.py").read_text(encoding="utf-8")
     assert source.count("pending = [(message, 0)]") == 1
     assert source.count("leaves, part_count = _walk_mime_parts(message)") == 2
     assert autopsy_email._walk_mime_parts.__doc__

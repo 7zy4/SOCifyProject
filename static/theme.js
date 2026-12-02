@@ -1,14 +1,15 @@
 "use strict";
 
-// Resolve the saved appearance before first paint. The control animates independently of page content.
+// Resolve the saved appearance before first paint. The pressed button shows the choice; nothing else moves.
 (() => {
   const key = "socify-interface-theme";
   const root = document.documentElement;
   const system = window.matchMedia("(prefers-color-scheme: dark)");
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const options = ["light", "system", "dark"];
   const controls = [];
-  let preference = "dark";
+  // Dark is the default appearance, both before anything is saved and when the saved value is cleared or unknown.
+  const fallback = "dark";
+  let preference = fallback;
   try {
     const saved = localStorage.getItem(key);
     if (options.includes(saved)) preference = saved;
@@ -38,7 +39,7 @@
   system.addEventListener("change", () => { if (preference === "system") apply(); });
   window.addEventListener("storage", event => {
     if (event.key !== key && event.key !== null) return;
-    preference = options.includes(event.newValue) ? event.newValue : "system";
+    preference = options.includes(event.newValue) ? event.newValue : fallback;
     apply();
   });
 
@@ -56,22 +57,6 @@
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", t("المظهر"));
       group.dir = "ltr";
-      const thumb = document.createElement("span");
-      thumb.className = "theme-switch-thumb";
-      thumb.setAttribute("aria-hidden", "true");
-      group.append(thumb);
-      let position = options.indexOf(preference) * 40, target = position, velocity = 0, frame = 0, previous = 0;
-      const paint = () => { thumb.style.transform = `translateX(${position}px)`; };
-      function tick(now) {
-        const dt = Math.min((now - previous) / 1000 || 1 / 60, 0.032);
-        previous = now;
-        velocity += ((target - position) * 460 - velocity * 43) * dt;
-        position += velocity * dt;
-        if (Math.abs(target - position) < .05 && Math.abs(velocity) < .05) {
-          position = target; velocity = 0; frame = 0; paint(); return;
-        }
-        paint(); frame = requestAnimationFrame(tick);
-      }
       const buttons = options.map((value, index) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -85,15 +70,10 @@
       });
       const update = () => {
         buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.themeOption === preference)));
-        target = options.indexOf(preference) * 40;
-        if (reduced.matches) {
-          cancelAnimationFrame(frame); frame = 0; velocity = 0; position = target; paint();
-        } else if (!frame) { previous = performance.now(); frame = requestAnimationFrame(tick); }
       };
-      reduced.addEventListener("change", update);
       controls.push({update});
       container.replaceChildren(group);
-      paint(); update();
+      update();
     });
   }
   document.addEventListener("DOMContentLoaded", mount, {once:true});

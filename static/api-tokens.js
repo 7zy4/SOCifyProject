@@ -19,6 +19,12 @@ window.SOCifyApiTokens = (() => {
     return item.active ? t("نشط") : t("منتهٍ");
   }
 
+  // A revoked token reads as a refusal (red), an expired one as finished (muted), an active one as a plain badge.
+  function statusTone(item) {
+    if (item.revoked_at) return "badge revoked";
+    return item.active ? "badge" : "badge closed";
+  }
+
   function createDialog(scopes, done) {
     const name = node("input", { name: "name", required: true, minlength: 3, maxlength: 100 });
     const boxes = scopes.map((scope) => node("input", { type: "checkbox", name: "scopes", value: scope }));
@@ -62,7 +68,7 @@ window.SOCifyApiTokens = (() => {
       { label: t("نطاقات الصلاحية"), value: (item) => node("div", { class: "tag-list" }, item.scopes.map((scope) => node("span", { class: "badge", text: scopeLabel(scope) }))) },
       { label: t("ينتهي"), value: (item) => timeNode(item.expires_at) },
       { label: t("آخر استخدام"), value: (item) => (item.last_used_at ? timeNode(item.last_used_at) : t("لم يُستخدم")) },
-      { label: t("الحالة"), value: (item) => node("span", { class: "badge", text: status(item) }) },
+      { label: t("الحالة"), value: (item) => node("span", { class: statusTone(item), text: status(item) }) },
       { label: t("إجراء"), value: (item) => (item.active ? button(t("إلغاء الرمز"), async () => {
         if (!window.confirm(t("إلغاء الرمز يوقف كل نظام يستخدمه فورًا. هل تريد المتابعة؟"))) return;
         try { await api(`/api/tokens/${item.id}`, { method: "DELETE" }); await render(holder, create); } catch (error) { handleError(error); }
@@ -72,7 +78,8 @@ window.SOCifyApiTokens = (() => {
 
   // The panel for the Integrations page, or null for anyone who does not manage the team.
   async function panelFor() {
-    if (!permission("integrations.manage")) return null;
+    // A linked MSSP account never manages the client team's tokens (the server refuses it too).
+    if (!permission("integrations.manage") || state.user?.is_delegate) return null;
     const holder = node("div", { class: "panel-body api-tokens" });
     const create = button(t("إنشاء رمز"), null, "primary");
     try { await render(holder, create); } catch (error) { holder.replaceChildren(node("p", { class: "notice", role: "alert", text: error.message })); }

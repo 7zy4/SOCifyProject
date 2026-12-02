@@ -103,7 +103,7 @@ window.SOCifyAutopsy.library = async ({ refresh = false, savedForm = null } = {}
     const invalidate = () => { revision += 1; preview.replaceChildren(); previewError.hidden = true; previewError.textContent = ""; };
     source.addEventListener("change", invalidate);
     fixtures.addEventListener("change", invalidate);
-    rule.input.addEventListener("input", () => { invalidate(); currentPreview.replaceChildren(); refresh.hidden = true; });
+    rule.input.addEventListener("input", () => { invalidate(); currentPreview.replaceChildren(); loadCurrent.hidden = true; });
     const compile = async () => {
       if (!source.files[0] || source.files[0].size > 65536) throw new Error(SOCifyLocale.text("ملف Sigma مطلوب وبحد 64 KiB"));
       const selectedSource = source.files[0];
@@ -126,10 +126,10 @@ window.SOCifyAutopsy.library = async ({ refresh = false, savedForm = null } = {}
         try { await window.SOCifyAutopsy.library({ refresh: true, savedForm: form }); }
         catch (_) { throw new Error(SOCifyLocale.text("حُفظت القاعدة. تعذر تحديث القائمة؛ أعد المحاولة.")); }
         intent.acknowledged();
-      } catch (error) { if (error.code === "RULE_VERSION_CONFLICT") { intent?.acknowledged(); invalidate(); refresh.hidden = false; } throw error; }
+      } catch (error) { if (error.code === "RULE_VERSION_CONFLICT") { intent?.acknowledged(); invalidate(); loadCurrent.hidden = false; } throw error; }
       finally { controls.forEach(control => { control.disabled = false; }); }
     });
-    const refresh = autopsyAction(SOCifyLocale.text("تحميل القاعدة الحالية"), async () => {
+    const loadCurrent = autopsyAction(SOCifyLocale.text("تحميل القاعدة الحالية"), async () => {
       const id = rule.input.autopsyValue();
       const selectedRevision = revision;
       const latest = await api("/api/autopsy/sigma/rules");
@@ -141,9 +141,9 @@ window.SOCifyAutopsy.library = async ({ refresh = false, savedForm = null } = {}
       invalidate();
       currentPreview.replaceChildren(autopsySigmaSummary(result.compiled, null, SOCifyLocale.text("القاعدة المنشورة حاليًا")));
       form.querySelector('[role="alert"]').hidden = true;
-      refresh.hidden = true;
+      loadCurrent.hidden = true;
     });
-    refresh.hidden = true;
+    loadCurrent.hidden = true;
     form.dataset.libraryForm = "sigma";
     form.prepend(field(SOCifyLocale.text("مصدر Sigma"), source), field(metaLine([SOCifyLocale.text("اختبارات القاعدة"), node("bdi", { dir: "ltr", text: "JSON" })], ""), fixtures), field(metaLine([SOCifyLocale.text("تحديث قاعدة منشورة"), SOCifyLocale.text("اختياري")], ""), rule.control));
     form.append(autopsyAction(SOCifyLocale.text("تحقق من الترجمة والاختبارات دون نشر"), async () => {
@@ -154,7 +154,7 @@ window.SOCifyAutopsy.library = async ({ refresh = false, savedForm = null } = {}
         const result = await api("/api/autopsy/sigma/compile", { method: "POST", body: input });
         if (selectedRevision === revision) preview.replaceChildren(node("p", { text: SOCifyLocale.text("اجتازت الأمثلة الإيجابية والسلبية. التحقق لا يثبت تغطية جميع التهديدات.") }), autopsySigmaSummary(result.compiled, input.fixtures));
       } catch (error) { if (selectedRevision === revision) { previewError.textContent = error.message; previewError.hidden = false; } }
-    }), refresh, previewError, currentPreview, preview);
+    }), loadCurrent, previewError, currentPreview, preview);
     root.append(panel(SOCifyLocale.text("اختبار قاعدة ونشرها"), node("div", { class: "panel-body" }, form), true));
   }
   const yara = await api("/api/autopsy/yara");

@@ -41,7 +41,7 @@ from tests.e2e.test_source_lifecycle_journeys import source_actions, source_row
 from tests.e2e.test_timeline_decision_journeys import local_input
 from tests.integration.test_source_https_transport import tls_source  # noqa: F401 -- real owned TLS peer
 
-ARTIFACTS = Path("artifacts/usability_campaign/native-delivery-decisions")
+ARTIFACTS = Path("artifacts/e2e/native-delivery")
 # The bytes of tests/fixtures/import/events.json, read from a pinned public revision so the digest below never moves.
 PUBLIC_URL = "https://raw.githubusercontent.com/7zy4/SOCifyProject/154c1ae8352b62e5fd2749f306c42ffddc7c3f22/fixtures/import/events.json"
 # Pinned digest of the public fixture above, not an authentication credential.
@@ -92,7 +92,7 @@ CONDITIONS = {
     "NEXT-36-real-source-to-delivery": {
         "goal": "Verify an authorized replay using separate predefined scope evidence, then deliver the investigation from a pinned public source through independent review and reconciled performance.",
         "interpretation": "Successful delivery requires the investigator's supported decisions and a separate manager review, not merely a successful pull.",
-        "nearest": "artifacts/usability_campaign/remote_pull_probe.py; test_procedure_goal_journeys.py:complete-case-closure",
+        "nearest": "test_source_transport_decision_journeys.py:source-transport-truncated-decision; test_procedure_goal_journeys.py:complete-case-closure",
         "novelty": "One uninterrupted source-to-delivery task with stable repeat pull and actual native report, not separate disconnected probes.",
     },
     "AFTER-39-restored-capsule-source-continuity": {
@@ -624,8 +624,8 @@ def test_partial_source_transfer_needs_fresh_independent_review(app, monkeypatch
             "siem_builtin_rule",
             impact_scope="single_user_or_host",
         )
-        assert j.state()["status"] == "escalated"
-        j.transition("awaiting_review")
+        # The case already awaits the manager's review: escalating the quick report tells the manager, and the lifecycle
+        # has no step back to escalated, so the case stays where it is.
         assert j.state()["status"] == "awaiting_review"
         second_path = snapshot(j)
         current = report(j, second_path)
@@ -845,8 +845,8 @@ def test_restored_archive_requires_local_source_and_local_approval(app, language
             assessment(
                 j, "A deliberately registered local source added one authorized gateway event; historical occurrences remain disconnected and preserved."
             )
-            assert j.state()["status"] == "escalated"
-            j.transition("awaiting_review")
+            # The case already awaits the manager's review: escalating the quick report tells the manager, and the
+            # lifecycle has no step back to escalated, so the case stays where it is.
             assert j.state()["status"] == "awaiting_review"
             final_path = snapshot(j)
             assert final_path != local_path and report(j, final_path)["state"] == "draft"

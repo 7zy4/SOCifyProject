@@ -203,7 +203,7 @@ def detection_job_view(job, case):
         can_retry=control
         and job["state"] in {"cancelled", "failed"}
         and job["attempts"] < 3
-        and case["status"] != "closed"
+        and case["status"] not in NO_NEW_WORK
         and has_permission(current_user(), "cases.update")
         and case["version"] == parameters["case_version"],
         scope_changed=case["version"] != parameters["case_version"] and job["state"] != "completed",
@@ -248,7 +248,7 @@ def queue_detection(case_id):
         case = _case_row(case_id)
         if not case:
             return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-        if case["version"] != data["version"] or case["status"] == "closed":
+        if case["version"] != data["version"] or case["status"] in NO_NEW_WORK:
             return error_response("CASE_VERSION_CONFLICT", "حدّث إصدار القضية أو أعد فتحها قبل التحليل", 409)
         if (
             get_db()

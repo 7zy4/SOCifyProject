@@ -35,7 +35,7 @@ window.SOCifyWorkspace = (() => {
             form.requestSubmit();
             return;
           }
-          const content = node("div", {class:"panel-body account-options"}, node("p", {class:"notice",text:t("بيئة تجربة معزولة | تبديل الحساب يمسح نطاق التحقيق")}));
+          const content = node("div", {class:"panel-body account-options"}, node("p", {class:"notice"}, metaLine([t("بيئة تجربة معزولة"), t("تبديل الحساب يمسح نطاق التحقيق")], "")));
           for (const user of data.items) content.append(button(metaLine([node("bdi", { "data-user-content": "true", text: user.name }), autopsyLabel(user.role)], ""), async () => {
             try { await api("/api/demo/switch", {method:"POST",body:{user_id:user.id}}); location.assign("/cases"); }
             catch (error) { handleError(error); }

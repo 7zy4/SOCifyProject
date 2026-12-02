@@ -105,7 +105,7 @@ ASSET_TYPE = {
     "security_appliance": ("جهاز أمني", "Security appliance"), "container": ("حاوية", "Container"), "cloud_asset": ("أصل سحابي", "Cloud asset"),
     "identity_provider": ("مزود الهوية", "Identity provider"), "email_gateway": ("بوابة البريد", "Email gateway"), "mobile_device": ("جهاز محمول", "Mobile device"),
     "storage": ("نظام تخزين", "Storage"), "virtual_machine": ("آلة افتراضية", "Virtual machine"), "industrial_device": ("جهاز صناعي", "Industrial device"),
-    "other": ("أخرى", "Other"), "unknown": ("غير معروف", "Unknown"),
+    "user_account": ("حساب مستخدم", "User account"), "other": ("أخرى", "Other"), "unknown": ("غير معروف", "Unknown"),
 }  # fmt: skip
 PHASE = {
     "acknowledgement": ("إقرار الاستلام", "Acknowledgement"), "detection": ("الرصد", "Detection"),
@@ -260,10 +260,10 @@ def document(payload: dict[str, Any]) -> list[dict[str, Any]]:
             for item in _records(payload, "indicator")
         ]
         columns = [
-            (pick(("القيمة", "Value")), 44),
+            (pick(("القيمة", "Value")), 40),
             (pick(("النوع", "Type")), 14),
             (pick(("التصنيف", "Classification")), 14),
-            (pick(("الثقة", "Confidence")), 10),
+            (pick(("الثقة", "Confidence")), 14),
             (pick(("المصدر", "Source")), 18),
         ]
         return table_or_empty(columns, rows, {0})
@@ -337,9 +337,9 @@ def document(payload: dict[str, Any]) -> list[dict[str, Any]]:
             if regulator is None or item.get("regulator") == regulator
         ]
         columns = [
-            (pick(("الخطوة", "Step")), 21),
-            (pick(("الجهة", "Regulator")), 11),
-            (pick(("الحالة", "Status")), 18),
+            (pick(("الخطوة", "Step")), 19),
+            (pick(("الجهة", "Regulator")), 15),
+            (pick(("الحالة", "Status")), 16),
             (pick(("الموعد", "Due")), 25),
             (pick(("أُنجز", "Done")), 25),
         ]

@@ -9,6 +9,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 from .autopsy_api import insert_record, manager
 from .autopsy_domain import canonical, custody, text_value
+from .case_states import NO_NEW_WORK
 from .cases import _case_row
 from .db import get_db, inserted_id, transaction
 from .file_names import attachment_disposition, evidence_filename
@@ -56,7 +57,7 @@ def sample_job_view(job, case):
         control
         and job["state"] in {"cancelled", "failed"}
         and job["attempts"] < 3
-        and case["status"] != "closed"
+        and case["status"] not in NO_NEW_WORK
         and has_permission(current_user(), "cases.update")
     )
     result["result_record_id"] = json.loads(job["result"] or "{}").get("record_id")
@@ -176,7 +177,8 @@ def queue_analysis(case_id: int, sample_id: int):
         case = _case_row(case_id)
         if not case:
             return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
-        if case["status"] == "closed":
+        # A closed, cancelled or false-positive case starts no analysis job (socify.case_states).
+        if case["status"] in NO_NEW_WORK:
             return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         sample = get_db().execute("SELECT id FROM autopsy_samples WHERE case_id = ? AND id = ?", (case_id, sample_id)).fetchone()
         if not sample:
@@ -416,7 +418,8 @@ def _retain_triage(case_id, sample_id, evidence_id, triage, duplicate_sample=Tru
 @autopsy_samples_api.post("/api/cases/<int:case_id>/quick-file-triage")
 @require_permission("evidence.add")
 def quick_file_triage(case_id: int):
-    from .autopsy_static_analysis import inspect_static_bytes
+    from .analysis_transport import AnalysisUnavailableError
+    from .autopsy_worker import compute_triage
 
     upload = request.files.get("file")
     try:
@@ -436,9 +439,12 @@ def quick_file_triage(case_id: int):
         if case["status"] == "closed":
             return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         pack = _triage_pack(case, raw_pack_id)
-        triage = inspect_static_bytes(original_name, content, upload.mimetype, yara_source=pack["source"] if pack else None)
+        # The upload is parsed in the isolated analysis process, never in the web process.
+        triage = compute_triage("file", content, original_name, upload.mimetype, pack["source"] if pack else None)
         if pack:
             triage["yara_pack"] = {key: pack[key] for key in ("id", "name", "version", "sha256")}
+    except (AnalysisUnavailableError, TimeoutError):
+        return error_response("ANALYSIS_UNAVAILABLE", "خدمة التحليل المعزول غير متاحة الآن. أعد المحاولة بعد قليل", 503)
     except LookupError as exc:
         return error_response("YARA_PACK_NOT_FOUND", public_error_message(exc, "حزمة قواعد الفحص غير متاحة"), 404)
     except ValueError as exc:
@@ -457,7 +463,8 @@ def quick_file_triage(case_id: int):
 @autopsy_samples_api.post("/api/cases/<int:case_id>/samples/<int:sample_id>/quick-triage")
 @require_permission("cases.update")
 def quick_triage_existing_sample(case_id: int, sample_id: int):
-    from .autopsy_static_analysis import inspect_static_bytes
+    from .analysis_transport import AnalysisUnavailableError
+    from .autopsy_worker import compute_triage
 
     case = _case_row(case_id)
     if not case:
@@ -497,7 +504,9 @@ def quick_triage_existing_sample(case_id: int, sample_id: int):
     )
     mime = json.loads(previous["payload"]).get("declared_mime") if previous else None
     try:
-        triage = inspect_static_bytes(original_name, content, mime, yara_source=pack["source"] if pack else None)
+        triage = compute_triage("file", content, original_name, mime, pack["source"] if pack else None)
+    except (AnalysisUnavailableError, TimeoutError):
+        return error_response("ANALYSIS_UNAVAILABLE", "خدمة التحليل المعزول غير متاحة الآن. أعد المحاولة بعد قليل", 503)
     except ValueError as exc:
         return error_response("INVALID_ANALYSIS", public_error_message(exc, "تعذر إكمال الفحص"), 422)
     if pack:

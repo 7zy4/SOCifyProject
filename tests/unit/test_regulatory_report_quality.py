@@ -180,7 +180,8 @@ def test_regulatory_html_is_tables_without_outline_or_forced_breaks(template):
     assert '<section class="report-verification">' in document and re.search(r"<code>SHA-256: [0-9a-f]{64}</code>", document)
     # A 64-character hash sits in the wide value column of the IoC table, left to right.
     if template == "nca_notification":
-        assert '<col style="width:44%">' in document
+        # The value column stays the widest; Confidence has room for its Arabic and English heading on one line.
+        assert '<col style="width:40%">' in document and '<col style="width:14%">' in document
         assert '<bdi dir="ltr">e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</bdi>' in document
     # Recorded times never break before their zone.
     assert 'class="report-time">2026-11-27 18:17 UTC</bdi>' in document or template == "sama_formal"

@@ -72,7 +72,7 @@ function autopsyEmailView(mail, watch = () => null) {
   if (mail.header_flags?.length) body.append(node("ul", { class: "email-findings" }, mail.header_flags.map(flag => node("li", {}, [autopsyBadge(flag.severity), " ", t(flags[flag.code] || flag.detail)]))));
   const headers = node("dl");
   for (const [key, value] of Object.entries(mail.headers || {})) if (value) headers.append(node("dt", { dir: "ltr", text: key }), node("dd", { "data-user-content": "true", text: value }));
-  body.append(node("details", {}, [node("summary", { text: t("رؤوس الرسالة") }), headers, node("p", { dir: "ltr", class: "cell-meta", text: `SHA-256: ${mail.sha256}` })]));
+  body.append(node("details", {}, [node("summary", { text: t("رؤوس الرسالة") }), headers, node("p", { class: "cell-meta" }, [node("bdi", { dir: "ltr", text: `SHA-256: ${mail.sha256}` })])]));
   body.append(node("h4", { text: t("نص الرسالة") }), node("pre", { class: "email-body", tabindex: 0, "data-user-content": "true", text: mail.body || t("لا يوجد نص متاح") }));
   if (mail.body_truncated) body.append(node("p", { class: "notice", text: t("النص المعروض مختصر؛ الأصل محفوظ في الحجر.") }));
   if (mail.urls?.length) body.append(node("details", {}, [node("summary", {}, metaLine([t("الروابط المرصودة"), String(mail.urls.length)], "")), node("ul", { class: "email-links" }, mail.urls.map(value => node("li", {}, [node("bdi", { dir: "ltr", "data-user-content": "true", text: value }), watch("url", value, "Retained email URL")])))]));

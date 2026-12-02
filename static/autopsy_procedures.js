@@ -183,7 +183,7 @@ window.SOCifyAutopsy.procedures = async (caseId) => {
   const [library, records, suggested] = await Promise.all([
     api("/api/autopsy/procedures"),
     api(`/api/cases/${caseId}/records?kind=playbook&limit=100`),
-    api(`/api/cases/${caseId}/procedures/recommendations`).catch(() => ({ items: [] })),
+    optional(api(`/api/cases/${caseId}/procedures/recommendations`), { items: [] }),
   ]);
   const body = node("div", { class: "panel-body" }, [linkedButton(SOCifyLocale.text("إدارة القوالب وإصداراتها"), "/playbooks")]);
   const published = library.items.filter((item) => item.state === "published");

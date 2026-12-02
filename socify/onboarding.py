@@ -13,7 +13,7 @@ from typing import Any
 from flask import Blueprint, jsonify, request
 
 from .audit import record_audit
-from .db import get_db, transaction
+from .db import database_is_busy, get_db, transaction
 from .security import current_user, error_response, login_required
 from .timeutils import iso_now, utc_now
 
@@ -84,8 +84,9 @@ def _context(workspace: int) -> dict[str, Any]:
 
 
 def checklist(user: dict[str, Any]) -> dict[str, Any]:
-    """The checklist as the case list shows it; visible is False for everyone except a manager who still needs it."""
-    if user.get("role") not in MANAGER_ROLES:
+    """The checklist as the case list shows it; visible is False for everyone except a manager who still needs it. A
+    linked MSSP account is not the client team's manager for this: setting the team up is the team's own work."""
+    if user.get("role") not in MANAGER_ROLES or user.get("delegate_of"):
         return {"visible": False}
     workspace, user_id = int(user["workspace_id"]), int(user["id"])
     marks = _marks(user_id, workspace)
@@ -95,16 +96,22 @@ def checklist(user: dict[str, Any]) -> dict[str, Any]:
     empty_team = not detected["first_case"]
     visible = DISMISSED not in marks and not complete and (empty_team or SHOWN in marks)
     if visible and SHOWN not in marks:
-        # Remember that this manager started the checklist, so it stays after the team's first case is created.
-        get_db().execute(
-            "INSERT OR IGNORE INTO onboarding_progress (user_id, workspace_id, item, completed_at) VALUES (?, ?, ?, ?)", (user_id, workspace, SHOWN, iso_now())
-        )
+        # Remember that this manager started the checklist, so it stays after the team's first case is created. Reading
+        # the checklist never fails on this note: a busy database leaves it for the next visit.
+        try:
+            get_db().execute(
+                "INSERT OR IGNORE INTO onboarding_progress (user_id, workspace_id, item, completed_at) VALUES (?, ?, ?, ?)",
+                (user_id, workspace, SHOWN, iso_now()),
+            )
+        except sqlite3.OperationalError as exc:
+            if not database_is_busy(exc):
+                raise
     return {"visible": visible, "items": items, "completed": sum(item["done"] for item in items), "total": len(items), **_context(workspace)}
 
 
 def _manager() -> dict[str, Any] | None:
     user = current_user()
-    return user if user is not None and user.get("role") in MANAGER_ROLES else None
+    return user if user is not None and user.get("role") in MANAGER_ROLES and not user.get("delegate_of") else None
 
 
 def _not_manager():

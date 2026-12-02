@@ -27,7 +27,7 @@ window.SOCifyEnrichment = (() => {
     if (result.provider === "abuseipdb") {
       return metaLine([SOCifyLocale.template`ثقة البلاغات ${number(summary.abuse_confidence)}% من ${number(summary.total_reports)} بلاغًا`, summary.country ? node("bdi", { dir: "ltr", text: summary.country }) : null, summary.isp ? node("bdi", { dir: "auto", text: summary.isp }) : null], "");
     }
-    if (result.provider === "threatfox") return SOCifyLocale.template`${number(summary.matches)} مؤشرًا مطابقًا: ${(summary.malware || []).join("، ") || "—"}`;
+    if (result.provider === "threatfox") return SOCifyLocale.template`${number(summary.matches)} مؤشرًا مطابقًا: ${(summary.malware || []).join(SOCifyLocale.text("، ")) || "—"}`;
     if (result.provider === "urlhaus") return SOCifyLocale.template`${number(summary.url_count)} رابطًا ضارًا على هذا المضيف، ${number(summary.online)} منها نشط`;
     if (result.provider === "malwarebazaar") return SOCifyLocale.template`عينة معروفة: ${summary.signature || "—"} (${summary.file_type || "—"})`;
     return "";
@@ -72,8 +72,9 @@ window.SOCifyEnrichment = (() => {
       if (text && quiet && !item.results.length) note = text;
       else if (text) rows.push([t("الاستخبارات المحلية"), text]);
       for (const result of item.results) {
+        const said = claim(result);
         rows.push([names[result.provider] || result.provider, node("span", { class: "enrichment-claim" }, [
-          typeof claim(result) === "string" ? node("span", { text: claim(result) }) : claim(result),
+          typeof said === "string" ? node("span", { text: said }) : said,
           result.completed_at ? timeNode(result.completed_at, { class: "cell-meta enrichment-time" }) : null,
         ].filter(Boolean))]);
       }
@@ -108,7 +109,7 @@ window.SOCifyEnrichment = (() => {
       let status;
       if (!data.egress_enabled) status = t("الإثراء الخارجي غير متاح لأن الإرسال الخارجي معطّل في الخادم. تظهر هنا الاستخبارات المحلية وكتالوج الثغرات.");
       else if (!data.providers.length) status = t("لم يفعّل مدير الأمن السيبراني مزود إثراء خارجيًا بعد.");
-      else status = metaLine([metaPair(t("المزودون"), data.providers.map((provider) => names[provider.name] || provider.name).join("، ")), SOCifyLocale.template`تبقى النتائج ${data.ttl_hours} ساعة`], "");
+      else status = metaLine([metaPair(t("المزودون"), data.providers.map((provider) => names[provider.name] || provider.name).join(SOCifyLocale.text("، "))), SOCifyLocale.template`تبقى النتائج ${data.ttl_hours} ساعة`], "");
       const parts = [node("p", { class: "panel-caption" }, status)];
       const any = data.items.some((item) => !item.skip_reason && item.type !== "cve");
       if (any && data.can_request && data.egress_enabled && data.providers.length) parts.push(node("div", { class: "action-row" }, button(t("إثراء كل المؤشرات"), () => request({ all: true }), "primary")));
@@ -137,14 +138,14 @@ window.SOCifyEnrichment = (() => {
         const form = node("form", { class: "form-grid" }, [
           node("fieldset", { class: "span-2 check-grid" }, [
             node("legend", { text: t("المزودون") }),
-            ...current.providers.map((provider, index) => field(metaLine([node("bdi", { dir: "auto", text: names[provider.name] || provider.name }), provider.types.map((type) => typeLabels[type]()).join("، ")], ""), boxes[index])),
+            ...current.providers.map((provider, index) => field(metaLine([node("bdi", { dir: "auto", text: names[provider.name] || provider.name }), provider.types.map((type) => typeLabels[type]()).join(SOCifyLocale.text("، "))], ""), boxes[index])),
           ]),
           field(t("النطاقات الداخلية التي لا تُرسل، نطاق في كل سطر"), domains, true),
           node("p", { class: "field-hint span-2" }, sentenceNodes(t("{0} بمفتاحك المرخص: الواجهة العامة لا تُستخدم في منتج أو خدمة تجارية. {1} و {2} و {3} تحتاج مفتاح {4}، والاستخدام التجاري قد يحتاج اشتراكًا."), ["VirusTotal", "ThreatFox", "URLhaus", "MalwareBazaar", "abuse.ch"].map((name) => node("bdi", { dir: "ltr", text: name })))),
           errors,
           current.can_manage ? node("div", { class: "action-row span-2" }, save) : null,
         ].filter(Boolean));
-        form.addEventListener("submit", async (event) => {
+        onSubmit(form, async (event) => {
           event.preventDefault();
           errors.hidden = true;
           save.disabled = true;

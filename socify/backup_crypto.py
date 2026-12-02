@@ -15,6 +15,7 @@ import hashlib
 import os
 import secrets
 import struct
+import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
@@ -118,28 +119,42 @@ def decrypt_stream(source: BinaryIO, destination: BinaryIO, secret: str, chunk_s
         index += 1
 
 
+def _private_new_file(path: Path):
+    """``path`` created for writing by this process alone, readable by its owner only (0600); never an existing file."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags, 0o600), "wb")
+
+
 def encrypt_file(source: str | Path, destination: str | Path, secret: str) -> int:
-    """Encrypt a file to destination through a temporary name, so a partial file never carries the final name."""
+    """Encrypt a file to destination through a temporary name, so a partial file never carries the final name. The
+    temporary file is this run's own (a unique name, owner-only), so a failure removes it and nothing another run made."""
     target = Path(destination)
-    partial = target.with_name(target.name + ".partial")
-    try:
-        with open(source, "rb") as plain, open(partial, "xb") as sealed:
-            total = encrypt_stream(plain, sealed, secret)
-            sealed.flush()
-            os.fsync(sealed.fileno())
-        os.replace(partial, target)
-        return total
-    finally:
-        partial.unlink(missing_ok=True)
+    # The source is opened first (a missing one creates nothing), and the descriptor is wrapped at once, so it is
+    # closed before the temporary file is removed on every path; Windows cannot remove a file that is still open.
+    with open(source, "rb") as plain:
+        descriptor, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".partial", dir=target.parent)
+        partial = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as sealed:
+                total = encrypt_stream(plain, sealed, secret)
+                sealed.flush()
+                os.fsync(sealed.fileno())
+            os.chmod(partial, 0o600)
+            os.replace(partial, target)
+            return total
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def decrypt_file(source: str | Path, destination: str | Path, secret: str) -> int:
-    """Decrypt to a new file; an existing destination is never overwritten, and a failed decryption leaves nothing behind."""
+    """Decrypt to a new owner-only file; an existing destination is never overwritten, and a failed decryption leaves
+    nothing behind."""
     target = Path(destination)
-    with open(source, "rb") as sealed, open(target, "xb") as plain:
+    with open(source, "rb") as sealed:
+        plain = _private_new_file(target)
         try:
-            return decrypt_stream(sealed, plain, secret)
-        except (BackupDecryptionError, OSError):
-            plain.close()
+            with plain:
+                return decrypt_stream(sealed, plain, secret)
+        except BaseException:
             target.unlink(missing_ok=True)
             raise

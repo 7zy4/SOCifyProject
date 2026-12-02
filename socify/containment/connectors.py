@@ -174,7 +174,7 @@ def configs(environment: dict[str, str] | None = None) -> dict[str, ConnectorCon
         common: dict[str, Any] = {
             "url": url.rstrip("/"),
             "cafile": value("CA_FILE", False) or None,
-            "internal": value("INTERNAL", False) in {"1", "true", "yes"},
+            "internal": value("INTERNAL", False).lower() in {"1", "true", "yes"},
         }
         if kind == "webhook":
             result[name] = ConnectorConfig(name, kind, secret=value("SECRET"), **common)
@@ -247,7 +247,7 @@ def _wazuh(config: ConnectorConfig, transport: Transport, request: dict[str, Any
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     host = request.get("host") or (request["target_value"] if request["target_type"] == "host" else None)
     if host:
-        status, body = transport("GET", f"{config.url}/agents?name={quote(host)}&select=id", headers, None)
+        status, body = transport("GET", f"{config.url}/agents?name={quote(host, safe='')}&select=id", headers, None)
         items = (_expect(status, body, {200}, "CONTAINMENT_LOOKUP_FAILED") or {}).get("data", {}).get("affected_items", [])
         if len(items) != 1:
             raise ConnectorFailure("CONTAINMENT_TARGET_NOT_FOUND" if not items else "CONTAINMENT_TARGET_AMBIGUOUS")
@@ -271,10 +271,10 @@ MS_INDICATOR_TYPES = {"ip": "IpAddress", "domain": "DomainName", "url": "Url", "
 
 
 def _ms_token(config: ConnectorConfig, transport: Transport, scope: str) -> dict[str, str]:
-    form = f"client_id={quote(config.client_id)}&client_secret={quote(config.client_secret)}&scope={quote(scope)}&grant_type=client_credentials"
+    form = f"client_id={quote(config.client_id, safe='')}&client_secret={quote(config.client_secret, safe='')}&scope={quote(scope, safe='')}&grant_type=client_credentials"
     status, body = transport(
         "POST",
-        f"https://login.microsoftonline.com/{quote(config.tenant)}/oauth2/v2.0/token",
+        f"https://login.microsoftonline.com/{quote(config.tenant, safe='')}/oauth2/v2.0/token",
         {"Content-Type": "application/x-www-form-urlencoded"},
         form.encode(),
     )

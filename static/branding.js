@@ -29,7 +29,7 @@ window.SOCifyBranding = (() => {
         field(t("الاسم على التقارير"), name), accentField, field(t("سطر الترويسة"), header), field(t("سطر التذييل"), footer), errors,
         current.can_manage ? node("div", { class: "action-row span-2" }, node("button", { type: "submit", class: "button primary", text: t("حفظ") })) : null,
       ].filter(Boolean));
-      form.addEventListener("submit", async (event) => {
+      onSubmit(form, async (event) => {
         event.preventDefault();
         errors.hidden = true;
         try {
@@ -49,7 +49,7 @@ window.SOCifyBranding = (() => {
           try { render(await api("/api/team/branding/logo", { method: "POST", body: upload })); } catch (error) { handleError(error); }
           finally { file.value = ""; }
         });
-        parts.push(node("p", { class: "field-hint", text: t("الشعار PNG حتى 200 KiB وأبعاده حتى 1200 × 600.") }), node("div", { class: "action-row" }, [
+        parts.push(node("p", { class: "field-hint", text: t("الشعار PNG حتى 200 KiB، عرضه حتى 1200 بكسل وارتفاعه حتى 600 بكسل.") }), node("div", { class: "action-row" }, [
           button(t("رفع الشعار"), () => file.click()), file,
           current.logo ? button(t("إزالة الشعار"), async () => { try { render(await api("/api/team/branding/logo", { method: "DELETE" })); } catch (error) { handleError(error); } }) : null,
         ].filter(Boolean)));

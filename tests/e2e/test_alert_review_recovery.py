@@ -11,7 +11,7 @@ from tests.e2e.browser_helpers import assert_accessible
 from tests.e2e.test_alert_review_feedback import fill_review, import_alert, open_review
 from tests.e2e.test_detection_workflow_journeys import open_detection
 
-ARTIFACTS = Path("artifacts/usability_campaign/ci-assessment-current/alert-review-independent/after")
+ARTIFACTS = Path("artifacts/e2e/alert-review-recovery")
 
 
 def capture(journey, name, language):

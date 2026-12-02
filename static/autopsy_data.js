@@ -202,7 +202,7 @@ async function autopsyLogsPanel(caseId) {
   const page = Math.max(1, Number(new URLSearchParams(window.location.search).get("page")) || 1);
   const selectedJob = new URLSearchParams(window.location.search).get("job_id") || "";
   const jobFilter = selectedJob ? `&job_id=${encodeURIComponent(selectedJob)}` : "";
-  const [data, imports, connectors] = await Promise.all([api(`/api/cases/${caseId}/logs?q=${encodeURIComponent(query)}&page=${page}${jobFilter}`), api(`/api/cases/${caseId}/imports`), api(`/api/cases/${caseId}/siem-connectors`).catch(() => ({ items: [] }))]);
+  const [data, imports, connectors] = await Promise.all([api(`/api/cases/${caseId}/logs?q=${encodeURIComponent(query)}&page=${page}${jobFilter}`), api(`/api/cases/${caseId}/imports`), optional(api(`/api/cases/${caseId}/siem-connectors`), { items: [] })]);
   const root = node("div", { class: "case-content" });
   const latest = imports.items[0];
   if (latest && ["completed", "completed_with_errors"].includes(latest.status)) {

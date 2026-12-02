@@ -72,8 +72,12 @@ def _report_run_properties(run, bold, arabic):
     run.font.complex_script = run.font.rtl = arabic
 
 
+# Arabic, Arabic Supplement, Arabic Extended-B and -A, and the presentation forms that copied text sometimes carries.
+ARABIC_SCRIPT = re.compile("[\u0600-\u06ff\u0750-\u077f\u0870-\u08ff\ufb50-\ufdff\ufe70-\ufefc]")
+
+
 def is_arabic(text: str) -> bool:
-    return any("\u0600" <= character <= "\u06ff" for character in text)
+    return ARABIC_SCRIPT.search(text) is not None
 
 
 @lru_cache(maxsize=16)
@@ -98,6 +102,10 @@ def run_properties_xml(bold: bool, arabic: bool, size: int | None = None) -> str
 
 
 def add_report_run(paragraph, text, bold=False):
+    # Imported log text may carry characters XML 1.0 cannot hold (python-docx refuses them) and Windows line ends,
+    # which a run would write as two breaks.
+    if text:
+        text = str(text).translate(XML_UNSAFE_TABLE).replace("\r\n", "\n")
     run = paragraph.add_run(text)
     run._r.insert(0, deepcopy(run_properties(bool(bold), is_arabic(text))))
     return run
@@ -109,7 +117,8 @@ W_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 # Characters XML 1.0 cannot carry are shown as \uXXXX, as display() shows bidi controls, instead of failing the render.
 # Tab, carriage return and line feed are valid XML and stay as they are (run_xml turns them into w:tab and w:br).
 XML_UNSAFE_TABLE = {code: f"\\u{code:04x}" for code in (*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0xFFFE, 0xFFFF)}
-RUN_BREAKS = re.compile(r"([\t\r\n])")
+# A Windows line ending (CR LF) is one break, not two.
+RUN_BREAKS = re.compile(r"(\r\n|[\t\r\n])")
 
 
 def xml_text(text: str) -> str:
@@ -127,7 +136,7 @@ def run_xml(text: str, bold: bool = False, size: int | None = None) -> str:
     for piece in RUN_BREAKS.split(text):
         if piece == "\t":
             content.append("<w:tab/>")
-        elif piece in ("\r", "\n"):
+        elif piece in ("\r\n", "\r", "\n"):
             content.append("<w:br/>")
         elif piece:
             preserve = ' xml:space="preserve"' if piece.strip() != piece else ""

@@ -4,14 +4,19 @@
 // never pass through a DOM text translator.
 (() => {
   const storageKey = "socify-interface-language";
+  // The choice is kept in browser storage and in a year-long cookie the server also reads; where storage is refused (a
+  // private window, a blocked site) the cookie alone carries it, so the language switch still works there.
+  const remember = (value) => { document.cookie = `socify-language=${value}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`; };
   let language = (navigator.language || "ar").toLowerCase().startsWith("ar") ? "ar" : "en";
+  const cookie = /(?:^|;\s*)socify-language=(ar|en)(?:;|$)/.exec(document.cookie);
+  if (cookie) language = cookie[1];
   try {
     const saved = localStorage.getItem(storageKey);
     if (saved === "ar" || saved === "en") language = saved;
-  } catch (_) { /* Browser storage may be restricted. */ }
+  } catch (_) { /* Browser storage may be restricted; the cookie above stands in for it. */ }
   document.documentElement.lang = language;
   document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
-  document.cookie = `socify-language=${language}; Path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+  remember(language);
   const english = {
   "عدد الأصول الموثقة": "Documented assets",
   "الملاحظات المستبعدة من تحديد أقدم نشاط": "Observations excluded from earliest activity",
@@ -26,6 +31,8 @@
   "تعذر حل اسم المضيف": "The source hostname could not be resolved",
   "عنوان المضيف محجوب بواسطة سياسة الشبكة": "The source address is blocked by network policy",
   "تعذر سحب السجلات من المصدر؛ تحقق من الاتصال والصلاحيات": "Could not retrieve source logs; check the connection and access permissions",
+  "تعذر فك اعتماد المصدر بالمفتاح الحالي؛ أعد إدخاله": "The source credential cannot be read with the current key; enter it again",
+  "تعذر قراءة الحمولة الأصلية بالمفتاح الحالي": "The original payload cannot be read with the current key",
   "رابط المصدر يعيد التوجيه؛ حدّثه إلى الرابط المباشر": "The source redirects; update it to the direct address",
   "المصدر يقيّد معدل الطلبات؛ أعد المحاولة لاحقًا": "The source is limiting requests; try again later",
   "التحقق من الدليل الأساسي": "Validate primary evidence",
@@ -384,7 +391,7 @@
   "الخط الزمني والتعليقات": "Timeline and notes",
   "الفرضيات والأدلة": "Hypotheses and evidence",
   "أقدم نقطة اختراق مثبتة وحدود الاستنتاج": "Earliest evidenced foothold and limitations",
-  "الأسباب الجذرية و5 Whys": "Root causes and 5 Whys",
+  "الأسباب الجذرية وتحليل لماذا الخمس": "Root causes and 5 Whys",
   "كتيبات الاستجابة ونتائج الخطوات": "Response playbooks and step outcomes",
   "الاستجابة والاحتواء والتحقق": "Response, containment and verification",
   "سجل التصعيد والاستلام والاستجابة": "Escalation, acknowledgement and response log",
@@ -568,7 +575,7 @@
   "الخطورة والحالة": "Severity and status",
   "إجمالي السجلات المفحوصة": "Reviewed logs",
   "التنبيهات وتطابقات المراقبة": "Alerts and watchlist matches",
-  "وقت التوليد (UTC)": "Generated at (UTC)",
+  "وقت التوليد": "Generated at",
   "تطابق مراقبة": "watchlist matches",
   "محور التقييم": "Assessment",
   "النتيجة المعتمدة": "Recorded decision",
@@ -737,13 +744,13 @@
   "تظهر على غلاف كل تقرير يصدره الفريق وفي تذييله. للعميل في الخدمة المدارة هويته الخاصة.": "Shown on the cover and footer of every report this team issues. A managed-service client keeps its own identity.",
   "شعار الفريق": "Team logo",
   "لا يوجد شعار": "No logo",
-  "الشعار PNG حتى 200 KiB وأبعاده حتى 1200 × 600.": "The logo is a PNG up to 200 KiB and 1200 × 600.",
+  "الشعار PNG حتى 200 KiB، عرضه حتى 1200 بكسل وارتفاعه حتى 600 بكسل.": "The logo is a PNG up to 200 KiB, at most 1200 pixels wide and 600 pixels high.",
   "رفع الشعار": "Upload logo",
   "إزالة الشعار": "Remove logo",
   "هوية التقارير": "Report identity",
   "هوية التقارير لمدير الأمن السيبراني": "Report identity is for the Cybersecurity Manager.",
   "الاسم حتى 80 محرفًا، واللون بصيغة #RRGGBB، والترويسة والتذييل حتى 200 محرف": "The name is up to 80 characters, the colour #RRGGBB, and the header and footer up to 200 characters.",
-  "الشعار ملف PNG حتى 200 KiB وأبعاده حتى 1200 × 600": "The logo must be a PNG up to 200 KiB and 1200 × 600.",
+  "الشعار ملف PNG حتى 200 KiB، عرضه حتى 1200 بكسل وارتفاعه حتى 600 بكسل": "The logo must be a PNG up to 200 KiB, at most 1200 pixels wide and 600 pixels high.",
   "العملاء": "Clients",
   "أنت تعمل لدى هذا العميل الآن": "You are working for this client now",
   "إلغاء الصلاحية": "Revoke access",
@@ -1493,6 +1500,13 @@
   "اسم القضية بالعربية": "Case name in Arabic",
   "اسم القضية بالإنجليزية": "Case name in English",
   "اسم القضية بالإنجليزية من 3 إلى 255 محرفًا": "The English case name must be 3 to 255 characters",
+  "اسم القضية غير صالح": "The case name is not valid",
+  "اسم القضية بالإنجليزية غير صالح": "The English case name is not valid",
+  "وصف القضية غير صالح": "The case description is not valid",
+  "الفريق غير صالح": "The team is not valid",
+  "دعوة مدير: أدخل كلمة مرورك للمتابعة": "Inviting a manager: enter your password to continue",
+  "الأولوية غير صالحة": "The priority is not valid",
+  "حقل القضية غير صالح": "A case field is not valid",
   "المراجعة": "Review",
   "التقرير": "Report",
   "التقارير والمراجعة": "Reports and review",
@@ -1877,7 +1891,6 @@
   "رقم القضية": "Case number",
   "التحليل": "Analysis",
   "المستخدم": "User",
-  "الحساب": "Account",
   "المستخدمون": "Users",
   "التاريخ": "Date",
   "تاريخي": "Historical",
@@ -2144,7 +2157,6 @@
   "قياسات مراحل الاستجابة": "Response-stage metrics",
   "المقياس": "Metric",
   "أول استجابة": "First response",
-  "إقرار الاستلام": "Acknowledgement",
   "قياس الاستجابة": "Response measurement",
   "نهاية الفترة تسبق بدايتها؛ لم تُحسب المدة.": "The end precedes the start; the duration was not measured.",
   "وقت مستقبلي؛ لا يدخل القياسات المؤكدة.": "A future time is excluded from confirmed measurements.",
@@ -2261,7 +2273,8 @@
   "نطاق التحقيق": "Investigation scope",
   "القضية النشطة": "Active case",
   "لم تُحدد قضية بعد": "No case selected",
-  "بيئة تجربة معزولة | تبديل الحساب يمسح نطاق التحقيق": "Isolated demo | switching accounts clears the investigation scope",
+  "بيئة تجربة معزولة": "Isolated demo",
+  "تبديل الحساب يمسح نطاق التحقيق": "Switching accounts clears the investigation scope",
   "تبديل الحساب": "Switch account",
   "طلب القضية": "Case request",
   "اعتماد القضية": "Approve case",
@@ -2817,6 +2830,22 @@
   "المورد المطلوب غير موجود": "The requested resource was not found",
   "طريقة الطلب غير مسموحة لهذا المورد": "This request method is not allowed for this resource",
   "حجم الطلب يتجاوز الحد المسموح": "The request exceeds the allowed size",
+  "أعد فتح القضية قبل تعديلها": "Reopen the case before changing it",
+  "سحب جميع رموز الحساب": "Revoke all of an account's tokens",
+  "الرموز": "Tokens",
+  "مهمة قضية": "Case task",
+  "أدخل المهلة بالساعات وساعات العمل أرقامًا صحيحة ضمن حدودها": "Enter the deadlines in hours and the working hours as numbers within their limits",
+  "وقت الفرز اليدوي عدد صحيح من 1 إلى 480 دقيقة": "Manual triage time is a whole number from 1 to 480 minutes",
+  "حقول المؤشر يجب أن تكون نصًا": "Indicator fields must be text",
+  "إيقاف مؤشرات قائمة المراقبة وتفعيلها لمدير الاستخبارات": "Switching watchlist indicators off or on is for the intelligence manager",
+  "فحص القضية مقابل قائمة المراقبة": "Case scanned against the watchlist",
+  "مراجعة المهمة للمدير أو المراجع": "Reviewing a task is for a manager or reviewer",
+  "مراجعة المهمة وإعادة فتحها للمدير": "Reviewing or reopening an assigned task is for a manager",
+  "خدمة التحليل المعزول غير متاحة الآن. أعد المحاولة بعد قليل": "The isolated analysis service is unavailable right now. Try again shortly",
+  "لا يمكن إزالة آخر مسؤول نظام في الفريق": "You cannot remove the team's last system administrator",
+  "أوقف مصادقتك من صفحة ملفك بكلمة المرور ورمز المصادقة": "Turn off your own MFA from your profile with your password and an MFA code",
+  "منح دور مدير لدى العميل: أدخل كلمة مرورك للمتابعة": "Granting a manager role in the client: enter your password to continue",
+  "الخدمة غير متاحة الآن. أعد المحاولة بعد قليل": "The service is unavailable right now. Try again shortly",
   "قيمة رقمية تتجاوز النطاق المسموح": "A numeric value exceeds the allowed range",
   "عمق البيانات أو عدد عناصرها يتجاوز الحد المسموح": "The data depth or number of items exceeds the allowed limit",
   "استخدم أعدادًا منتهية ومعرفات ضمن نطاق الأعداد الصحيحة المسموح": "Use finite numbers and identifiers within the allowed integer range",
@@ -3153,6 +3182,8 @@
   "المسار": "Path",
   "بصمة السياسة": "Policy SHA-256",
   "الوصول السابق": "Previous access",
+  "الخطورة السابقة": "Previous severity",
+  "إعادة التفعيل": "Reactivated",
   "فريق المزود": "Provider team",
   "منقح": "Redacted",
   "الجهات التنظيمية": "Regulators",
@@ -3427,6 +3458,7 @@
     INVALID_EMAIL_REVIEW: "Start email inspection from a quarantined message in its case.",
     INVALID_EMAIL_FILE: "Provide a valid EML message within the 2 MiB, MIME-part and attachment limits.",
     SAMPLE_INTEGRITY_FAILED: "The retained sample failed its integrity check. Ask your case manager to review the original.",
+    SOURCE_CASE_MISMATCH: "This source is bound to one case and pulls into that case only.",
 
     INVALID_CREDENTIALS: "Email or password is incorrect.", INVALID_MFA_CODE: "The MFA or recovery code is invalid or already used.",
     INVALID_DISPLAY_NAME: "Enter display names of up to 100 characters without control characters.",
@@ -3470,7 +3502,8 @@
         const trimmed = original.trim();
         if (trimmed) {
           const translated = item.parentElement.tagName === "TITLE" ? trimmed.split(" | ").map(text).join(" | ") : text(trimmed);
-          item.textContent = original.replace(trimmed, translated);
+          // A function replacement: a translation containing $& or $1 is inserted as written, not as a pattern.
+          item.textContent = original.replace(trimmed, () => translated);
         }
       }
     }
@@ -3486,7 +3519,8 @@
       toggle.addEventListener("click", () => {
         if (window.SOCifyDrafts && !SOCifyDrafts.confirmDiscard()) return;
         const next = language === "ar" ? "en" : "ar";
-        try { localStorage.setItem(storageKey, next); } catch (_) { return; }
+        try { localStorage.setItem(storageKey, next); } catch (_) { /* The cookie records the choice on its own. */ }
+        remember(next);
         window.location.reload();
       });
     }

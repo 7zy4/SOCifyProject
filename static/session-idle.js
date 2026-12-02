@@ -12,6 +12,9 @@ window.SOCifySessionIdle = (() => {
   let warningTimer = null;
   let endTimer = null;
   let dialog = null;
+  // Each activity starts a new generation: a check still waiting for the server when the person acts again does not
+  // replace the timer that activity set.
+  let generation = 0;
 
   function schedule() {
     clearTimeout(warningTimer);
@@ -21,19 +24,24 @@ window.SOCifySessionIdle = (() => {
   }
 
   function activity() {
+    generation += 1;
     last = Date.now();
     dialog?.close();
     schedule();
   }
 
   async function check() {
+    const started = generation;
     // Ask whether the server has ended the session, without counting the question as activity.
     // On 401 api() sends the person to sign in again, or offers to keep an unsaved draft.
+    // A transient failure (a dropped connection, a busy server) asks again shortly instead of leaving the page unwatched.
     try {
       await api("/api/auth/me", { background: true });
-      endTimer = setTimeout(check, 30_000);
-    } catch (_) {
-      dialog?.close();
+      if (started === generation) endTimer = setTimeout(check, 30_000);
+    } catch (error) {
+      if (error?.status === 401) { dialog?.close(); return; }
+      console.warn("SESSION_IDLE_CHECK_FAILED", error?.status || "", error?.message || "");
+      if (started === generation) endTimer = setTimeout(check, 15_000);
     }
   }
 
@@ -68,6 +76,8 @@ window.SOCifySessionIdle = (() => {
     stay.focus();
   }
 
+  // A session renewed elsewhere (a sign-in again from the expiry prompt) starts the idle clock afresh.
+  document.addEventListener("socify:session-renewed", activity);
   schedule();
   return Object.freeze({ activity });
 })();

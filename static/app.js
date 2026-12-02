@@ -206,6 +206,7 @@ const auditLabels = {
   "leave": "مغادرة فريق العميل",
   "review": "مراجعة",
   "revoke": "سحب",
+  "revoke_all": "سحب جميع رموز الحساب",
   "role_change": "تغيير الدور",
   "rotate_key": "تجديد مفتاح المصدر",
   "selection_changed": "تحديد نطاق التحقيق",
@@ -303,6 +304,7 @@ const auditLabels = {
   "case_evidence": "دليل",
   "case_import": "استيراد للقضية",
   "case_note": "ملاحظة قضية",
+  "case_task": "مهمة قضية",
   "case_report": "تقرير",
   "case_technique_annotation": "توثيق تقنية",
   "compliance_catalog": "كتالوج امتثال",
@@ -332,6 +334,7 @@ const auditLabels = {
   "threat_feed": "موجز استخبارات تهديد",
   "user": "عضو",
   "watchlist": "قائمة المراقبة",
+  "watchlist_scan": "فحص القضية مقابل قائمة المراقبة",
   "workspace": "مساحة العمل",
   "yara_pack": "حزمة YARA",
   "success": "نجاح",
@@ -432,9 +435,11 @@ const auditLabels = {
   "policy_sha256": "بصمة السياسة",
   "previous": "السابق",
   "previous_access": "الوصول السابق",
+  "previous_severity": "الخطورة السابقة",
   "profile": "سياسة المشاركة",
   "provider_workspace_id": "فريق المزود",
   "providers": "المزودون",
+  "reactivated": "إعادة التفعيل",
   "reason": "السبب",
   "record_id": "السجل",
   "redacted": "منقح",
@@ -473,6 +478,7 @@ const auditLabels = {
   "technique_id": "التقنية",
   "template": "القالب",
   "to": "إلى",
+  "tokens": "الرموز",
   "type": "النوع",
   "urgency": "الإلحاح",
   "user_id": "العضو",
@@ -542,6 +548,8 @@ function recoverSession({ idle = false } = {}) {
       state.permissions = new Set(identity.permissions);
       state.user = identity.user;
       dialog.close();
+      // Background checks that stopped when the session ended (the notification count) start again.
+      document.dispatchEvent(new CustomEvent("socify:session-renewed"));
     } catch (error) {
       errors.textContent = error instanceof TypeError ? SOCifyLocale.text("تعذر الاتصال. أعد المحاولة.") : error.message;
       errors.hidden = false;
@@ -597,7 +605,9 @@ async function api(path, options = {}) {
   if (response.status === 401) {
     const ended = await response.json().catch(() => null);
     recoverSession({ idle: ended?.error?.details?.reason === "idle" });
-    throw new Error(SOCifyLocale.text("انتهت الجلسة"));
+    const error = new Error(SOCifyLocale.text("انتهت الجلسة"));
+    error.status = 401;
+    throw error;
   }
   if (!background) window.SOCifySessionIdle?.activity();
   let payload = null;
@@ -633,9 +643,8 @@ function trackNavigationOverflow() {
 }
 
 function setHeading(section) {
-  const [title, kicker] = titles[section] || titles.dashboard;
+  const [title] = titles[section] || titles.dashboard;
   document.getElementById("section-title").textContent = title;
-  document.getElementById("section-kicker").textContent = kicker;
   document.title = `${title} | SOCify`;
   document.querySelectorAll("#primary-nav a").forEach((link) => {
     const active = link.dataset.section === section || (section === "case" && link.dataset.section === "cases");
@@ -656,9 +665,10 @@ function finish(content) {
   document.dispatchEvent(new CustomEvent("socify:workspace-ready"));
 }
 
-// Callers pass a page description as the second argument; the header shows only the title and actions.
+// Callers pass a page description as the second argument; the header shows only the title and actions. The title is the
+// page's one <h1>: the narrow-screen top bar repeats it visually only (aria-hidden), so it is never announced twice.
 function pageHead(title, _description, actions = []) {
-  return node("div", { class: "workspace-head" }, [node("div", {}, [node("h2", { text: title })]), node("div", { class: "action-row" }, actions)]);
+  return node("div", { class: "workspace-head" }, [node("div", {}, [node("h1", { text: title })]), node("div", { class: "action-row" }, actions)]);
 }
 
 function emptyState(title, description, actions = []) {
@@ -697,7 +707,7 @@ function labelled(attributes, label) {
 }
 
 function panel(title, content, wide = false, extra = null) {
-  return node("section", { class: `panel${wide ? " wide" : ""}` }, [node("header", { class: "panel-head" }, [node("h3", ...labelled({}, title)), extra]), content]);
+  return node("section", { class: `panel${wide ? " wide" : ""}` }, [node("header", { class: "panel-head" }, [node("h2", ...labelled({}, title)), extra]), content]);
 }
 
 function stackedTable(columns, rows) {
@@ -733,8 +743,37 @@ function metric(label, value, style = "", detail = SOCifyLocale.text("من قا�
   return node("article", { class: `metric ${style}` }, [node("span", { text: label }), node("strong", { text: Number(value || 0).toLocaleString(SOCifyLocale.locale) }), node("small", { text: detail })]);
 }
 
+// Every action button runs one action at a time: a second click while the first is still running is ignored, and a
+// failure the action did not handle itself (a thrown error or a rejected promise) is shown instead of being lost.
 function button(label, handler, style = "ghost") {
-  return node("button", ...labelled({ type: "button", class: `button ${style}`, onclick: handler }, label));
+  const element = node("button", ...labelled({ type: "button", class: `button ${style}` }, label));
+  if (handler) element.addEventListener("click", (event) => {
+    if (element.getAttribute("aria-busy") === "true") return;
+    let result;
+    try { result = handler(event); } catch (error) { handleError(error); return; }
+    if (!result || typeof result.then !== "function") return;
+    element.setAttribute("aria-busy", "true");
+    Promise.resolve(result).catch(handleError).finally(() => element.removeAttribute("aria-busy"));
+  });
+  return element;
+}
+
+// The same rule for a hand-built form: its submit buttons are disabled until the handler settles, a second submission
+// meanwhile is ignored, and a failure the handler did not catch is shown.
+function onSubmit(form, handler) {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (form.getAttribute("aria-busy") === "true") return;
+    const controls = [...form.querySelectorAll('button[type="submit"], button:not([type])')].filter((control) => !control.disabled);
+    form.setAttribute("aria-busy", "true");
+    controls.forEach((control) => { control.disabled = true; });
+    try { await handler(event); }
+    catch (error) { handleError(error); }
+    finally {
+      form.removeAttribute("aria-busy");
+      controls.forEach((control) => { control.disabled = false; });
+    }
+  });
 }
 
 function linkedButton(label, href, style = "ghost") {
@@ -805,7 +844,7 @@ async function renderAudit() {
     {label:t("العملية"),value:row => label(row.action)},
     {label:t("المورد"),value:row => node("div", {class:"cell-title"}, [node("strong", {text:row.resource_title || label(row.resource_type)}),node("bdi", {dir:"ltr",class:"cell-meta",text:row.resource_reference || (row.resource_id ? `#${row.resource_id}` : "—")})])},
     {label:t("النتيجة"),value:row => node("span", {class:`badge ${String(row.result).replace(/[^a-z_]/g, "")}`,text:label(row.result)})},
-    {label:t("التفاصيل"),value:row => node("details", {class:"audit-entry-details"}, [node("summary", {text:t("تفاصيل العملية")}),node("dl", {}, [node("dt", {text:t("معرف التتبع")}),node("dd", {}, node("bdi", {text:row.correlation_id}))]),...(Object.keys(row.details).length ? [detailValue(row.details)] : [])])}
+    {label:t("التفاصيل"),value:row => node("details", {class:"audit-entry-details"}, [node("summary", {text:t("تفاصيل العملية")}),node("dl", {}, [node("dt", {text:t("معرف التتبع")}),node("dd", {}, node("bdi", {text:row.correlation_id}))]),...(row.details && typeof row.details === "object" && Object.keys(row.details).length ? [detailValue(row.details)] : [])])}
   ];
   const pages = node("div", {class:"action-row pagination"}, node("p", {role:"status"}, metaLine([SOCifyLocale.template`${data.total} عملية`, SOCifyLocale.template`الصفحة ${page}`], "")));
   if (page > 1) pages.append(button(t("السابق"), () => navigate(applied,page - 1)));
@@ -833,6 +872,16 @@ function handleError(error) {
   console.error(error.code || error.name, error.status || "", error.message);
 }
 
+// A secondary request whose failure must not block the page it decorates: its fallback stands in, and the failure is
+// still reported. A refusal for this role (403) or an absent feature (404) is an expected empty answer and only logged.
+function optional(request, fallback) {
+  return request.catch((error) => {
+    if (error?.name === "AbortError" || [403, 404].includes(error?.status)) console.warn(error.code || error.name, error.status || "", error.message);
+    else handleError(error);
+    return fallback;
+  });
+}
+
 async function initialize() {
   trackNavigationOverflow();
   const me = await api("/api/auth/me");
@@ -855,10 +904,6 @@ const navigationCompact = window.matchMedia(document.body.classList.contains("au
 navigationSidebar.inert = navigationCompact.matches;
 const navigationShade = node("div", { class: "navigation-shade", hidden: true, "aria-hidden": "true" });
 document.body.append(navigationShade);
-const navigationHeader = document.querySelector(".topbar");
-new ResizeObserver(() => {
-  document.documentElement.style.setProperty("--navigation-top", `${navigationHeader.getBoundingClientRect().bottom}px`);
-}).observe(navigationHeader);
 const navigationWorkspace = document.getElementById("workspace");
 // One place sets the drawer's state. Below the compact breakpoint the open drawer is modal: the page behind the shade
 // takes no focus, click or screen-reader browsing until it closes; on a wide screen nothing is ever inert.
@@ -889,9 +934,11 @@ navigationCompact.addEventListener("change", () => {
   closeNavigation();
   if (navigationCompact.matches && focused) menu.focus();
 });
+// Focus moving elsewhere closes whichever of the two is open; with both closed, a focus change touches nothing.
 document.addEventListener("focusin", event => {
-  if (!event.target.closest(".sidebar, #menu-toggle")) closeNavigation();
-  if (!event.target.closest(".account-menu")) document.querySelector(".account-menu")?.removeAttribute("open");
+  if (navigationSidebar.classList.contains("open") && !event.target.closest(".sidebar, #menu-toggle")) closeNavigation();
+  const accountMenu = document.querySelector(".account-menu[open]");
+  if (accountMenu && !event.target.closest(".account-menu")) accountMenu.removeAttribute("open");
 });
 // Escape closes the innermost layer first: the account menu, then the navigation drawer around it.
 document.addEventListener("keydown", (event) => {

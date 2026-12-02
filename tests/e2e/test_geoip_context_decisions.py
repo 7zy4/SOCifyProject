@@ -17,7 +17,7 @@ from tests.e2e.test_followup_handoff_journeys import manager_case
 from tests.e2e.test_investigation_link_journeys import choose, records
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/geoip-context-decisions")
+ARTIFACTS = Path("artifacts/e2e/geoip-context")
 SUBJECT = "192.0.2.45"
 CONTROL = "198.51.100.72"
 SOURCES = (

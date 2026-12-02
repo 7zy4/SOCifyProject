@@ -32,7 +32,7 @@ from tests.e2e.test_rule_authoring_journeys import TITLE, attach, check, publish
 from tests.e2e.test_watchlist_intelligence_journeys import IP, inspect_enrichment, observable
 from tests.e2e.test_watchlist_intelligence_journeys import upload as upload_indicator
 
-ARTIFACTS = Path("artifacts/usability_campaign/followup-decisions")
+ARTIFACTS = Path("artifacts/e2e/followup")
 FILES = (
     "socify/auth.py",
     "socify/teams.py",
@@ -55,7 +55,10 @@ SCENARIOS = {
         "goal": "Renew an expired invitation, join the intended team and save the first permitted case action.",
         "decision_hypothesis": "An expired invitation needs a new manager-issued credential, not a new workspace or broader role.",
         "novelty": "Prior invite_join is an ordinary join; invite_email_recovery changes the email. This crosses invitation expiry and uses a newly issued credential before completing case work.",
-        "nearest": ["artifacts/usability_campaign/security_journeys.py:invite_join", "artifacts/usability_campaign/team_journeys.py:invite_email_recovery"],
+        "nearest": [
+            "tests/integration/test_teams.py:test_expired_invitation_and_malformed_management_payloads",
+            "tests/e2e/test_invitation_recovery.py:test_invitee_can_correct_an_email_without_reopening_the_invitation",
+        ],
     },
     "AFTER-38": {
         "goal": "Revise an assessment when an active source's indicator expires, then use a genuinely valid update.",

@@ -21,6 +21,7 @@ from datetime import timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from flask import Blueprint, jsonify, request
 
@@ -29,7 +30,7 @@ from .case_states import NO_NEW_WORK, SQL_NO_NEW_WORK
 from .db import get_db, transaction
 from .security import actor_id, current_user, error_response, has_permission, require_permission, workspace_id
 from .timeutils import iso_now, parse_timestamp, utc_now
-from .validation import ValidationError
+from .validation import BIDI_CONTROL_CHARS, BIDI_CONTROLS, ValidationError
 
 compliance_api = Blueprint("compliance", __name__)
 
@@ -132,6 +133,11 @@ def migrate(connection: sqlite3.Connection) -> None:
 # Catalogues --------------------------------------------------------------------------------------------------------
 
 
+# Control characters other than tab and line feed, and the bidi controls that can reorder a requirement's text in the
+# report; a catalogue is reference text, so neither has a place in it.
+CATALOG_CONTROLS = re.compile(f"[\x00-\x08\x0b-\x1f\x7f{BIDI_CONTROL_CHARS}]")
+
+
 def _text_pair(value: Any, limit: int, required: bool = True) -> dict[str, str]:
     if not isinstance(value, dict) or set(value) - {"ar", "en"}:
         raise ValidationError("نص عربي وإنجليزي مطلوب")
@@ -140,19 +146,31 @@ def _text_pair(value: Any, limit: int, required: bool = True) -> dict[str, str]:
         item = value.get(language, "")
         if not isinstance(item, str) or len(item) > limit or (required and not item.strip()):
             raise ValidationError("نص عربي وإنجليزي مطلوب")
+        if CATALOG_CONTROLS.search(item):
+            raise ValidationError("النص يحتوي محارف تحكم غير مسموحة")
         pair[language] = item.strip()
     return pair
 
 
 def _label(value: Any, limit: int, message: str) -> str:
     """A required one-line label (authority, code): text, not blank, within ``limit``; never truncated silently."""
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit or "\n" in value:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit or "\n" in value or CATALOG_CONTROLS.search(value):
         raise ValidationError(message)
     return value.strip()
 
 
 def _https(value: Any) -> bool:
-    return isinstance(value, str) and value.startswith("https://") and len(value) <= 500
+    """A public reference link: https, a host, no credentials, and no spaces or control characters to hide the target."""
+    if not isinstance(value, str) or not value.startswith("https://") or len(value) > 500:
+        return False
+    if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value) or BIDI_CONTROLS.search(value):
+        return False
+    try:
+        parts = urlsplit(value)
+        _ = parts.port
+    except ValueError:
+        return False
+    return bool(parts.hostname) and parts.username is None and parts.password is None
 
 
 def _source(source: Any) -> dict[str, Any]:
@@ -546,6 +564,12 @@ def update_case_compliance(case_id: int):
     if not isinstance(data, dict) or set(data) - allowed or type(data.get("version")) is not int:
         return error_response("INVALID_CASE_COMPLIANCE", "حدد الإصدار والحقول المسموحة فقط", 422)
     with transaction():
+        # Read again where the record is written: a case closed or archived a moment ago is not changed.
+        case = _case(case_id)
+        if case is None:
+            return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+        if case["status"] in NO_NEW_WORK:
+            return error_response("CASE_CLOSED", "القضية مغلقة", 409)
         state: Any = _ensure(case)
         if state["version"] != data["version"]:
             return error_response("RECORD_VERSION_CONFLICT", "تغيرت بيانات الامتثال؛ حدّث الصفحة", 409)
@@ -646,6 +670,10 @@ def record_gate(case_id: int):
         return error_response("INVALID_REGULATORY_GATE", error.public_message if isinstance(error, ValidationError) else "وقت غير صالح", 422)
     occurred = moment.isoformat().replace("+00:00", "Z")
     with transaction():
+        # Read again where the gate is written: a case archived or moved out of reach meanwhile records nothing.
+        case = _case(case_id)
+        if case is None:
+            return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
         state = _ensure(case)
         if spec["regulator"] not in json.loads(state["regulators"]):
             return error_response("REGULATOR_NOT_APPLIED", "هذه الجهة التنظيمية غير مطبقة على القضية", 409)

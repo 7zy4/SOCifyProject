@@ -4,6 +4,34 @@ x-runtime-build: &runtime-build
   context: .
   target: runtime
 
+# Settings from .env that the web service and the case workers read the same way (docs/operations.md lists each one).
+# Unset or empty means the documented default, so ${NAME:-} never changes behaviour on its own.
+x-case-policy: &case-policy
+  SOCIFY_REQUIRE_CASE_APPROVAL: ${SOCIFY_REQUIRE_CASE_APPROVAL:-}
+  SOCIFY_REQUIRE_INVESTIGATION_SELECTION: ${SOCIFY_REQUIRE_INVESTIGATION_SELECTION:-}
+  SOCIFY_MAX_UPLOAD_BYTES: ${SOCIFY_MAX_UPLOAD_BYTES:-}
+  SOCIFY_MAX_IMPORT_ROWS: ${SOCIFY_MAX_IMPORT_ROWS:-}
+  SOCIFY_MAX_PENDING_IMPORT_JOBS: ${SOCIFY_MAX_PENDING_IMPORT_JOBS:-}
+  SOCIFY_IMPORT_INLINE_EXECUTION: ${SOCIFY_IMPORT_INLINE_EXECUTION:-0}
+  SOCIFY_INTAKE_GROUP_SECONDS: ${SOCIFY_INTAKE_GROUP_SECONDS:-}
+
+# Sessions, sign-in limits, source names and the web server's processes: the web service only.
+x-web-settings: &web-settings
+  SOCIFY_SESSION_SECONDS: ${SOCIFY_SESSION_SECONDS:-}
+  SOCIFY_SESSION_IDLE_SECONDS: ${SOCIFY_SESSION_IDLE_SECONDS:-}
+  SOCIFY_LOGIN_ATTEMPTS: ${SOCIFY_LOGIN_ATTEMPTS:-}
+  SOCIFY_LOGIN_IP_ATTEMPTS: ${SOCIFY_LOGIN_IP_ATTEMPTS:-}
+  SOCIFY_LOGIN_ACCOUNT_ATTEMPTS: ${SOCIFY_LOGIN_ACCOUNT_ATTEMPTS:-}
+  SOCIFY_LOGIN_WINDOW_SECONDS: ${SOCIFY_LOGIN_WINDOW_SECONDS:-}
+  SOCIFY_REAUTH_ATTEMPTS: ${SOCIFY_REAUTH_ATTEMPTS:-}
+  SOCIFY_REAUTH_REVOKE_SESSION: ${SOCIFY_REAUTH_REVOKE_SESSION:-}
+  SOCIFY_REGISTER_ATTEMPTS: ${SOCIFY_REGISTER_ATTEMPTS:-}
+  SOCIFY_SOURCE_KEY_ATTEMPTS: ${SOCIFY_SOURCE_KEY_ATTEMPTS:-}
+  SOCIFY_SOURCE_ALLOWLIST: ${SOCIFY_SOURCE_ALLOWLIST:-}
+  SOCIFY_WORKERS: ${SOCIFY_WORKERS:-}
+  SOCIFY_THREADS: ${SOCIFY_THREADS:-}
+  SOCIFY_REQUEST_TIMEOUT: ${SOCIFY_REQUEST_TIMEOUT:-}
+
 services:
   ingress:
     image: socify-ingress:local
@@ -13,6 +41,7 @@ services:
     depends_on:
       socify:
         condition: service_healthy
+    init: true
     ports:
       - "127.0.0.1:${SOCIFY_HTTP_PORT:-5000}:5000"
     networks:
@@ -35,7 +64,9 @@ services:
         condition: service_healthy
     image: socify-runtime:local
     build: *runtime-build
+    init: true
     environment:
+      <<: [*case-policy, *web-settings]
       SOCIFY_ENV: production
       SOCIFY_SECRET_KEY: ${SOCIFY_SECRET_KEY:?Set SOCIFY_SECRET_KEY to a random value of at least 32 bytes}
       SOCIFY_CREDENTIAL_KEY: ${SOCIFY_CREDENTIAL_KEY:?Set SOCIFY_CREDENTIAL_KEY to a separate random value}
@@ -83,6 +114,8 @@ services:
     cap_drop:
       - ALL
     restart: unless-stopped
+    # Gunicorn lets requests in flight finish for graceful_timeout (30 s) before it stops; Compose waits a little longer.
+    stop_grace_period: 35s
   autopsy-worker:
     depends_on:
       socify:
@@ -100,6 +133,7 @@ services:
     build: *runtime-build
     command: ["python", "-m", "scripts.run_autopsy_worker"]
     environment:
+      <<: *case-policy
       SOCIFY_ENV: production
       SOCIFY_SECRET_KEY: ${SOCIFY_SECRET_KEY:?Set SOCIFY_SECRET_KEY to a random value of at least 32 bytes}
       SOCIFY_CREDENTIAL_KEY: ${SOCIFY_CREDENTIAL_KEY:?Set SOCIFY_CREDENTIAL_KEY to a separate random value}
@@ -216,11 +250,13 @@ services:
     image: socify-runtime:local
     build: *runtime-build
     command: ["python", "-m", "scripts.run_import_worker", "--lease-seconds", "120"]
+    stop_grace_period: 30s
     network_mode: none
     mem_limit: 1g
     cpus: 2
     pids_limit: 64
     environment:
+      <<: *case-policy
       SOCIFY_ENV: production
       SOCIFY_SECRET_KEY: ${SOCIFY_SECRET_KEY:?Set SOCIFY_SECRET_KEY to a random value of at least 32 bytes}
       SOCIFY_CREDENTIAL_KEY: ${SOCIFY_CREDENTIAL_KEY:?Set SOCIFY_CREDENTIAL_KEY to a separate random value}
@@ -251,6 +287,7 @@ services:
     image: socify-runtime:local
     build: *runtime-build
     command: ["python", "-m", "scripts.backup_scheduler"]
+    stop_grace_period: 30s
     # No credential key and no network: the service copies the database file and never reads encrypted values.
     environment:
       SOCIFY_DATABASE: /data/socify.db
@@ -288,6 +325,7 @@ services:
     image: socify-runtime:local
     build: *runtime-build
     command: ["python", "-m", "scripts.run_egress_worker"]
+    stop_grace_period: 30s
     # The only service with internet access: no case database, no credential key, no analysis socket.
     environment:
       SOCIFY_OUTBOX_DATABASE: /outbox/outbox.db
@@ -303,13 +341,15 @@ services:
       SOCIFY_SMTP_FROM: ${SOCIFY_SMTP_FROM:-}
       SOCIFY_CONTAINMENT_CONNECTORS: ${SOCIFY_CONTAINMENT_CONNECTORS:-}
       SOCIFY_ENRICHMENT_PROVIDERS: ${SOCIFY_ENRICHMENT_PROVIDERS:-}
-    # Connector credentials (SOCIFY_CONNECTOR_<NAME>_*) and enrichment keys (SOCIFY_ENRICH_*_KEY) live in connectors.env
-    # beside this file; only egress reads it.
+    # Connector credentials (SOCIFY_CONNECTOR_<NAME>_*), enrichment keys (SOCIFY_ENRICH_*_KEY) and webhook signing
+    # secrets (SOCIFY_EGRESS_WEBHOOK_SECRET_<NAME>) live in connectors.env beside this file, never in .env; only egress
+    # reads it.
     env_file:
       - path: connectors.env
         required: false
+    # The egress network only: the application hands work over through the outbox volume, so egress has no route to the
+    # web service, its metrics or anything else on the internal network.
     networks:
-      - socify-internal
       - egress
     mem_limit: 256m
     cpus: 1

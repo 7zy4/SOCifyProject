@@ -471,10 +471,9 @@ async function autopsyCases(page = null, query = null) {
   window.history.replaceState(null, "", location.pathname + location.search);
   begin("cases");
   document.getElementById("section-title").textContent = SOCifyLocale.text("القضايا");
-  document.getElementById("section-kicker").textContent = "SOCify";
   const [data, claimable, onboarding, approvals, deadlines] = await Promise.all([
     api(`/api/cases?page=${page}&page_size=25&q=${encodeURIComponent(query)}`),
-    permission("cases.update") ? api("/api/cases/claimable").catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+    permission("cases.update") ? optional(api("/api/cases/claimable"), { items: [] }) : Promise.resolve({ items: [] }),
     window.SOCifyOnboarding ? window.SOCifyOnboarding.panel() : Promise.resolve(null),
     window.SOCifyContainment ? window.SOCifyContainment.pendingPanel() : Promise.resolve(null),
     window.SOCifyCompliance ? window.SOCifyCompliance.deadlineItems() : Promise.resolve({ items: [] })
@@ -839,7 +838,6 @@ async function autopsyCase(caseId, { refresh = false, savedForm = null } = {}) {
   const current = autopsy.current;
   if (window.SOCifyWorkspace?.intake(current)) { autopsyAcknowledgeCaseIntake([current.id]); return; }
   document.getElementById("section-title").textContent = current.reference;
-  document.getElementById("section-kicker").textContent = current.reference;
   document.title = `${current.reference} | SOCify`;
   // The sidebar's Cases link returns to the list as it was left (search and page).
   document.querySelector('#primary-nav [data-section="cases"]')?.setAttribute("href", autopsyCaseListURL());

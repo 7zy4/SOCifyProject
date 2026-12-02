@@ -70,7 +70,7 @@ def test_guided_dropdown_report_validation_printable_html_xss_safety_and_manager
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
     assert "quick-report-print.css" in html_text
     assert "remittance.pdf" in html_text
-    assert '<span class="badge high" dir="ltr">high_risk' in html_text
+    assert '<span class="badge high" data-ui-copy>مؤشرات خطورة مرتفعة</span>' in html_text
     assert "PowerShell" in html_text
 
     # 5. Direct 1-click escalation to SOC Manager

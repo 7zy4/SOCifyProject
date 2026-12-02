@@ -104,8 +104,10 @@ def test_watchlist_rejects_invalid_entries(case_base, client, body):
     assert client.get("/api/watchlist").json["total"] == 0
 
 
-def test_watchlist_filters_reactivation_and_validation(case_base, client):
+def test_watchlist_filters_reactivation_and_validation(case_base, client, login_as):
     case_id = int(case_base.rsplit("/", 1)[1])
+    # Switching an indicator off and back on is the intelligence owner's (the manager's) call.
+    login_as("soc_manager")
     body = {"type": "ip", "value": "[::ffff:192.0.2.1]", "note": "Review", "source_case_id": case_id}
     created = client.post("/api/watchlist", json=body)
     assert created.status_code == 201
@@ -170,7 +172,7 @@ def test_triage_upload_and_retained_sample_integrity(case_base, client, database
     parsed = client.post(case_base + "/email-triage", json={"raw_eml": email, "filename": "message"})
     assert parsed.status_code == 201
     summary = client.get(case_base + "/quick-report").json["auto_summary"]
-    assert any(item["kind"] == "email" and "sender@example.test" in item["detail"] for item in summary["static_triage_items"])
+    assert any(item["kind"] == "email" and item["sender"] == "sender@example.test" for item in summary["static_triage_items"])
     database.execute("UPDATE incident_cases SET status='closed' WHERE id=?", (int(case_base.rsplit("/", 1)[1]),))
     assert upload().status_code == 409
     assert client.post(case_base + "/email-triage", json={"raw_eml": email}).status_code == 409

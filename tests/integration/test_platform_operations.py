@@ -82,6 +82,47 @@ def test_backup_restore_and_migration_drill(app, tmp_path: Path) -> None:
         migration_dry_run(str(tmp_path / "missing.db"))
 
 
+def _wal_database(path: Path, value: str) -> sqlite3.Connection:
+    connection = sqlite3.connect(str(path), isolation_level=None)
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA wal_autocheckpoint = 0")
+    connection.execute("CREATE TABLE IF NOT EXISTS marker(value TEXT)")
+    connection.execute("INSERT INTO marker(value) VALUES (?)", (value,))
+    return connection
+
+
+def test_restore_never_replays_the_replaced_database_write_ahead_log(app, tmp_path: Path) -> None:
+    backup = tmp_path / "backup.db"
+    backup_database(str(app.config["DATABASE"]), str(backup))
+    destination = tmp_path / "live.db"
+    # The database being replaced holds committed rows only in its -wal file.
+    holder = _wal_database(destination, "from the replaced database")
+    stale = destination.with_name(destination.name + "-wal")
+    assert stale.stat().st_size > 0
+    # While it is open elsewhere the restore refuses, and nothing beside it changes.
+    with pytest.raises(RuntimeError, match="in use"):
+        restore_database(str(backup), str(destination))
+    assert stale.exists()
+    holder.close()
+    # A -wal left by a process that ended without closing is folded in or removed, never applied to the restored file.
+    leftover = _wal_database(destination, "left behind")
+    wal = stale.read_bytes()
+    leftover.close()
+    stale.write_bytes(wal)
+    result = restore_database(str(backup), str(destination))
+    assert result["integrity"] == "ok"
+    for suffix in ("-wal", "-shm", "-journal"):
+        assert not destination.with_name(destination.name + suffix).exists(), suffix
+    restored = sqlite3.connect(str(destination))
+    try:
+        assert restored.execute("SELECT name FROM sqlite_master WHERE name = 'marker'").fetchone() is None
+        assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert restored.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0] == "2"
+    finally:
+        restored.close()
+    assert not list(tmp_path.glob("socify-restore-*"))
+
+
 def test_source_crud_validation_and_explicit_connector_status(client: FlaskClient, login_as: Callable[[str], None]) -> None:
     login_as("admin")
     assert client.post("/api/sources", json={}).status_code == 422

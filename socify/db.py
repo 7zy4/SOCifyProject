@@ -97,6 +97,12 @@ def transaction(connection: sqlite3.Connection | None = None, *, immediate: bool
         raise
 
 
+def contains(text: str) -> str:
+    """A LIKE pattern that finds ``text`` anywhere: its % and _ (and the escape itself) are letters to find, not
+    wildcards. Use it with ESCAPE '\\'."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def inserted_id(cursor: sqlite3.Cursor) -> int:
     """The row id an INSERT produced; raises if SQLite returned none."""
     value = cursor.lastrowid

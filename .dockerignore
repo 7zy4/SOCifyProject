@@ -30,11 +30,16 @@ work
 # stages, which never become a service image.
 docs
 tools
+# The opt-in e2e test image fetches axe-core with the verifying script CI uses; no service image copies it.
+!tools/fetch_axe_core.py
 .devcontainer
 .secrets.baseline
 .gitignore
 requirements-audit.*
 scripts/run_tests_docker.*
 README.md
+README.en.md
 CHANGELOG.md
 SECURITY.md
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md

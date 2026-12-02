@@ -12,9 +12,9 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from .audit import record_audit
 from .autopsy_pipeline import visibility_sql
 from .case_policy import case_policy
-from .case_states import EVIDENCE_LOCKED, NO_NEW_WORK
+from .case_states import EVIDENCE_LOCKED, NO_NEW_WORK, SQL_EVIDENCE_LOCKED
 from .case_titles import localized_case_title
-from .db import get_db, inserted_id, transaction
+from .db import contains, get_db, inserted_id, transaction
 from .file_names import attachment_disposition
 from .operational import case_scope, case_visible
 from .security import (
@@ -34,19 +34,14 @@ cases_api = Blueprint("cases", __name__)
 
 SEVERITIES = {"critical", "high", "medium", "low"}
 PRIORITIES = {"urgent", "high", "medium", "low"}
-TRANSITIONS: dict[str, set[str]] = {
-    "new": {"open", "triaged", "investigating", "cancelled"},
-    "open": {"triaged", "investigating", "escalated", "cancelled"},
-    "triaged": {"investigating", "false_positive", "escalated"},
-    "investigating": {"contained", "escalated", "false_positive"},
-    "contained": {"remediated", "recovered"},
-    "remediated": {"recovered"},
-    "recovered": {"closed"},
-    "escalated": {"investigating", "closed"},
-    "false_positive": {"closed", "reopened"},
-    "closed": {"reopened"},
-    "reopened": {"investigating", "contained"},
-    "cancelled": {"reopened"},
+# A case's lifecycle is socify.autopsy_reports.STATES; every status change goes through transition_operational there.
+CASE_FIELD_ERRORS = {
+    "title": "اسم القضية غير صالح",
+    "title_en": "اسم القضية بالإنجليزية غير صالح",
+    "description": "وصف القضية غير صالح",
+    "team": "الفريق غير صالح",
+    "severity": "درجة الخطورة غير صالحة",
+    "priority": "الأولوية غير صالحة",
 }
 
 
@@ -55,6 +50,18 @@ def _case_row(case_id: int) -> sqlite3.Row | None:
     row = get_db().execute("SELECT * FROM incident_cases WHERE id = ? AND workspace_id = ? AND archived_at IS NULL", (case_id, workspace_id())).fetchone()
     user = current_user()
     return row if row and user and case_visible(case_id, user) else None
+
+
+def _locked_refusal(case_id: int, code: str, message: str):
+    """Inside a write transaction: the refusal when the case is no longer available to the person (404) or was closed
+    since the request first read it (``code``/``message``, 409), else None. Every write to a case's record re-reads it
+    here, so a close or an archive between the first read and the write never lets the write through."""
+    current = _case_row(case_id)
+    if current is None:
+        return error_response("CASE_NOT_FOUND", "التحقيق غير موجود", 404)
+    if current["status"] in EVIDENCE_LOCKED:
+        return error_response(code, message, 409)
+    return None
 
 
 def _user_valid(user_id: object) -> bool:
@@ -251,7 +258,7 @@ def _case_view(row: sqlite3.Row | None) -> dict[str, Any]:
         }
         item = {key: value for key, value in item.items() if key in allowed}
         if item["context"]:
-            item["context"] = {key: value for key, value in item["context"].items() if key in {"case_id", "reason", "objective", "confidentiality"}}
+            item["context"] = {key: value for key, value in item["context"].items() if key in {"case_id", "reason", "objective", "classification"}}
     return item
 
 
@@ -285,8 +292,9 @@ def list_cases():
     if query:
         if len(query) > 200:
             return error_response("QUERY_TOO_LONG", "نص البحث طويل جدًا", 422)
-        like = f"%{query}%"
-        clauses.append("(c.reference LIKE ? OR c.title LIKE ? OR c.title_en LIKE ?)")
+        # % and _ in the search are letters to find, not wildcards.
+        like = contains(query)
+        clauses.append(r"(c.reference LIKE ? ESCAPE '\' OR c.title LIKE ? ESCAPE '\' OR c.title_en LIKE ? ESCAPE '\')")
         parameters.extend([like, like, like])
     where = " AND ".join(clauses)
     total = int(get_db().execute(f"SELECT COUNT(*) FROM incident_cases c WHERE {where}", parameters).fetchone()[0])
@@ -295,7 +303,7 @@ def list_cases():
         .execute(
             f"""SELECT c.*, socify_user_name(u.name,u.name_ar,u.name_en) AS assignee_name,
         (SELECT COUNT(*) FROM case_evidence e WHERE e.case_id = c.id) AS evidence_count,
-        (SELECT COUNT(*) FROM case_tasks t WHERE t.case_id = c.id AND t.status != 'completed') AS pending_tasks
+        (SELECT COUNT(*) FROM case_tasks t WHERE t.case_id = c.id AND t.status NOT IN ('completed', 'reviewed')) AS pending_tasks
         FROM incident_cases c LEFT JOIN users u ON u.id = c.assignee
         WHERE {where} ORDER BY c.updated_at DESC LIMIT ? OFFSET ?""",
             (*parameters, page_size, (page - 1) * page_size),
@@ -382,12 +390,14 @@ def _create_case(data: dict[str, Any], retry: tuple[str, str] | None = None, *, 
         text_value(objective, 2000, True)
     except ValueError as exc:
         return error_response("INVALID_CASE", public_error_message(exc, "Check the case fields"), 422)
+    # With no assignee, the case is the creator's own.
     data.setdefault("assignee", actor_id())
     title = data.get("title")
     description = data.get("description", "")
     severity = str(data.get("severity", "medium")).lower()
-    priority = str(data.get("priority", severity if severity in PRIORITIES else "medium")).lower()
-    assignee = data.get("assignee", data.get("assigned_to"))
+    # A critical case is urgent unless the request says otherwise; other severities share their name with a priority.
+    priority = str(data.get("priority", "urgent" if severity == "critical" else severity if severity in PRIORITIES else "medium")).lower()
+    assignee = data.get("assignee")
     if not isinstance(title, str) or not 3 <= len(title.strip()) <= 255 or not isinstance(description, str) or len(description) > 10000:
         return error_response("INVALID_CASE", "عنوان التحقيق مطلوب ويجب ألا يتجاوز 255 محرفًا", 422)
     title_en = data.get("title_en", "")
@@ -397,6 +407,9 @@ def _create_case(data: dict[str, Any], retry: tuple[str, str] | None = None, *, 
         return error_response("INVALID_CASE_PRIORITY", "درجة الخطورة أو الأولوية غير صالحة", 422)
     if assignee is not None and not _user_valid(assignee):
         return error_response("INVALID_ASSIGNEE", "المحلل المحدد غير متاح في مساحة العمل", 422)
+    if assignee is not None and assignee != actor_id() and not has_permission(current_user(), "cases.assign"):
+        # Opening a case for someone else hands them its access, the same decision as assigning an existing case.
+        return error_response("PERMISSION_DENIED", "إسناد القضية لعضو آخر للمدير", 403)
     try:
         tags = _json_list(data.get("tags"), "tags")
         mitre_ids = _json_list(data.get("mitre_ids"), "mitre_ids", 20)
@@ -414,66 +427,81 @@ def _create_case(data: dict[str, Any], retry: tuple[str, str] | None = None, *, 
     sla_hours = {"urgent": 1, "high": 4, "medium": 24, "low": 72}[priority]
     sla_due = (utc_now() + timedelta(hours=sla_hours)).isoformat().replace("+00:00", "Z")
     user = current_user()
-    team = str(data.get("team") or (user.get("team") if user else "") or "")[:120]
-    with transaction():
-        if retry is not None:
-            recovered = _case_creation_receipt(retry)
-            if recovered is not None:
-                return recovered
-        for event_id in event_ids:
-            event = (
-                get_db()
-                .execute("SELECT owner_case_id, created_by FROM security_events WHERE id = ? AND workspace_id = ?", (event_id, workspace_id()))
-                .fetchone()
+    team = data.get("team") or (user.get("team") if user else "") or ""
+    if not isinstance(team, str) or len(team.strip()) > 120:
+        return error_response("INVALID_CASE_FIELD", CASE_FIELD_ERRORS["team"], 422)
+    team = team.strip()
+    try:
+        with transaction():
+            if retry is not None:
+                recovered = _case_creation_receipt(retry)
+                if recovered is not None:
+                    return recovered
+            for event_id in event_ids:
+                event = (
+                    get_db()
+                    .execute("SELECT owner_case_id, created_by FROM security_events WHERE id = ? AND workspace_id = ?", (event_id, workspace_id()))
+                    .fetchone()
+                )
+                if not event or not _source_visible(event["owner_case_id"], event["created_by"]):
+                    return error_response("EVENT_NOT_FOUND", "السجل غير موجود", 404)
+            for alert_id in alert_ids:
+                alert = get_db().execute("SELECT owner_case_id FROM alerts WHERE id = ? AND workspace_id = ?", (alert_id, workspace_id())).fetchone()
+                if not alert or not _source_visible(alert["owner_case_id"]):
+                    return error_response("ALERT_NOT_FOUND", "التنبيه غير موجود", 404)
+            cursor = get_db().execute(
+                """INSERT INTO incident_cases
+                (reference, workspace_id, title, title_en, description, case_type, severity, priority, status,
+                assignee, team, sla_due_at, creator, reporter, tags, mitre_ids, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    _reference(get_db(), workspace_id()),
+                    workspace_id(),
+                    title.strip(),
+                    title_en.strip(),
+                    description.strip(),
+                    str(data.get("case_type") or "investigation")[:80],
+                    severity,
+                    priority,
+                    assignee,
+                    team,
+                    sla_due,
+                    actor_id(),
+                    actor_id(),
+                    json.dumps(tags, ensure_ascii=False),
+                    json.dumps(mitre_ids),
+                    now,
+                    now,
+                ),
             )
-            if not event or not _source_visible(event["owner_case_id"], event["created_by"]):
-                return error_response("EVENT_NOT_FOUND", "السجل غير موجود", 404)
-        for alert_id in alert_ids:
-            alert = get_db().execute("SELECT owner_case_id FROM alerts WHERE id = ? AND workspace_id = ?", (alert_id, workspace_id())).fetchone()
-            if not alert or not _source_visible(alert["owner_case_id"]):
-                return error_response("ALERT_NOT_FOUND", "التنبيه غير موجود", 404)
-        cursor = get_db().execute(
-            """INSERT INTO incident_cases
-            (reference, workspace_id, title, title_en, description, case_type, severity, priority, status,
-            assignee, team, sla_due_at, creator, reporter, tags, mitre_ids, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                _reference(get_db(), workspace_id()),
-                workspace_id(),
-                title.strip(),
-                title_en.strip(),
-                description.strip(),
-                str(data.get("case_type") or "investigation")[:80],
-                severity,
-                priority,
-                assignee,
-                team,
-                sla_due,
-                actor_id(),
-                actor_id(),
-                json.dumps(tags, ensure_ascii=False),
-                json.dumps(mitre_ids),
-                now,
-                now,
-            ),
-        )
-        case_id = inserted_id(cursor)
-        _record_case_setup(alert_ids, assignee, case_id, classification, event_ids, now, objective, reason)
-        from .team_sla import apply_to_new_case
+            case_id = inserted_id(cursor)
+            _record_case_setup(alert_ids, assignee, case_id, classification, event_ids, now, objective, reason)
+            from .team_sla import apply_to_new_case
 
-        apply_to_new_case(case_id, severity, now)
-        from .notifications import notify
+            apply_to_new_case(case_id, severity, now)
+            from .notifications import notify
 
-        notify([assignee], "case_assigned", workspace=workspace_id(), case_id=case_id, actor=actor_id())
-        if then is not None:
-            then(case_id)
-        if retry is not None:
-            get_db().execute(
-                "INSERT INTO case_creation_receipts(workspace_id,actor_id,request_key,request_hash,case_id,created_at) VALUES (?,?,?,?,?,?)",
-                (workspace_id(), actor_id(), retry[0], retry[1], case_id, now),
-            )
+            notify([assignee], "case_assigned", workspace=workspace_id(), case_id=case_id, actor=actor_id())
+            if then is not None:
+                then(case_id)
+            if retry is not None:
+                get_db().execute(
+                    "INSERT INTO case_creation_receipts(workspace_id,actor_id,request_key,request_hash,case_id,created_at) VALUES (?,?,?,?,?,?)",
+                    (workspace_id(), actor_id(), retry[0], retry[1], case_id, now),
+                )
+    except LinkUnavailableError as exc:
+        # An event or alert checked above was taken by another case before this one could link it; nothing was written.
+        return error_response(exc.code, exc.message, 404)
     row = _case_row(case_id)
     return jsonify(_case_view(row)), 201, {"Location": f"/api/incidents/{case_id}"}
+
+
+class LinkUnavailableError(LookupError):
+    """An event or alert a new case was to link is no longer available to it; ``code`` and ``message`` are the answer."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(code)
+        self.code, self.message = code, message
 
 
 def _record_case_setup(alert_ids, assignee, case_id, classification, event_ids, now, objective, reason):
@@ -496,10 +524,10 @@ def _record_case_setup(alert_ids, assignee, case_id, classification, event_ids, 
         )
     for event_id in event_ids:
         if not _attach_event(get_db(), case_id, event_id):
-            raise ValidationError(f"event {event_id} is unavailable")
+            raise LinkUnavailableError("EVENT_NOT_FOUND", "السجل غير موجود")
     for alert_id in alert_ids:
         if not _attach_alert(get_db(), case_id, alert_id):
-            raise ValidationError(f"alert {alert_id} is unavailable")
+            raise LinkUnavailableError("ALERT_NOT_FOUND", "التنبيه غير موجود")
     get_db().executemany(
         "INSERT INTO case_tasks (case_id, title, system_key, required, status, assignee, created_at) VALUES (?, ?, ?, 1, 'pending', ?, ?)",
         [
@@ -521,10 +549,12 @@ def case_from_alert(alert_id: int):
         return error_response("ALERT_NOT_FOUND", "التنبيه غير موجود", 404)
     data = request.get_json(silent=True)
     body = data if isinstance(data, dict) else {}
-    body.setdefault("title", f"Investigation: {alert['reason'][:180]}")
+    body.setdefault("title", f"تحقيق: {alert['reason'][:180]}")
+    body.setdefault("title_en", f"Investigation: {alert['reason'][:180]}" if alert["reason"].isascii() else "")
     body.setdefault("description", alert["reason"])
     body.setdefault("severity", alert["severity"])
-    body.setdefault("priority", alert["severity"] if alert["severity"] in PRIORITIES else "medium")
+    # A critical alert opens an urgent case; the other severities share their names with priorities.
+    body.setdefault("priority", "urgent" if alert["severity"] == "critical" else alert["severity"] if alert["severity"] in PRIORITIES else "medium")
     body["alert_ids"] = [alert_id]
     body.setdefault("mitre_ids", json.loads(alert["mitre_technique_ids"] or "[]"))
     return _create_case(body)
@@ -569,7 +599,10 @@ def update_case(case_id: int):
     if supplied_version is not None and supplied_version != row["version"]:
         return error_response("CASE_VERSION_CONFLICT", "تم تعديل التحقيق في جلسة أخرى. حدّث البيانات ثم أعد المحاولة", 409, {"current_version": row["version"]})
     if "status" in data:
-        return _transition(case_id, row, str(data["status"]), str(data.get("reason") or "Legacy status update"), data)
+        return _transition(case_id, row, str(data["status"]), str(data.get("reason") or ""), data)
+    if row["status"] in EVIDENCE_LOCKED:
+        # A closed case keeps the record it was closed on; reopening it is a transition.
+        return error_response("CASE_CLOSED", "أعد فتح القضية قبل تعديلها", 409)
     updates: dict[str, Any] = {}
     for field, maximum in (("title", 255), ("title_en", 255), ("description", 10000), ("team", 120)):
         if field in data:
@@ -578,18 +611,21 @@ def update_case(case_id: int):
             length = len(value.strip()) if isinstance(value, str) else 0
             short = length < 3 if field == "title" else field == "title_en" and 0 < length < 3
             if not isinstance(value, str) or short or len(value) > maximum:
-                return error_response("INVALID_CASE_FIELD", f"الحقل {field} غير صالح", 422)
+                return error_response("INVALID_CASE_FIELD", CASE_FIELD_ERRORS[field], 422)
             updates[field] = value.strip()
     for field, allowed in (("severity", SEVERITIES), ("priority", PRIORITIES)):
         if field in data:
             if not isinstance(data[field], str) or data[field] not in allowed:
-                return error_response("INVALID_CASE_FIELD", f"الحقل {field} غير صالح", 422)
+                return error_response("INVALID_CASE_FIELD", CASE_FIELD_ERRORS[field], 422)
             updates[field] = data[field]
     if "assigned_to" in data or "assignee" in data:
         assignee = data.get("assignee", data.get("assigned_to"))
         if assignee != row["assignee"] and not has_permission(current_user(), "cases.assign"):
             # Assigning grants the new analyst access to the case, the same decision as adding a case member.
             return error_response("PERMISSION_DENIED", "إسناد القضية لعضو آخر للمدير", 403)
+        if assignee != row["assignee"] and assignee is not None and row["status"] in NO_NEW_WORK:
+            # A cancelled or false-positive case is no one's open work: it is reopened before it is handed to someone.
+            return error_response("CASE_CLOSED", "لا يمكن استلام ملكية قضية مغلقة أو ملغاة", 409)
         if assignee is not None and not _user_valid(assignee):
             return error_response("INVALID_ASSIGNEE", "المحلل المحدد غير متاح", 422)
         updates["assignee"] = assignee
@@ -598,17 +634,24 @@ def update_case(case_id: int):
             try:
                 updates[field] = json.dumps(_json_list(data[field], field, 20 if field == "mitre_ids" else 50), ensure_ascii=False)
             except ValueError as exc:
-                return error_response("INVALID_CASE_FIELD", public_error_message(exc, "Invalid case field"), 422)
+                return error_response("INVALID_CASE_FIELD", public_error_message(exc, "حقل القضية غير صالح"), 422)
     if not updates:
         return error_response("NO_CHANGES", "لم تُرسل حقول قابلة للتعديل", 422)
     now = iso_now()
     assignments = ", ".join(f"{field} = ?" for field in updates)
     with transaction():
         changed = get_db().execute(
-            f"UPDATE incident_cases SET {assignments}, updated_at = ?, version = version + 1 WHERE id = ? AND version = ?",
+            f"UPDATE incident_cases SET {assignments}, updated_at = ?, version = version + 1 "
+            f"WHERE id = ? AND version = ? AND archived_at IS NULL AND status NOT IN {SQL_EVIDENCE_LOCKED}",
             (*updates.values(), now, case_id, row["version"]),
         )
         if changed.rowcount != 1:
+            current = get_db().execute("SELECT status, archived_at FROM incident_cases WHERE id = ?", (case_id,)).fetchone()
+            if current is None or current["archived_at"] is not None:
+                # Archived meanwhile: the case is gone from the team's list, as it is for the next request.
+                return error_response("CASE_NOT_FOUND", "التحقيق غير موجود", 404)
+            if current["status"] in EVIDENCE_LOCKED:
+                return error_response("CASE_CLOSED", "أعد فتح القضية قبل تعديلها", 409)
             return error_response("CASE_VERSION_CONFLICT", "تم تعديل التحقيق في جلسة أخرى", 409)
         _history(get_db(), case_id, "case_updated", {key: row[key] for key in updates}, updates, str(data.get("reason") or "")[:500] or None)
         record_audit(get_db(), "update", "case", case_id, details={"fields": list(updates)})
@@ -665,6 +708,8 @@ def add_note(case_id: int):
         return error_response("INVALID_NOTE", "نص الملاحظة مطلوب وبحد أقصى 5000 محرف", 422)
     now = iso_now()
     with transaction():
+        if refusal := _locked_refusal(case_id, "CASE_CLOSED", "القضية مغلقة؛ تابع الإجراءات التصحيحية أو أعد فتحها بسبب موثق"):
+            return refusal
         cursor = get_db().execute(
             "INSERT INTO case_notes (case_id, author_id, body, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
             (case_id, actor_id(), body.strip(), visibility, now, now),
@@ -693,9 +738,11 @@ def add_case_event(case_id: int):
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق", 409)
     data = request.get_json(silent=True)
     event_id = data.get("event_id") if isinstance(data, dict) else None
-    if not isinstance(event_id, int):
+    if type(event_id) is not int:
         return error_response("EVENT_ID_REQUIRED", "حدد السجل المطلوب", 422)
     with transaction():
+        if refusal := _locked_refusal(case_id, "CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق"):
+            return refusal
         if not _attach_event(get_db(), case_id, event_id):
             return error_response("EVENT_NOT_FOUND", "السجل غير موجود", 404)
         _history(get_db(), case_id, "evidence_added", None, {"event_id": event_id})
@@ -713,9 +760,11 @@ def add_case_alert(case_id: int):
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق", 409)
     data = request.get_json(silent=True)
     alert_id = data.get("alert_id") if isinstance(data, dict) else None
-    if not isinstance(alert_id, int):
+    if type(alert_id) is not int:
         return error_response("ALERT_ID_REQUIRED", "حدد التنبيه المطلوب", 422)
     with transaction():
+        if refusal := _locked_refusal(case_id, "CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق"):
+            return refusal
         if not _attach_alert(get_db(), case_id, alert_id):
             return error_response("ALERT_NOT_FOUND", "التنبيه غير موجود", 404)
         _history(get_db(), case_id, "alert_attached", None, {"alert_id": alert_id})
@@ -753,6 +802,8 @@ def add_evidence(case_id: int):
     now = iso_now()
     try:
         with transaction():
+            if refusal := _locked_refusal(case_id, "CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق التحقيق"):
+                return refusal
             cursor = get_db().execute(
                 "INSERT INTO case_evidence (case_id, evidence_type, reference_id, title, sha256, provenance, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (case_id, evidence_type, reference, title, digest, json.dumps({"source": "user", "content_length": len(content.encode())}), actor_id(), now),
@@ -928,12 +979,16 @@ def add_task(case_id: int):
     assignee = payload.get("assignee")
     if not isinstance(title, str) or not 2 <= len(title.strip()) <= 255 or assignee is not None and not _user_valid(assignee):
         return error_response("INVALID_TASK", "بيانات المهمة غير صالحة", 422)
-    cursor = get_db().execute(
-        "INSERT INTO case_tasks (case_id, title, required, status, assignee, created_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-        (case_id, title.strip(), 1 if payload.get("required") else 0, assignee, iso_now()),
-    )
-    task_id = inserted_id(cursor)
-    _history(get_db(), case_id, "task_added", None, {"task_id": task_id})
+    with transaction():
+        if refusal := _locked_refusal(case_id, "CASE_CLOSED", "المهام مقفلة بعد إغلاق القضية"):
+            return refusal
+        cursor = get_db().execute(
+            "INSERT INTO case_tasks (case_id, title, required, status, assignee, created_at) VALUES (?, ?, ?, 'pending', ?, ?)",
+            (case_id, title.strip(), 1 if payload.get("required") else 0, assignee, iso_now()),
+        )
+        task_id = inserted_id(cursor)
+        _history(get_db(), case_id, "task_added", None, {"task_id": task_id})
+        record_audit(get_db(), "create", "case_task", task_id, details={"case_id": case_id})
     return jsonify({"id": task_id}), 201
 
 
@@ -950,6 +1005,9 @@ def update_task(case_id: int, task_id: int):
     status = data.get("status") if isinstance(data, dict) else None
     if not task or not isinstance(status, str) or status not in {"pending", "in_progress", "completed", "reviewed"}:
         return error_response("INVALID_TASK_UPDATE", "المهمة أو حالتها غير صالحة", 422)
+    if status == "reviewed" and not has_permission(current_user(), "reports.approve"):
+        # Review is a second person's sign-off: the one who did the work does not mark it reviewed.
+        return error_response("PERMISSION_DENIED", "مراجعة المهمة للمدير أو المراجع", 403)
     assignment = get_db().execute("SELECT id, assignee FROM team_log_assignments WHERE task_id = ?", (task_id,)).fetchone()
     if assignment:
         if assignment["assignee"] != actor_id() and (current_user() or {}).get("role") not in {"admin", "soc_manager"}:

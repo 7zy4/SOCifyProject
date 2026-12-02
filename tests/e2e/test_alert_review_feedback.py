@@ -11,7 +11,7 @@ from tests.e2e.browser_helpers import assert_accessible
 from tests.e2e.test_detection_workflow_journeys import open_detection
 from tests.e2e.test_review_workflow import review_session
 
-ARTIFACTS = Path("artifacts/usability_campaign/blind-review/alert-repair")
+ARTIFACTS = Path("artifacts/e2e/alert-feedback")
 
 
 def import_alert(j):

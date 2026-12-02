@@ -25,7 +25,7 @@
   <a href="https://virustotal.github.io/yara/"><img alt="YARA" src="https://img.shields.io/badge/YARA-C42A2B?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQyMyAxMDk0IDU5MiA1OTIiPjxwYXRoIGZpbGw9IiNmZmYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTg3OS40LDEzOTAuMyBjMCw5Ni44LDAuMSwyOTYsMC4xLDI5NnMtODYuNS0wLTEyNi44LDAuMWMtNC41LDAtNi45LDAuMy01LjMtNiBjMi4zLTkuNCw0LjMtMTkuMiw3LjUtMjhjMi4xLTUuOCw1LjItMTAuOSw3LjQtMTYuNWMyLjMtNS44LDYuMy0xMiwxLjctMTguOCBjLTIuMi0zLjItNC42LTUuMy04LjYtNS4yYy04LjYsMC4zLTE3LjIsMS4xLTI1LjcsMC44Yy02LjItMC4yLTEyLjctMC4xLTE4LjItNCBjLTQuNC0zLjItNi4zLTYuNS05LjEtMTIuNGMtMS43LTMuNy0yLjQtNi4xLTIuOC05LjhjLTEtOS4yLDIuMi0xMy43LDUuMy0xOS44IGM1LjgtMTEuOSwxMS42LTIyLjEsMTcuOS0zMi45YzUuNi05LjYsMTIuOC0xOC4zLDE5LjQtMjcuM2MxMS43LTE2LjIsMjMuOC0zMi4yLDMzLjktNDkuNCBjMy45LTYuNyw4LjItMTMuNiw3LjQtMjIuNGMtMC44LTguOC00LjUtMTMuNC0xMi42LTE2LjljLTcuMy0zLjEtMTQuOC01LjYtMjIuMi04IGMtOC0yLjctMTYuMS01LTI0LjEtNy45Yy03LjYtMi43LTE1LjMtNS4zLTIyLjktOC4yYy0yLTAuNy0xLjYtMC42LTMuNS0xLjIgYy0wLjYtMC4yLTMuNy0wLjktMy44LTEuM2MtMC4yLTAuOCwwLjYtMC45LDEuMi0xLjFjNi0yLjMsMTEtMy44LDE2LjUtNS43IGM2LTIuMiwxMi4yLTQuMSwxOC4zLTUuOGM0LjktMS4zLDkuNy0yLjksMTQuNi00LjNjNS43LTEuNiwxMS40LTMuNCwxNy01LjIgYzUtMS41LDEwLjEtMi45LDE1LTQuNWM4LjYtMi44LDE3LjctNS4yLDIxLjUtMTMuN2MwLjUtMS4yLDAuOC0yLjYsMC45LTQgYzEuMS0xMC44LTEuNy0yMC44LTUuNC0zMC45Yy0yLjgtNy40LTUuNi0xNC45LTcuOS0yMi42Yy0yLjQtOC01LjgtMTUuNy04LjMtMjMuNiBjLTEuNC00LjMtMi42LTguOS0zLjctMTMuMWMtMS44LTctMy4yLTEzLjgtNC42LTIwLjRjLTIuNy0xMi4xLTMuMy0yNC0zLjQtMzYuMSBjLTAuMS04LjQsMS43LTE2LjIsNy4yLTIzYzMuNS00LjIsNy4xLTYuOSwxMi44LTguNWMxMC43LTMsMjUuNS0zLjUsNDAtMi4yIGM4LjIsMC44LDE3LjcsMC45LDIwLjUtNy45YzEtMy4zLDAuNS03LjQsMC42LTExYzAuMS0xMC42LTAuNy0yMC0wLjItMzIuMSBjMC4yLTQuNSwwLjUtOS41LDAuNi0xNC4zYzAtNi45LDAtNi45LDcuMS02LjljNi4yLDAsMjQuOSwwLjEsMjQuOSwwLjEgczAsMy4yLTAsNS44Yy0wLjIsNjUuMi0wLjEsMTMwLjUtMC4xLDE5NS43VjEzOTAuM3oiLz48cGF0aCBmaWxsPSIjZmZmIiBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik03MzUuOCwxMDk0LjEgYy0xNC41LDQuNi0yNy4xLDEyLjUtMzguNywyMS44Yy05LDcuMi0xNi4xLDE2LjItMjIuMSwyNi4zYy01LjgsOS43LTkuNiwyMC0xMS41LDMwLjcgYy0xLDUuNi0xLDExLjYtMSwxNy41Yy0wLjEsOC40LTAuNiwxNywwLjYsMjUuM2MxLjMsOC43LDIuNiwxNy40LDUsMjYgYzEuNiw1LjgsMi44LDExLjgsNC40LDE3LjdjMS43LDYuMSw0LDEyLjYsNS40LDE3LjhjMSwzLjcsMi4yLDcuNSwzLjIsMTEuMiBjMi40LDguOCw0LjgsMTcuNSw3LjcsMjYuM2MxLjMsMy45LDEsMi43LDMuMSwxMC43YzEuOCw2LjktMS40LDEwLjItOC4yLDEyLjIgYy05LjEsMi43LTE4LDUuNy0yNi45LDljLTcuNSwyLjctMTUuMSw1LjItMjIuOCw3LjRjLTYuNiwxLjktMTIsOC41LTEzLjcsMTUgYy0yLjMsOS4yLTMuNSwxNy43LTQuOSwyN2MtMC42LDQuMi0xLDguOC0xLjMsMTMuM2MtMSwxNC40LDMuOSwxNS4yLDE0LjgsMTkuNyBjNy4zLDMsMTQuNyw1LjgsMjIuMSw4LjdjMy43LDEuNSw3LjcsMi44LDExLjMsNC4zYzMuMiwxLjMsNi4xLDIuNCw4LjYsNC4xIGMyLjcsMS44LDEuNiw0LjktMC4yLDcuN2MtNy41LDExLjYtMTYuMiwyMi4xLTI0LjgsMzIuOGMtMTIuNSwxNS41LTI0LjIsMzEuNS0zMy45LDQ4LjkgYy02LjEsMTEtMTAuMywyMy4yLTE0LjgsMzUuMWMtNi41LDE3LjItOC4zLDM0LjgtNS40LDUyLjFjMC45LDUuMiwyLjUsOS44LDMuOSwxNC43IGMyLjUsOC4zLDYsMTYuMywxMS40LDIzLjNjOC4zLDEwLjgsMTguOCwxOC43LDMxLjYsMjMuNWMwLjgsMC4zLDEuOSwwLjIsMS44LDEuMyBjLTAuMSwxLjItMS40LDAuOC0yLjEsMC44Yy03LjksMC4xLTE1LjgsMC4xLTIzLjgsMC4xYy0xNi45LDAtNTUuOS0wLTU1LjktMCBzMC4zLTE3Ni4xLDAuMy0yNjEuNmMwLTEwOC4zLTAuMy0zMzAuNC0wLjMtMzMwLjRzMTE1LjYtMC4xLDE3MC4zLTAuMUg3MzUuOHoiLz48L3N2Zz4="></a>
 </p>
 
-<p align="center"><em>Case-centred incident investigation for SOC teams: from raw logs to an approved report. Arabic and English interface, self-hosted with Docker.</em></p>
+<p align="center" dir="rtl"><em>تحقيق في الحوادث يدور حول القضية لفرق مراكز العمليات الأمنية: من السجلات الخام إلى تقرير معتمد. واجهة بالعربية والإنجليزية، وتشغيل على خادم الفريق عبر Docker.</em></p>
 
 <div dir="rtl">
 
@@ -44,15 +44,20 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/cases-ar-light.png" alt="قائمة القضايا بالعربية في الوضع الفاتح"><p align="center">قضايا الفريق بخطورتها وحالتها ومسؤوليها</p></td>
-    <td width="50%"><img src="docs/images/timeline-en-dark.png" alt="الخط الزمني لقضية بالإنجليزية في الوضع الداكن"><p align="center">الخط الزمني لسلسلة الهجوم داخل القضية</p></td>
+    <td width="50%"><img src="docs/images/cases-ar-light.png" alt="قائمة القضايا بالعربية في الوضع الفاتح"><p align="center">قضايا الفريق المفتوحة بخطورتها وحالتها ومسؤوليها، مع طلبات الاحتواء والمهل التنظيمية المنتظرة</p></td>
+    <td width="50%"><img src="docs/images/timeline-en-dark.png" alt="الخط الزمني لقضية بالإنجليزية في الوضع الداكن"><p align="center">سلسلة الهجوم على الخط الزمني: من رسالة التصيد والتنفيذ وسرقة بيانات الدخول والقيادة والتحكم والتحرك الجانبي إلى عزل الجهاز</p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/performance-ar-dark.png" alt="لوحة أداء الفريق بالعربية في الوضع الداكن"><p align="center">أداء الفريق خلال شهر: الحركة والعبء والإنجاز والمهل</p></td>
-    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="قناة التنبيهات الواردة بالإنجليزية في الوضع الفاتح"><p align="center">تنبيهات Wazuh وEDR الواردة بخطورتها ومن يفرزها</p></td>
+    <td width="50%"><img src="docs/images/performance-ar-dark.png" alt="لوحة أداء الفريق بالعربية في الوضع الداكن"><p align="center">أداء الفريق خلال 30 يومًا: القضايا المنشأة والمغلقة والعبء الحالي حسب الخطورة</p></td>
+    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="قناة التنبيهات الواردة بالإنجليزية في الوضع الفاتح"><p align="center">تنبيهات Wazuh وElastic EDR والوكيل الواردة بخطورتها وتكرارها ومن يفرزها، بجانب قنوات تنبيهات القضايا</p></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/report-ar-light.png" width="70%" alt="التقرير القابل للطباعة بالعربية"><p align="center">تقرير القضية القابل للطباعة وحفظه PDF</p></td>
+    <td width="50%"><img src="docs/images/response-en-dark.png" alt="طلبات الاحتواء في قضية بالإنجليزية في الوضع الداكن"><p align="center">طلبات احتواء بتقنيات D3FEND يعتمدها شخص آخر، ونتيجة تنفيذها في وضع المحاكاة</p></td>
+    <td width="50%"><img src="docs/images/compliance-ar-light.png" alt="الامتثال التنظيمي لقضية بالعربية في الوضع الفاتح"><p align="center">مهل الإشعار لدى NCA وSAMA كما ضبطها مدير الفريق، وما أُنجز منها في موعده</p></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/threat-intel-en-dark.png" alt="قائمة المراقبة بالإنجليزية في الوضع الداكن"><p align="center">قائمة مراقبة المؤشرات وتطابقاتها مع سجلات القضية</p></td>
+    <td width="50%"><img src="docs/images/report-ar-light.png" alt="التقرير القابل للطباعة بالعربية"><p align="center">تقرير القضية القابل للطباعة بعنوانيه العربي والإنجليزي وبصمته SHA-256</p></td>
   </tr>
 </table>
 
@@ -221,13 +226,13 @@ docker compose exec socify python -m scripts.bootstrap_team --email you@example.
 
 ## الجودة والاختبارات
 
-في المشروع 3,699 اختبارًا آليًا: 1,044 اختبار متصفح يمر على الواجهة بالعربية والإنجليزية، و2,655 اختبارًا دونه منها 799 اختبار وحدة و1,198 اختبار تكامل و657 اختبار أمان. تعمل [بوابات الجودة](.github/workflows/enterprise-quality.yml) مع كل تحديث للكود:
+في المشروع 3,859 اختبارًا آليًا: 1,046 اختبار متصفح يمر على الواجهة بالعربية والإنجليزية، و2,813 اختبارًا دونه منها 903 اختبارات وحدة و1,235 اختبار تكامل و675 اختبار أمان. تعمل [بوابات الجودة](.github/workflows/enterprise-quality.yml) مع كل تحديث للكود:
 
 - تنسيق الكود وفحصه (Ruff)، وفحص الأنواع (mypy)، وتغطية اختبار لا تقل عن 90%.
-- فحص أمني للكود (Bandit وCodeQL)، وفحص ثغرات التبعيات (pip-audit)، ومنع رفع الأسرار (detect-secrets)، وقائمة مكونات SBOM.
+- فحص أمني للكود (Bandit في البوابات، وCodeQL عبر فحص الكود في GitHub)، وفحص ثغرات التبعيات (pip-audit)، ومنع رفع الأسرار (detect-secrets)، وقائمة مكونات SBOM.
 - اختبارات المتصفح موزعة على ثمانية أجهزة بالتوازي، مع فحص الوصولية (axe) وتدقيق الهوية في 136 عرضًا للصفحات بلغتين ووضعين ومقاسين.
 - قبول الحاويات كاملة، وقياس أداء على مليون حدث، والتحقق من تخطيط تقرير PDF طويل بلغتين.
-- التبعيات مقفلة ببصماتها، ويتابع Dependabot تحديثاتها وثغراتها.
+- التبعيات مقفلة ببصماتها، وتُراجع تحديثاتها يدويًا، ويفحص pip-audit ملفات القفل الثلاثة في كل تشغيل بحثًا عن ثغرات معلنة.
 
 لتشغيل الاختبارات محليًا بـPython 3.12:
 
@@ -241,7 +246,7 @@ python -m venv .venv
 
 </div>
 
-على Windows استخدم <code dir="ltr">.venv\\Scripts\\</code> بدل <code dir="ltr">.venv/bin/</code>. اختبارات المتصفح تُشغَّل بـ`pytest -m e2e tests/e2e` بعد `python -m playwright install chromium` و`npm install --no-save axe-core@4.14.0`، وبعضها يحتاج خدمة التحليل المعزولة على Linux كما في CI.
+على Windows استخدم <code dir="ltr">.venv\\Scripts\\</code> بدل <code dir="ltr">.venv/bin/</code>. اختبارات المتصفح تُشغَّل بـ`pytest -m e2e tests/e2e` بعد `python -m playwright install chromium` و`python tools/fetch_axe_core.py` (يجلب axe-core 4.14.0 ويتحقق من بصمته SHA-512 المنشورة)، وبعضها يحتاج خدمة التحليل المعزولة على Linux كما في CI.
 
 أو شغّلها على Linux في حاويات كما في CI، من أي نظام فيه Docker: خدمة التحليل المعزولة في حاويتها، والاختبارات في حاوية ثانية بلا شبكة، بصور تُبنى مرة وتُعاد (Chromium وأدوات التقارير وaxe-core فيها مسبقًا)، وتُحذف الحاويات بعد كل تشغيل. التشغيل بالتوازي (`pytest-xdist`)، وكل عامل يفتح Chromium مرة واحدة ويعطي كل اختبار سياقًا معزولًا خاصًا به.
 
@@ -297,7 +302,7 @@ scripts/run_tests_docker.sh geometry  # the visual geometry gate
 | <code dir="ltr">docs/</code> | أدلة الاستخدام والتشغيل والأمان ومواصفات API |
 | <code dir="ltr">tests/</code> | اختبارات الوحدة والتكامل والأمان والمتصفح، وعيناتها في <code dir="ltr">tests/fixtures/</code> |
 | <code dir="ltr">tools/</code> | أدوات الجودة: تدقيق الهوية وقياس الأداء وتوليد OpenAPI |
-| <code dir="ltr">.github/</code> | بوابات الجودة وCodeQL وDependabot وقوالب البلاغات وطلبات الدمج |
+| <code dir="ltr">.github/</code> | بوابات الجودة ومراجعة التبعيات وقوالب البلاغات وطلبات الدمج؛ أما CodeQL فيعمل عبر فحص الكود في GitHub |
 | <code dir="ltr">requirements\*.txt</code> | تبعيات مقفلة بالبصمات |
 | `app.py` | نقطة دخول خدمة التطبيق (Gunicorn) |
 | `run.py` | تشغيل محلي للتطوير، ويرفض وضع الإنتاج |

@@ -119,9 +119,18 @@ def test_task_and_assignment_share_completion_reopen_and_idempotent_history(assi
     assert client.get("/api/team/assignments?status=completed").json["total"] == 0
     reopened = client.get("/api/team/assignments?status=in_progress").json["items"][0]
     assert reopened["state"] == "in_progress" and reopened["completed_at"] is None
-    for status, state in (("reviewed", "completed"), ("pending", "assigned")):
-        assert client.patch(path, json={"status": status}).status_code == 200
-        assert client.get("/api/team/assignments").json["items"][0]["state"] == state
+    # Review is a second person's sign-off: the analyst who did the task cannot mark it reviewed; the manager does.
+    assert client.patch(path, json={"status": "reviewed"}).status_code == 403
+    login_as("soc_manager")
+    assert client.patch(path, json={"status": "reviewed"}).status_code == 200
+    login_as("analyst")
+    assert client.get("/api/team/assignments").json["items"][0]["state"] == "completed"
+    # Sending a reviewed task back is the reviewer's decision too.
+    assert client.patch(path, json={"status": "pending"}).status_code == 403
+    login_as("soc_manager")
+    assert client.patch(path, json={"status": "pending"}).status_code == 200
+    login_as("analyst")
+    assert client.get("/api/team/assignments").json["items"][0]["state"] == "assigned"
 
 
 def test_queue_filters_restricted_batches_before_counts_and_blocks_both_update_paths(assigned, client, login_as, user_ids):

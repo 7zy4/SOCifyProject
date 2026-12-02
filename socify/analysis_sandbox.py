@@ -73,7 +73,8 @@ def restrict_filesystem(directory: Path) -> int:
     root = Path(__file__).resolve().parent.parent
     readable = [
         Path(sysconfig.get_path("stdlib")),
-        *(Path(path) for path in sys.path if path.endswith("site-packages")),
+        # Debian's system Python installs packages in dist-packages; a virtual environment or the image uses site-packages.
+        *(Path(path) for path in sys.path if path.endswith(("site-packages", "dist-packages"))),
         Path("/usr/lib"),
         Path("/lib"),
         Path("/lib64"),
@@ -94,7 +95,8 @@ def restrict_filesystem(directory: Path) -> int:
     try:
         paths = {path.resolve(): READ_FILE | (READ_DIR if path.is_dir() else 0) for path in readable if path.exists()}
         paths[directory.resolve()] = READ_FILE | READ_DIR | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | REFER | TRUNCATE
-        paths[Path("/dev/null")] = READ_FILE | WRITE_FILE
+        # Opening /dev/null for writing truncates it (O_TRUNC), which Landlock checks as its own right.
+        paths[Path("/dev/null")] = READ_FILE | WRITE_FILE | TRUNCATE
         for path, access in paths.items():
             descriptor = os.open(path, os.O_PATH | os.O_CLOEXEC)
             try:
@@ -280,10 +282,40 @@ def harden(directory: Path) -> dict:
     }
 
 
+def triage(payload) -> dict:
+    """The quick static triage of one upload (socify.autopsy_worker.compute_triage): {"result": ...}, or {"refused":
+    message} when the inspection refuses the input with one of its own messages."""
+    import base64
+
+    from .autopsy_static_analysis import inspect_static_bytes
+    from .email_static import inspect_email, inspect_email_with_attachment_triage
+    from .validation import ValidationError
+
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"kind", "content", "filename", "declared_mime", "yara_source"}
+        or payload["kind"] not in {"file", "email", "email_review"}
+        or not isinstance(payload["content"], str)
+        or not isinstance(payload["filename"], str)
+        or not isinstance(payload["declared_mime"], (str, type(None)))
+        or not isinstance(payload["yara_source"], (str, type(None)))
+    ):
+        raise ValueError("Invalid triage request")
+    content = base64.b64decode(payload["content"], validate=True)
+    try:
+        if payload["kind"] == "file":
+            return {"result": inspect_static_bytes(payload["filename"], content, payload["declared_mime"], yara_source=payload["yara_source"])}
+        if payload["kind"] == "email":
+            return {"result": inspect_email_with_attachment_triage(content)}
+        return {"result": inspect_email(content)}
+    except ValidationError as exc:
+        return {"refused": exc.public_message}
+
+
 def main() -> int:
     operation = os.environ.get("SOCIFY_ANALYSIS_OPERATION")
     output = os.environ.get("SOCIFY_ANALYSIS_OUTPUT")
-    if len(sys.argv) != 1 or operation not in {"report", "sample", "probe", "yara_validation"} or not output:
+    if len(sys.argv) != 1 or operation not in {"report", "sample", "probe", "yara_validation", "triage"} or not output:
         return 2
     directory = Path(output).resolve()
     phase = "imports"
@@ -295,14 +327,19 @@ def main() -> int:
         # Load only the selected engine before installing its OS boundary.
         # A YARA request must not depend on native PDF/font initialization.
         if operation == "report":
-            from docx import Document
-            from weasyprint import HTML
+            import importlib
 
+            # The renderer imports these inside its functions; they are loaded here, while the files are still readable.
+            for module in ("docx", "docx.enum.table", "docx.oxml.ns", "docx.shared", "weasyprint", "weasyprint.urls"):
+                importlib.import_module(module)
             from .autopsy_report_render import render_files
-
-            _ = Document, HTML
         elif operation in {"sample", "yara_validation"}:
             from .autopsy_static_analysis import analyze_sample, validate_yara
+        elif operation == "triage":
+            # The inspectors and the stdlib e-mail machinery they reach are loaded before the boundary closes.
+            from . import email_static
+
+            email_static.warm_up()
 
         tempfile.tempdir = str(directory)
         phase = "input"
@@ -321,6 +358,8 @@ def main() -> int:
             result = validate_yara(payload)
             result["isolation"] = boundary
             files = {"validation": canonical(result).encode()}
+        elif operation == "triage":
+            files = {"triage": canonical(triage(payload)).encode()}
         elif operation == "report":
             files = render_files(payload)
         else:

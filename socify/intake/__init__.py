@@ -25,7 +25,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 from ..api_tokens import accepts_token
 from ..audit import record_audit
 from ..case_states import EVIDENCE_LOCKED
-from ..db import get_db, inserted_id, transaction
+from ..db import contains, get_db, inserted_id, transaction
 from ..security import actor_id, current_user, decrypt_secret, encrypt_secret, error_response, has_permission, load_principal, require_permission
 from ..timeutils import iso_now, parse_timestamp, utc_now
 from ..validation import ValidationError, ascii_integer, public_error_message
@@ -570,7 +570,11 @@ def _alert_view(row: sqlite3.Row, *, raw: bool = False) -> dict[str, Any]:
         "claimed_at": row["claimed_at"],
     }
     if raw:
-        view["raw"] = json.loads(decrypt_secret(row["raw_ciphertext"]))
+        try:
+            view["raw"] = json.loads(decrypt_secret(row["raw_ciphertext"]))
+        except ValueError:  # a payload no configured key opens: the rest of the alert still shows
+            logger.warning("intake alert %s: the original payload cannot be read", row["id"])
+            view["raw_unreadable"] = True
     return view
 
 
@@ -620,8 +624,8 @@ def list_alerts():
         return error_response("INVALID_INTAKE_FILTER", "نص البحث أطول من 200 محرف", 422)
     if query:
         # Title, rule, source id and entity values, matched as plain text (LIKE wildcards in the query are escaped).
-        pattern = "%" + query.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
-        clauses.append("(a.title LIKE ? ESCAPE '!' OR a.external_id LIKE ? ESCAPE '!' OR a.normalized LIKE ? ESCAPE '!')")
+        pattern = contains(query)
+        clauses.append("(a.title LIKE ? ESCAPE '\\' OR a.external_id LIKE ? ESCAPE '\\' OR a.normalized LIKE ? ESCAPE '\\')")
         values.extend([pattern, pattern, pattern])
     mine = request.args.get("mine", "0")
     if mine not in {"0", "1"}:
@@ -680,7 +684,10 @@ def _attach(case_id: int, row: sqlite3.Row, *, detection: bool) -> int:
     from ..autopsy_api import duplicate_record, insert_record
     from ..autopsy_domain import custody, validate_record
 
-    raw = decrypt_secret(row["raw_ciphertext"])
+    try:
+        raw = decrypt_secret(row["raw_ciphertext"])
+    except ValueError as exc:
+        raise AlertUnreadable from exc
     provenance = {
         "source": "intake",
         "integration_id": row["integration_id"],
@@ -781,6 +788,8 @@ def create_case_from_alert(row: sqlite3.Row, *, title: str | None = None, assign
         return _closed()
     except AlertClaimed:
         return _claimed()
+    except AlertUnreadable:
+        return _unreadable()
     body, status = (response[0], response[1]) if isinstance(response, tuple) else (response, response.status_code)
     if status != 201:
         return response
@@ -793,6 +802,10 @@ class AlertClosed(Exception):
 
 class AlertClaimed(Exception):
     """A colleague took the alert for triage after it was read; the surrounding transaction rolls back."""
+
+
+class AlertUnreadable(Exception):
+    """No configured key opens the alert's original payload, so it cannot become evidence; the transaction rolls back."""
 
 
 def _close_alert(alert_id: int, statement: str, values: tuple[Any, ...], claimant: int | None = None) -> None:
@@ -814,6 +827,10 @@ def _closed():
 
 def _claimed():
     return error_response("INTAKE_ALERT_CLAIMED", "يتولى زميل فرز هذا التنبيه", 409)
+
+
+def _unreadable():
+    return error_response("INTAKE_PAYLOAD_UNREADABLE", "تعذر قراءة الحمولة الأصلية بالمفتاح الحالي", 409)
 
 
 def _claimant(row: sqlite3.Row | None = None):
@@ -880,6 +897,12 @@ def alert_to_existing_case(alert_id: int):
         return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق القضية", 409)
     try:
         with transaction():
+            # Read again where the link is written: a case closed or archived a moment ago takes no new evidence.
+            current = _case_row(int(case["id"]))
+            if current is None:
+                return error_response("CASE_NOT_FOUND", "القضية غير متاحة", 404)
+            if current["status"] in EVIDENCE_LOCKED:
+                return error_response("CASE_EVIDENCE_LOCKED", "الأدلة مقفلة بعد إغلاق القضية", 409)
             _close_alert(
                 alert_id, "UPDATE intake_alerts SET status = 'linked', case_id = ?, updated_at = ? WHERE id = ?", (case_id, iso_now(), alert_id), claimant
             )
@@ -889,6 +912,8 @@ def alert_to_existing_case(alert_id: int):
         return _closed()
     except AlertClaimed:
         return _claimed()
+    except AlertUnreadable:
+        return _unreadable()
     return jsonify({"case_id": case_id, "alert_id": alert_id, "evidence_id": evidence_id})
 
 

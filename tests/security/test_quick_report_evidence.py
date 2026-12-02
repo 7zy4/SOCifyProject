@@ -84,7 +84,8 @@ def test_print_keeps_escaped_review_and_shared_evidence_limits_but_never_private
     assert "<svg onload" not in result.text and "<script>alert(2)" not in result.text and "<img src=x" not in result.text
     assert "authentication decisions only" in result.text
     assert "MFA evidence missing" in result.text
-    assert "Documentation time (UTC)" in result.text
+    # The zone reads left to right on its own, wherever the label's language places it.
+    assert 'Documentation time <bdi dir="ltr">(UTC)</bdi>' in result.text
     assert "Missing evidence does not establish absence of compromise" not in result.text
     assert "Showing 1 of 1" not in result.text
     assert "raw_data" not in json.dumps(summary["evidence_notes"])

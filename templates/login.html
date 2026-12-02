@@ -18,6 +18,7 @@
 </head>
 <body class="auth-shell">
   <a class="skip-link" href="#auth-form" data-ui-copy>انتقل إلى النموذج</a>
+  <button class="button ghost language-toggle" type="button" data-language-toggle>English</button>
   <main class="auth-layout auth-focused">
     <a class="brand auth-logo" translate="no" href="{{ url_for('ui.index') }}">{{ brand_mark() }}<span class="brand-wordmark" lang="en" dir="ltr">SOCify</span></a>
     <section class="auth-card" aria-labelledby="auth-title">
@@ -26,13 +27,13 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="next" value="{{ next_path }}">
         <h1 id="auth-title" class="sr-only" data-ui-copy>تسجيل الدخول</h1>
-        {% if csrf_error %}<div class="notice" role="alert">{{ csrf_error }}<p dir="ltr">CSRF: {{ csrf_reason }} | {{ csrf_correlation_id }}</p></div>{% endif %}
+        {% if csrf_error %}<div class="notice" role="alert">{{ csrf_error }}<p><span class="meta-line"><bdi dir="ltr">CSRF: {{ csrf_reason }}</bdi><span class="meta-separator"> | </span><bdi dir="ltr">{{ csrf_correlation_id }}</bdi></span></p></div>{% endif %}
         {% if session_ended_idle %}<div class="notice" role="status" data-ui-copy>انتهت جلستك لعدم النشاط. سجّل الدخول للمتابعة.</div>{% endif %}
-        {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<div class="notice {{ category }}" role="alert" data-ui-copy>{{ message }}</div>{% endfor %}{% endwith %}
+        {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<div class="notice {{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}" data-ui-copy>{{ message }}</div>{% endfor %}{% endwith %}
         <label for="email" data-ui-copy>البريد الإلكتروني</label>
         <input id="email" name="email" type="email" autocomplete="username" required maxlength="254" spellcheck="false" dir="ltr">
         <label for="password" data-ui-copy>كلمة المرور</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128">
+        <input id="password" name="password" type="password" dir="ltr" autocomplete="current-password" required maxlength="128">
         <details class="auth-mfa" {% if request.args.get('mfa') == '1' %}open{% endif %}><summary data-ui-copy>رمز التحقق</summary><label for="mfa_code" data-ui-copy>رمز MFA أو الاسترداد</label><input id="mfa_code" name="mfa_code" type="text" inputmode="text" spellcheck="false" autocomplete="one-time-code" maxlength="64" dir="ltr"></details>
         <button class="button primary full" type="submit" data-ui-copy>دخول</button>
       </form>

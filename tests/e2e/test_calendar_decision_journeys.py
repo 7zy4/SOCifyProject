@@ -29,7 +29,7 @@ from tests.e2e.test_report_recovery_journeys import report, report_path
 from tests.e2e.test_review_workflow import review_session
 from tests.e2e.test_timeline_decision_journeys import local_input
 
-ARTIFACTS = Path("artifacts/usability_campaign/calendar-decisions")
+ARTIFACTS = Path("artifacts/e2e/calendar")
 SCENARIOS = {
     "NEXT-13-cancelled-not-delivered": {
         "goal": "Assess delivery after a withdrawn request and advance the remaining active case.",
@@ -52,7 +52,7 @@ SCENARIOS = {
     "NEXT-16-dst-repeated-hour": {
         "goal": "Review a response spanning a repeated local hour without losing the distinct instants.",
         "interpretation": "01:15 at -04:00 to 01:45 at -05:00 is ninety minutes, not thirty or zero.",
-        "nearest": "test_case_continuity_journeys.py:sla-business-calendar; source_clock_offsets ingestion campaign",
+        "nearest": "test_case_continuity_journeys.py:sla-business-calendar; source clock offset ingestion tests",
         "novelty": "Calendar configuration and fixed-offset parsing do not exercise a user comparing repeated-hour evidence with measured SLA.",
     },
     "NEXT-33-impossible-response-chronology": {
@@ -464,7 +464,7 @@ def test_calendar_decisions_preserve_evidenced_work(app, database, monkeypatch, 
 @pytest.mark.e2e
 @pytest.mark.parametrize("language", ["ar", "en"])
 def test_response_metric_rendering_preserves_zero_missing_and_invalid_values(app, monkeypatch, language):
-    """Component contracts are not additional user tasks or campaign scenarios."""
+    """Component contracts are not additional user tasks or decision scenarios."""
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(review_module, "ARTIFACTS", ARTIFACTS)
     with review_session(app, language, "response-metric-render-contract", create_case=False) as (j, _manager, result):

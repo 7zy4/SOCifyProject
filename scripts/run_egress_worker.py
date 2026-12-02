@@ -33,14 +33,24 @@ log = logging.getLogger("socify.egress")
 RELAY_TYPES = {"get_json", "post_form"}
 RELAY_BODY_LIMIT = 64 * 1024
 RELAY_READ_TIMEOUT = 10.0
+RELAY_WORKERS = 8
 
 
 class PermanentFailure(Exception):
     """A delivery that retrying cannot fix, such as an unknown destination or a 4xx answer."""
 
 
+class RetryLater(ConnectionError):
+    """A delivery that may succeed later, such as a 429 or 5xx answer; its text is SOCify's own."""
+
+
 def vetted_address(host: str, port: int, allowlist: frozenset[str]) -> tuple:
-    """The first public address for an allowlisted host; any non-public answer refuses the whole host."""
+    """The first public address for an allowlisted host; any non-public answer refuses the whole host. The host is
+    compared as the allowlist is written: lower case, without a trailing dot, international names in their ASCII form."""
+    try:
+        host = host.strip().encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError as exc:
+        raise PermanentFailure("host is not a valid name") from exc
     if host not in allowlist:
         raise PermanentFailure("host is not in SOCIFY_EGRESS_ALLOWLIST")
     answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -100,7 +110,7 @@ def send_webhook(settings: EgressSettings, message, payload: dict) -> int:
     if 200 <= response.status < 300:
         return response.status
     if response.status in {408, 429} or response.status >= 500:
-        raise ConnectionError(f"destination answered {response.status}")
+        raise RetryLater(f"destination answered {response.status}")
     raise PermanentFailure(f"destination answered {response.status}")
 
 
@@ -173,7 +183,7 @@ def send_containment(settings: EgressSettings, message, payload: dict) -> tuple[
         result = run(config, connector_transport(settings, config), payload)
     except ConnectorFailure as failure:
         if failure.retry:
-            raise ConnectionError(failure.code) from failure
+            raise RetryLater(failure.code) from failure
         raise PermanentFailure(failure.code) from failure
     return 200, result
 
@@ -213,7 +223,7 @@ def send_enrichment(settings: EgressSettings, message, payload: dict) -> tuple[i
         return 200, lookup(message["target"], key, enrichment_transport(settings), payload["indicator_type"], payload["indicator_value"])
     except EnrichmentFailure as failure:
         if failure.retry:
-            raise ConnectionError(failure.code) from failure
+            raise RetryLater(failure.code) from failure
         raise PermanentFailure(failure.code) from failure
 
 
@@ -239,11 +249,21 @@ def deliver_one(connection, settings: EgressSettings) -> bool:
         # A message that cannot be built (for example a header with a line break) fails alone; delivery goes on.
         outcome = finish(connection, message, sent=False, max_attempts=int(message["attempts"]), error="invalid message: " + type(error).__name__)
     except (OSError, smtplib.SMTPException, ValidationError, ConnectionError, TimeoutError) as error:
-        outcome = finish(connection, message, sent=False, max_attempts=settings.max_attempts, error=type(error).__name__ + ": " + str(error)[:200])
+        # The error's class names the failure; its text can carry a destination's answer or address, so it stays out.
+        outcome = finish(connection, message, sent=False, max_attempts=settings.max_attempts, error=delivery_error(error))
     else:
         outcome = finish(connection, message, sent=True, max_attempts=settings.max_attempts, status_code=status, detail=detail)
     log.info("egress_delivery id=%s kind=%s outcome=%s attempt=%s", message["id"], message["kind"], outcome, message["attempts"])
     return True
+
+
+def delivery_error(error: BaseException) -> str:
+    """A fixed description of a failed attempt: the error class, and for SOCify's own refusals their own text."""
+    if isinstance(error, ValidationError):
+        return "ValidationError: " + error.public_message
+    if isinstance(error, RetryLater):
+        return "RetryLater: " + str(error)
+    return type(error).__name__
 
 
 def relay(settings: EgressSettings, request: dict) -> dict:
@@ -291,9 +311,15 @@ def relay_handler(settings: EgressSettings):
             if self.path != "/relay" or scheme.lower() != "bearer" or not hmac.compare_digest(supplied.strip().encode(), str(settings.relay_token).encode()):
                 self._answer(401, {"error": "unauthorized"})
                 return
-            declared = self.headers.get("Content-Length", "")
-            length = int(declared) if re.fullmatch(r"[0-9]{1,9}", declared) else 0
-            if not 0 < length <= RELAY_BODY_LIMIT:
+            declared = self.headers.get("Content-Length")
+            if declared is None:
+                self._answer(411, {"error": "length required"})
+                return
+            if not re.fullmatch(r"[0-9]{1,9}", declared) or int(declared) == 0:
+                self._answer(400, {"error": "invalid request length"})
+                return
+            length = int(declared)
+            if length > RELAY_BODY_LIMIT:
                 self._answer(413, {"error": "request too large"})
                 return
             try:
@@ -315,11 +341,38 @@ def relay_handler(settings: EgressSettings):
     return Handler
 
 
+class RelayServer(ThreadingHTTPServer):
+    """The relay with at most RELAY_WORKERS requests in progress; a connection beyond that is closed at once instead of
+    getting a thread of its own, so a flood of slow clients cannot exhaust the service's threads or memory."""
+
+    daemon_threads = True
+
+    def __init__(self, address, handler, workers: int = RELAY_WORKERS):
+        super().__init__(address, handler)
+        self._slots = threading.BoundedSemaphore(workers)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 def serve(settings: EgressSettings, once: bool = False, sleep=time.sleep) -> None:
     connection = connect_outbox(settings.outbox)
     heartbeat = Heartbeat("egress")
     if settings.relay_token and not once:
-        server = ThreadingHTTPServer(("0.0.0.0", settings.relay_port), relay_handler(settings))  # noqa: S104  # nosec B104  # the app reaches the relay on the internal network; no port is published
+        server = RelayServer(("0.0.0.0", settings.relay_port), relay_handler(settings))  # noqa: S104  # nosec B104  # inside the container on the egress network only; no port is published and the relay token guards it
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         heartbeat.beat(connection, "ready", force=True)

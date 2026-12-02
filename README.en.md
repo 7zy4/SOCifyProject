@@ -42,15 +42,20 @@ It runs on the team's own server: evidence and reports are encrypted in its data
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/cases-ar-light.png" alt="The case list in Arabic, light mode"><p align="center">The team's cases with severity, status and owners</p></td>
-    <td width="50%"><img src="docs/images/timeline-en-dark.png" alt="A case timeline in English, dark mode"><p align="center">The attack-chain timeline inside a case</p></td>
+    <td width="50%"><img src="docs/images/cases-ar-light.png" alt="The case list in Arabic, light mode"><p align="center">Open team cases with severity, status and owners, plus pending containment approvals and regulatory deadlines</p></td>
+    <td width="50%"><img src="docs/images/timeline-en-dark.png" alt="A case timeline in English, dark mode"><p align="center">The attack chain on the case timeline: phishing, execution, credential theft, command and control and lateral movement through to host isolation</p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/performance-ar-dark.png" alt="Team performance in Arabic, dark mode"><p align="center">A month of team performance: flow, workload, completion and deadlines</p></td>
-    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="The incoming alert queue in English, light mode"><p align="center">Incoming Wazuh and EDR alerts with severity and who is triaging them</p></td>
+    <td width="50%"><img src="docs/images/performance-ar-dark.png" alt="Team performance in Arabic, dark mode"><p align="center">Thirty days of team performance: cases opened and closed, and the current workload by severity</p></td>
+    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="The incoming alert queue in English, light mode"><p align="center">Incoming Wazuh, Elastic EDR and web-proxy alerts with severity, repeats and who is triaging them, beside the case alert channels</p></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/report-ar-light.png" width="70%" alt="The printable case report in Arabic"><p align="center">The printable case report, saved as PDF</p></td>
+    <td width="50%"><img src="docs/images/response-en-dark.png" alt="Containment requests in a case in English, dark mode"><p align="center">Containment requests mapped to D3FEND, approved by a second person, with the result of a simulated run</p></td>
+    <td width="50%"><img src="docs/images/compliance-ar-light.png" alt="Regulatory compliance for a case in Arabic, light mode"><p align="center">NCA and SAMA notification deadlines as the team manager set them, and which were met on time</p></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/threat-intel-en-dark.png" alt="The watchlist in English, dark mode"><p align="center">The indicator watchlist and its matches in the case logs</p></td>
+    <td width="50%"><img src="docs/images/report-ar-light.png" alt="The printable case report in Arabic"><p align="center">The printable case report with its Arabic and English titles and SHA-256 fingerprint</p></td>
   </tr>
 </table>
 
@@ -87,6 +92,13 @@ The guides under `docs/` are written in Arabic; this page summarises them in Eng
 - **Organisations whose data must stay in-house**, such as government and regulated sectors: it runs on the team's server, evidence is encrypted, analysis is isolated, and nothing is sent to an outside service by default.
 - **Arabic-speaking teams**: the interface and reports are Arabic first, with English alongside.
 - **Training and universities**: a ready demonstration in Codespaces with synthetic data generated at start-up.
+
+What the platform preserves:
+
+- **One place from the log to the approved report**: import, triage, investigation, response and the report all live in the same case.
+- **Evidence that can be defended**: file hashes, chain of custody, a report whose content and hash are kept when it is created, and an independent reviewer who is not the report's author.
+- **Measurement for managers**: response deadlines in business hours with holidays, the time spent in detection, acknowledgement, containment and recovery, and dashboards for the team and each analyst.
+- **Complete privacy**: threat intelligence, YARA rules and GeoIP data are imported and matched locally.
 
 ## When to use it
 
@@ -198,13 +210,13 @@ To report a vulnerability, follow the [security policy](SECURITY.md). Details ar
 
 ## Quality and tests
 
-The project has 3,699 automated tests: 1,044 browser tests that drive the interface in Arabic and English, and 2,655 without a browser, including 799 unit, 1,198 integration and 657 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
+The project has 3,859 automated tests: 1,046 browser tests that drive the interface in Arabic and English, and 2,813 without a browser, including 903 unit, 1,235 integration and 675 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
 
 - Formatting and linting (Ruff), type checking (mypy), and test coverage of at least 90%.
-- Static security analysis (Bandit and CodeQL), dependency vulnerability checks (pip-audit), secret scanning (detect-secrets) and an SBOM.
+- Static security analysis (Bandit in the gates, and CodeQL through GitHub code scanning), dependency vulnerability checks (pip-audit), secret scanning (detect-secrets) and an SBOM.
 - Browser tests across eight parallel runners, with accessibility checks (axe) and a brand audit of 136 page views in two languages, two modes and two sizes.
 - Full container acceptance, a one-million-event performance benchmark, and layout checks on a long bilingual PDF report.
-- Dependencies are locked by hash, and Dependabot follows their updates and advisories.
+- Dependencies are locked by hash, their updates are reviewed by hand, and pip-audit checks all three lockfiles for published advisories on every run.
 
 To run the tests locally with Python 3.12:
 
@@ -214,7 +226,7 @@ python -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-On Windows use `.venv\Scripts\` instead of `.venv/bin/`. Browser tests run with `pytest -m e2e tests/e2e` after `python -m playwright install chromium` and `npm install --no-save axe-core@4.14.0`; some need the isolated analysis service on Linux, as in CI.
+On Windows use `.venv\Scripts\` instead of `.venv/bin/`. Browser tests run with `pytest -m e2e tests/e2e` after `python -m playwright install chromium` and `python tools/fetch_axe_core.py` (axe-core 4.14.0, checked against its published SHA-512); some need the isolated analysis service on Linux, as in CI.
 
 Or run them on Linux in containers as CI does, from any system with Docker: the isolated analysis service in its own container and the tests in a second container with no network, using images built once and reused (Chromium, the report tools and axe-core preinstalled), removed after every run. Runs are parallel (`pytest-xdist`), and each worker opens Chromium once and gives every test its own isolated context.
 
@@ -268,7 +280,7 @@ The guides are in Arabic.
 | `docs/` | Usage, operations and security guides and the API specification |
 | `tests/` | Unit, integration, security and browser tests, with their samples in `tests/fixtures/` |
 | `tools/` | Quality tools: brand audit, benchmarks and OpenAPI generation |
-| `.github/` | Quality gates, CodeQL, Dependabot, and issue and pull request templates |
+| `.github/` | Quality gates, dependency review, and issue and pull request templates; CodeQL runs through GitHub code scanning |
 | `requirements*.txt` | Hash-locked dependencies |
 | `app.py` | The application service entry point (Gunicorn) |
 | `run.py` | Local development server, which refuses production mode |

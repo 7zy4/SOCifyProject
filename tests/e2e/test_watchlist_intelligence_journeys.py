@@ -167,12 +167,16 @@ def test_analyst_can_interpret_and_act_on_retained_indicators(app, language, sce
                         j.click("button", SCAN, watch(j))
                         assert state(j) == [initial_watch, initial_alerts]
                     elif scenario == "watchlist-disable-reactivate":
-                        j.click("button", "إيقاف", watch_row(j))
+                        # Switching an indicator off or on changes what the whole team watches: the analyst is offered
+                        # neither, and the intelligence owner (here the manager) decides.
+                        expect(watch_row(j).get_by_role("button", name=j.text("إيقاف"), exact=True)).to_have_count(0)
+                        manager.nav("المؤشرات")
+                        manager.click("button", "إيقاف", watch_row(manager))
                         upload(j, "later")
                         assert len(state(j)[1]["items"]) == 1
                         j.nav("المؤشرات")
                         expect(watch_row(j)).to_contain_text(j.text("متوقف"))
-                        j.click("button", "تفعيل", watch_row(j))
+                        manager.click("button", "تفعيل", watch_row(manager))
                         j.click("button", SCAN, watch(j))
                         assert len(state(j)[1]["items"]) == 2
                         assert state(j)[0]["items"][0]["hits_count"] == 2

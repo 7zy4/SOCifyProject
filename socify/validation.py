@@ -8,6 +8,12 @@ import re
 TECHNIQUE_ID = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")
 TECHNIQUE_IN_TEXT = re.compile(r"\bT[0-9]{4}(?:\.[0-9]{3})?\b")
 
+# The bidirectional formatting characters: the Arabic letter mark, the left-to-right and right-to-left marks, the
+# embeddings and overrides, and the isolates. Every module that keeps them out of a page, a report, a file name or a
+# provider's text uses this one set, so none of them misses one the others catch.
+BIDI_CONTROL_CHARS = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+BIDI_CONTROLS = re.compile(f"[{BIDI_CONTROL_CHARS}]")
+
 
 def ascii_integer(value: object, digits: int = 19) -> int | None:
     """``value`` as a non-negative integer when it is text of 1 to ``digits`` ASCII digits, else None.
