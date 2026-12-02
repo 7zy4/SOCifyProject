@@ -491,19 +491,27 @@ async function autopsyCases(page = null, query = null) {
     : [];
   const root = node("div", { class: "cases-view" }, [pageHead(SOCifyLocale.text("القضايا"), null, headActions), onboarding, approvals, regulatory, filters]);
   if (claimable.items?.length) {
-    root.append(panel(SOCifyLocale.text("قضايا متاحة لاستلام الملكية"), table([
+    root.append(panel(SOCifyLocale.text("قضايا متاحة لاستلام الملكية"), cardTable([
       { label: SOCifyLocale.text("المرجع"), value: (row) => node("bdi", { class: "case-reference", text: row.reference }) },
-      { label: SOCifyLocale.text("القضية"), value: "title" },
+      { label: SOCifyLocale.text("القضية"), value: "title", card: "lead" },
       { label: SOCifyLocale.text("الخطورة"), value: (row) => autopsyBadge(row.severity) },
       { label: SOCifyLocale.text("أنشأها"), value: (row) => row.creator_name || "—" },
-      { label: SOCifyLocale.text("إجراء"), value: (row) => button(SOCifyLocale.text("استلام الملكية"), async () => {
+      { label: SOCifyLocale.text("إجراء"), card: "action", value: (row) => button(SOCifyLocale.text("استلام الملكية"), async () => {
         await api(`/api/cases/${row.id}/claim`, { method: "POST", body: {} });
         window.location.assign(`/cases/${row.id}`);
       }, "primary") }
-    ], claimable.items), true));
+    ], claimable.items, "case-table claimable-case-table"), true));
   }
   if (window.SOCifyWorkspace?.selection.required) root.append(window.SOCifyWorkspace.chooser(data.items));
-  if (!window.SOCifyWorkspace?.selection.required) root.append(data.items.length ? table([{ label: SOCifyLocale.text("المرجع"), value: (row) => node("bdi", { class: "case-reference", text: row.reference }) }, { label: SOCifyLocale.text("القضية"), value: (row) => node("a", { class: "case-link", href: autopsyCaseURL(row.id, { list_q: query, list_page: page }), text: row.title }) }, { label: SOCifyLocale.text("الحالة"), value: (row) => autopsyBadge(row.status, "case") }, { label: SOCifyLocale.text("الخطورة"), value: (row) => autopsyBadge(row.severity) }, { label: SOCifyLocale.text("الأدلة"), value: "evidence_count" }, { label: SOCifyLocale.text("المسؤول"), value: (row) => personChip(row.assignee_name) }, { label: SOCifyLocale.text("فتح"), value: (row) => linkedButton(SOCifyLocale.text("فتح"), autopsyCaseURL(row.id, { list_q: query, list_page: page })) }], data.items) : emptyState(SOCifyLocale.text("لا توجد قضايا في النطاق المصرح"),null));
+  if (!window.SOCifyWorkspace?.selection.required) root.append(data.items.length ? cardTable([
+    { label: SOCifyLocale.text("المرجع"), value: (row) => node("bdi", { class: "case-reference", text: row.reference }) },
+    { label: SOCifyLocale.text("القضية"), card: "lead", value: (row) => node("a", { class: "case-link", href: autopsyCaseURL(row.id, { list_q: query, list_page: page }), text: row.title }) },
+    { label: SOCifyLocale.text("الحالة"), value: (row) => autopsyBadge(row.status, "case") },
+    { label: SOCifyLocale.text("الخطورة"), value: (row) => autopsyBadge(row.severity) },
+    { label: SOCifyLocale.text("الأدلة"), value: "evidence_count" },
+    { label: SOCifyLocale.text("المسؤول"), value: (row) => personChip(row.assignee_name) },
+    { label: SOCifyLocale.text("فتح"), card: "action", value: (row) => linkedButton(SOCifyLocale.text("فتح"), autopsyCaseURL(row.id, { list_q: query, list_page: page })) }
+  ], data.items, "case-table") : emptyState(SOCifyLocale.text("لا توجد قضايا في النطاق المصرح"),null));
   const pages = node("div", { class: "action-row pagination" }, node("p", {}, metaLine([SOCifyLocale.template`${data.total} قضية`, SOCifyLocale.template`الصفحة ${page}`], "")));
   if (page > 1) pages.append(button(SOCifyLocale.text("السابق"), () => autopsyCases(page - 1, query).catch(handleError)));
   if (page * 25 < data.total) pages.append(button(SOCifyLocale.text("التالي"), () => autopsyCases(page + 1, query).catch(handleError)));

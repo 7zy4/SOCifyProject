@@ -42,6 +42,7 @@ from tests.e2e.test_timeline_decision_journeys import local_input
 from tests.integration.test_source_https_transport import tls_source  # noqa: F401 -- real owned TLS peer
 
 ARTIFACTS = Path("artifacts/usability_campaign/native-delivery-decisions")
+# The bytes of tests/fixtures/import/events.json, read from a pinned public revision so the digest below never moves.
 PUBLIC_URL = "https://raw.githubusercontent.com/7zy4/SOCifyProject/154c1ae8352b62e5fd2749f306c42ffddc7c3f22/fixtures/import/events.json"
 # Pinned digest of the public fixture above, not an authentication credential.
 PUBLIC_SHA256 = "4510583353c18c71f4ae84f44600c7d10f10ef3050241bad24d0477740bcbd57"  # pragma: allowlist secret

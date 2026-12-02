@@ -1,6 +1,8 @@
 import copy
 import hashlib
 import io
+import re
+from pathlib import Path
 
 import pytest
 from defusedxml import ElementTree as ET
@@ -146,3 +148,52 @@ def test_report_explains_generated_scope_and_timing_without_rewriting_retained_e
     assert "عدد الأصول الموثقة" in cells and "فُحص ضمن نطاق موثق" in cells and "مصعّدة" in cells
     assert hashlib.sha256(canonical(payload).encode()).hexdigest() == expected_hash
     assert canonical(payload) == original
+
+
+COVER = re.compile(r'<header class="report-cover".*?</header>', re.S)
+WORDMARK = '<p class="report-wordmark" translate="no"><bdi lang="en" dir="ltr">SOCify</bdi></p>'
+
+
+@pytest.mark.parametrize("language", ["ar", "en"])
+def test_the_cover_sets_direction_on_inline_isolates_and_frames_the_digest(language):
+    payload = {
+        "case": {"title": "تحقيق في رسالة الفاتورة", "title_en": "Invoice message investigation", "reference": "CASE-COVER"},
+        "revision": 2,
+        "language": language,
+    }
+    document = render_html(payload)
+    cover = COVER.search(document)[0]
+    # No block paragraph of the cover carries its own direction or language: each run is an inline isolate, so every
+    # line starts at the document's start edge whatever its script.
+    assert not re.search(r"<p\b[^>]*\b(?:dir|lang)=", cover), cover
+    assert WORDMARK in cover
+    other, direction, secondary = ("en", "ltr", "Invoice message investigation") if language == "ar" else ("ar", "rtl", "تحقيق في رسالة الفاتورة")
+    assert f'<p class="report-title-en"><bdi lang="{other}" dir="{direction}">{secondary}</bdi></p>' in cover
+    assert re.search(r'<p class="report-digest"><bdi dir="ltr">SHA-256: [0-9a-f]{64}</bdi></p>', document)
+    assert not re.search(r'<p dir="ltr">SHA-256', document)
+    branded = COVER.search(render_html({**payload, "brand": {"display_name": "Gulf Response Team"}}))[0]
+    assert '<p class="report-wordmark" translate="no"><bdi dir="auto">Gulf Response Team</bdi></p>' in branded
+    assert not re.search(r"<p\b[^>]*\b(?:dir|lang)=", branded), branded
+
+
+def test_regulatory_cover_and_headings_isolate_latin_like_the_investigation_report():
+    from tests.unit.test_regulatory_report_quality import _payload
+
+    for language in ("ar", "en"):
+        document = render_html(_payload("executive_brief", language))
+        cover = COVER.search(document)[0]
+        assert WORDMARK in cover and not re.search(r"<p\b[^>]*\b(?:dir|lang)=", cover), cover
+        verification = re.search(r'<section class="report-verification"><h2>(.*?)</h2>', document)[1]
+        assert ("<bdi" in verification) == (language == "en"), verification
+    english = render_html({"case": {"title": "Retained case", "reference": "CASE-TOC"}, "revision": 1, "language": "en"})
+    assert '<h2><bdi dir="ltr">Contents</bdi></h2>' in english
+
+
+def test_report_styles_keep_the_outline_columns_level_and_the_digest_inside_its_box():
+    css = Path("static/report.css").read_text(encoding="utf-8")
+    entry = re.search(r"^\.report-outline li \{([^}]*)\}", css, re.M)[1]
+    # A block margin on an entry is dropped at the top of the second column only, which offsets the two columns.
+    assert "margin: 0;" in entry and "margin-block" not in entry and "padding-block" in entry
+    digest = re.search(r"^\.report-digest \{([^}]*)\}", css, re.M)[1]
+    for declaration in ("text-align: start", "border: 0.75pt solid", "padding:", "font-size: 9pt", "overflow-wrap: anywhere"):
+        assert declaration in digest, declaration

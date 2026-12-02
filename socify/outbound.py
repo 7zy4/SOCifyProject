@@ -90,6 +90,8 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_h
         raise ValidationError("بيانات الاعتماد غير مسموحة داخل عنوان المصدر")
     if hostname not in {host.lower().rstrip(".") for host in allowed_hosts}:
         raise ValidationError("المضيف غير موجود في قائمة السماح")
+    # Internal hosts are compared in the same form as the allowlist, so "Wazuh.Example.Test." still names the host.
+    internal_hosts = {host.lower().rstrip(".") for host in private_hosts}
     try:
         addresses = tuple(socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM))
     except OSError as exc:
@@ -101,7 +103,7 @@ def resolve_external_target(endpoint: str, allowed_hosts: set[str], *, private_h
             ip = policy_address(address[0])
         except ValueError as exc:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة") from exc
-        internal = hostname in private_hosts and ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
+        internal = hostname in internal_hosts and ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
         if family not in {socket.AF_INET, socket.AF_INET6} or not (ip.is_global or internal) or ip.is_multicast or ip.is_reserved:
             raise ValidationError("عنوان المضيف محجوب بواسطة سياسة الشبكة")
     path = parsed.path or "/"

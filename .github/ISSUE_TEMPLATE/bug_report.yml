@@ -1,0 +1,76 @@
+name: بلاغ خطأ / Bug report
+description: سلوك في SOCify لا يطابق المتوقع. Something in SOCify does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        لا تكتب هنا ثغرة أمنية ولا كلمات مرور ولا مفاتيح ولا سجلات حقيقية. الثغرات عبر [الإبلاغ الخاص](https://github.com/7zy4/SOCifyProject/security/advisories/new).
+
+        Do not post security vulnerabilities, passwords, keys or real logs here. Report vulnerabilities through [private reporting](https://github.com/7zy4/SOCifyProject/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: الإصدار / Version
+      description: الرقم الذي يعيده GET /health/live، أو معرّف commit. The version GET /health/live returns, or the commit.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: طريقة التشغيل / Deployment
+      options:
+        - Docker Compose (loopback)
+        - Docker Compose خلف وكيل TLS / behind a TLS proxy
+        - Codespaces
+        - تشغيل محلي للتطوير / Local development (python run.py)
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: لغة الواجهة / Interface language
+      multiple: true
+      options:
+        - العربية / Arabic
+        - English
+  - type: textarea
+    id: steps
+    attributes:
+      label: خطوات إعادة الإنتاج / Steps to reproduce
+      description: ببيانات اصطناعية. With synthetic data.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: السلوك المتوقع / Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: السلوك الفعلي / Actual behaviour
+      description: رسالة الخطأ أو رمز الرفض ومعرّف الطلب إن ظهر. The error message or refusal code, and the correlation id if shown.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: سجلات الخدمة / Service logs
+      description: من docker compose logs بعد إزالة الأسرار والبيانات الحقيقية. From docker compose logs, with secrets and real data removed.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: قبل الإرسال / Before submitting
+      options:
+        - label: أزلت كلمات المرور والمفاتيح والسجلات الحقيقية / I removed passwords, keys and real logs
+          required: true
+        - label: ليس هذا ثغرة أمنية / This is not a security vulnerability
+          required: true

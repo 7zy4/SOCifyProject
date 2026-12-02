@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: الإبلاغ الخاص عن ثغرة أمنية / Report a security vulnerability privately
+    url: https://github.com/7zy4/SOCifyProject/security/advisories/new
+    about: لا تفتح Issue عامة لثغرة أمنية؛ يصل البلاغ الخاص إلى المشرف وحده. Never open a public issue for a vulnerability; a private report reaches the maintainer only.
+  - name: الأدلة / Documentation
+    url: https://github.com/7zy4/SOCifyProject/tree/final/docs
+    about: التشغيل والتحقيق والأمان واستكشاف الأعطال. Operations, investigation, security and troubleshooting guides.

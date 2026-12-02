@@ -107,12 +107,13 @@ def add_report_run(paragraph, text, bold=False):
 # paragraph and run element by element, which cost several CPU seconds on a demo-sized investigation.
 W_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 # Characters XML 1.0 cannot carry are shown as \uXXXX, as display() shows bidi controls, instead of failing the render.
-XML_UNSAFE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+# Tab, carriage return and line feed are valid XML and stay as they are (run_xml turns them into w:tab and w:br).
+XML_UNSAFE_TABLE = {code: f"\\u{code:04x}" for code in (*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0xFFFE, 0xFFFF)}
 RUN_BREAKS = re.compile(r"([\t\r\n])")
 
 
 def xml_text(text: str) -> str:
-    return html.escape(XML_UNSAFE.sub(lambda match: f"\\u{ord(match[0]):04x}", text), quote=False)
+    return html.escape(text.translate(XML_UNSAFE_TABLE), quote=False)
 
 
 def twips(points: float) -> int:

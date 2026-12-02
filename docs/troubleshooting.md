@@ -1,3 +1,5 @@
+<div dir="rtl">
+
 # استكشاف الأعطال
 
 ## ابدأ من النتيجة الظاهرة
@@ -28,17 +30,25 @@
 
 ## فحص الخدمات
 
+<div dir="ltr">
+
 ```bash
 curl -fsS http://127.0.0.1:5000/health/ready
 docker compose ps
 docker compose logs --tail 100 analysis autopsy-worker import-worker
 ```
 
+</div>
+
 - لفحص حساب وقاعدة دون تغييرهما:
+
+<div dir="ltr">
 
 ```bash
 docker compose exec socify python -m scripts.bootstrap_team --email owner@example.com --status
 ```
+
+</div>
 
 - تعليمات استعادة الحساب في [Codespaces](codespaces.md#استعادة-الدخول).
 - لا تُعد إرسال طلب نجح قبل تحديث الصفحة؛ افحص النتيجة الحالية لتجنب عمل مكرر.
@@ -62,10 +72,16 @@ docker compose exec socify python -m scripts.bootstrap_team --email owner@exampl
 
 - لعرض أسباب الرفض من سجل التطبيق:
 
+<div dir="ltr">
+
 ```bash
 docker compose logs socify | grep csrf_rejected
 ```
 
+</div>
+
 - يحتوي سطر التشخيص على السبب ومعرّف الطلب؛ لا تنشر بقية سجل التشغيل قبل مراجعته.
 
 [دليل التشغيل](operations.md) | [دليل الأمان](security-guide.md)
+
+</div>

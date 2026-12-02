@@ -42,7 +42,9 @@ tr { break-inside: avoid; }
 .report-outline { border: 0.75pt solid var(--line); border-radius: 4pt; padding: 12pt 14pt; margin-block: 16pt; }
 .report-outline h2 { font-size: 12pt; margin: 0 0 8pt; border: 0; padding: 0; }
 .report-outline ul { padding-inline-start: 16pt; columns: 2; column-gap: 20pt; margin: 0; }
-.report-outline li { margin-block: 3pt; break-inside: avoid; font-size: 10pt; }
+/* Spacing between entries is padding, not margin: a margin at the top of the second column is dropped at the column
+   break while the first column keeps its own, which set the two columns 3pt apart. */
+.report-outline li { margin: 0; padding-block: 1.5pt; break-inside: avoid; font-size: 10pt; }
 .report-line { margin: 0 0 4pt; }
 /* The team's footer line closes the document: set apart from the last table, with room below its descenders so the
    last line never sits on the page's bottom margin. */
@@ -52,6 +54,10 @@ tr { break-inside: avoid; }
 .report-line.depth-3 { padding-inline-start: 36pt; }
 .report-integrity { color: var(--paper-muted); font-size: 9pt; }
 .report-integrity-reference { overflow-wrap: anywhere; }
+/* The cover's digest: a framed block read from the start edge, the label and the hash read left to right in one isolate, the
+   hash free to break anywhere so it never runs past the box. */
+.report-digest { margin-block: 0 12pt; text-align: start; padding: 6pt 10pt; border: 0.75pt solid var(--line); border-radius: 4pt; color: var(--paper-muted); font-size: 9pt; line-height: 1.5; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.report-digest bdi { overflow-wrap: anywhere; }
 pre, code { font: 400 9pt/1.55 "IBM Plex Sans Arabic", sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 @media (max-width: 700px) { body { margin: 0; padding: 20pt 12pt; border: 0; } .report-outline ul { columns: 1; } }
 @media print { html, body { background: #FFFFFF; } body { width: auto; max-width: none; padding: 0; margin: 0; border: 0; } .report-outline { display: none; } }

@@ -1,7 +1,11 @@
 /* Locally hosted OFL fonts. Sources and licenses accompany each family.
-   Two families only, both drawn for Arabic and Latin: Kufam for headings, IBM Plex Sans Arabic for everything else. */
+   Two families only: Kufam for headings and the SOCify wordmark, IBM Plex Sans Arabic for everything else. Kufam is an
+   Arabic display face, so headings use "Kufam Arabic", the same file limited to the Arabic script: a Latin word in a
+   heading or case title (a reference, a host name, an English title) is drawn by IBM Plex Sans Arabic, next in the
+   stack. Only the wordmark uses the whole Kufam face, Latin letters included. */
 @font-face { font-family:"IBM Plex Sans Arabic"; font-style:normal; font-weight:400; font-display:swap; src:url("fonts/IBMPlexSansArabic-Regular.woff2") format("woff2"); }
 @font-face { font-family:"IBM Plex Sans Arabic"; font-style:normal; font-weight:500; font-display:swap; src:url("fonts/IBMPlexSansArabic-Medium.woff2") format("woff2"); }
 @font-face { font-family:"IBM Plex Sans Arabic"; font-style:normal; font-weight:600; font-display:swap; src:url("fonts/IBMPlexSansArabic-SemiBold.woff2") format("woff2"); }
 @font-face { font-family:"IBM Plex Sans Arabic"; font-style:normal; font-weight:700; font-display:swap; src:url("fonts/IBMPlexSansArabic-Bold.woff2") format("woff2"); }
 @font-face { font-family:"Kufam"; font-style:normal; font-weight:400 900; font-display:swap; src:url("fonts/Kufam.woff2") format("woff2"); }
+@font-face { font-family:"Kufam Arabic"; font-style:normal; font-weight:400 900; font-display:swap; src:url("fonts/Kufam.woff2") format("woff2"); unicode-range:U+0600-06FF, U+0750-077F, U+0870-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D; }

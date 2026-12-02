@@ -1,4 +1,5 @@
 import copy
+import html
 import io
 import zipfile
 from pathlib import Path
@@ -8,6 +9,7 @@ from defusedxml import ElementTree as ET
 from docx import Document
 
 from socify.autopsy_report_render import render_docx
+from socify.report_docx import run_xml, xml_text
 
 NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main", "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
 
@@ -89,3 +91,16 @@ def test_docx_preserves_latin_fragments_in_rtl_paragraphs_and_keeps_digest_ident
     assert long_notes.cells[0].paragraphs[0].paragraph_format.keep_with_next is False
     assert not long_notes._tr.xpath("./w:trPr/w:cantSplit")
     assert payload == original
+
+
+def test_xml_unsafe_characters_are_shown_as_escapes_and_valid_text_is_kept():
+    """XML 1.0 cannot carry most C0 controls or U+FFFE/U+FFFF, so they appear as \\uXXXX instead of breaking the
+    document; tab, carriage return, line feed, Arabic and Latin text pass through as they are."""
+    assert xml_text("\x00\x08\x0b\x0c\x0e\x1f\ufffe\uffff") == "\\u0000\\u0008\\u000b\\u000c\\u000e\\u001f\\ufffe\\uffff"
+    assert xml_text("\t\r\nتحقيق Investigation é <&>") == "\t\r\nتحقيق Investigation é &lt;&amp;&gt;"
+    escaped = {code for code in range(0x10000) if xml_text(chr(code)) != html.escape(chr(code), quote=False)}
+    assert escaped == {*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0xFFFE, 0xFFFF}
+    run = run_xml("سجل\x00 log\x1f\tنهاية")
+    paragraph = ET.fromstring(f'<w:p xmlns:w="{NS["w"]}">{run}</w:p>')
+    assert "".join(node.text or "" for node in paragraph.iter(f"{{{NS['w']}}}t")) == "سجل\\u0000 log\\u001fنهاية"
+    assert len(list(paragraph.iter(f"{{{NS['w']}}}tab"))) == 1

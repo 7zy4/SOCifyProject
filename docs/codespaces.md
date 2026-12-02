@@ -1,3 +1,5 @@
+<div dir="rtl">
+
 # التشغيل في Codespaces
 
 ## تجهيز البيئة
@@ -10,9 +12,13 @@
 
 ## أول تشغيل
 
+<div dir="ltr">
+
 ```bash
 bash scripts/try_codespace.sh owner@example.com --create-manager
 ```
+
+</div>
 
 - يجهز المشغّل خدمة التحليل المعزولة ثم التطبيق والعمال.
 - يعرض مسار ملف بيانات الدخول الخاص داخل بيئتك.
@@ -21,25 +27,37 @@ bash scripts/try_codespace.sh owner@example.com --create-manager
 
 ## التشغيل التالي
 
+<div dir="ltr">
+
 ```bash
 bash scripts/try_codespace.sh owner@example.com
 ```
+
+</div>
 
 - تبقى الحسابات والبيانات محفوظة.
 - أوقف التطبيق بـ Ctrl+C من طرفيته.
 - إذا كان المنفذ مشغولًا، أوقف التطبيق السابق أو اختر منفذًا آخر:
 
+<div dir="ltr">
+
 ```bash
 SOCIFY_PORT=5001 bash scripts/try_codespace.sh owner@example.com
 ```
+
+</div>
 
 ## عرض ببيانات جاهزة
 
 لتجربة المنصة كاملة قبل رفع بياناتك:
 
+<div dir="ltr">
+
 ```bash
 bash scripts/try_demo.sh
 ```
+
+</div>
 
 - ينشئ مساحة معزولة في `instance/demo` ببيانات وهمية: أربعة حسابات (مدير ومحلل ومستجيب ومراجع)، وقضايا بسجلاتها وتنبيهاتها وأدلتها، وتقرير جاهز.
 - يطبع رابط الدخول ومسار ملف الحسابات `instance/demo/accounts.json`؛ افتحه في محرر Codespaces لقراءة كلمات المرور.
@@ -50,26 +68,40 @@ bash scripts/try_demo.sh
 
 - لتعيين كلمة مرور تفاعليًا مع إلغاء الجلسات السابقة:
 
+<div dir="ltr">
+
 ```bash
 bash scripts/try_codespace.sh owner@example.com --reset-password
 ```
 
+</div>
+
 - لإيداع كلمة مرور مولدة في ملف محلي خاص:
+
+<div dir="ltr">
 
 ```bash
 bash scripts/try_codespace.sh owner@example.com --recover-access
 ```
+
+</div>
 
 - لا تغيّر استعادة كلمة المرور إعداد MFA أو دور الحساب أو أدلة القضية.
 - لا ترفع ملف الدخول أو المفاتيح إلى المستودع.
 
 ## التحقق
 
+<div dir="ltr">
+
 ```bash
 docker info
 curl -fsS http://127.0.0.1:5000/health/ready
 ```
 
+</div>
+
 - إذا غاب Docker، أعد بناء الحاوية.
 - إذا فشل فك الأدلة، استعد المفاتيح الأصلية بدل إنشاء مفاتيح جديدة.
 - [استكشاف الأعطال](troubleshooting.md) | [التشغيل المؤسسي](operations.md).
+
+</div>

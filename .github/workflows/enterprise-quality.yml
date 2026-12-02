@@ -83,7 +83,7 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: python -m bandit -c pyproject.toml -r socify scripts tools app.py run.py
       - run: python -m pip_audit -r requirements.txt
-      - run: git ls-files -z | xargs -0 detect-secrets-hook -c 1 --baseline .secrets.baseline --exclude-files '^(data/enterprise-attack-v20.0.json|fixtures/windows/sysmon-sample.evtx.b64)$'
+      - run: git ls-files -z | xargs -0 detect-secrets-hook -c 1 --baseline .secrets.baseline --exclude-files '^(data/enterprise-attack-v20.0.json|tests/fixtures/windows/sysmon-sample.evtx.b64)$'
       - name: Generate the SBOM with a tool kept apart from the tested environment
         # cyclonedx-bom needs a newer cyclonedx-python-lib than pip-audit allows, so it has its own lock and virtual environment.
         run: |

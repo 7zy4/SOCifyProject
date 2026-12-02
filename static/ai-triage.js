@@ -15,6 +15,8 @@ window.SOCifyAI = (() => {
   const errorLabels = {
     AI_DISABLED: () => t("المزود غير مفعّل"),
     AI_ENDPOINT_NOT_LOCAL: () => t("عنوان النموذج خارج الشبكة الداخلية"),
+    AI_ENDPOINT_FORBIDDEN: () => t("عنوان النموذج محجوب بسياسة الشبكة"),
+    AI_ENDPOINT_NOT_HTTPS: () => t("النموذج البعيد يتطلب HTTPS"),
     AI_ENDPOINT_INVALID: () => t("عنوان النموذج غير صالح"),
     AI_ENDPOINT_UNRESOLVED: () => t("تعذر حل اسم خادم النموذج"),
     AI_ENDPOINT_UNREACHABLE: () => t("تعذر الوصول إلى النموذج"),

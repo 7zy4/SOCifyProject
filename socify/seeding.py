@@ -1,4 +1,11 @@
+"""Synthetic accounts, rules and indicators for tests, maintainer tools and local demonstrations.
+
+Nothing in the application imports this module; every entry point still refuses to run under SOCIFY_ENV=production, so
+a production database can never receive demonstration accounts or data by accident.
+"""
+
 import json
+import os
 import sqlite3
 from typing import Any
 
@@ -39,7 +46,13 @@ DEMO_USERS = [
 ]
 
 
+def refuse_production() -> None:
+    if os.environ.get("SOCIFY_ENV", "development").strip().lower() == "production":
+        raise RuntimeError("Demonstration data is never seeded under SOCIFY_ENV=production")
+
+
 def _user(connection: sqlite3.Connection, email: str, name: str, role: str, team: str, password: str, name_en: str = "", team_en: str = "") -> int:
+    refuse_production()
     existing = connection.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
     if existing:
         return int(existing["id"])
@@ -55,6 +68,7 @@ def _user(connection: sqlite3.Connection, email: str, name: str, role: str, team
 
 
 def _rule(connection: sqlite3.Connection, creator: int, name: str, description: str, dsl: dict[str, Any], action: dict[str, Any]) -> int:
+    refuse_production()
     existing = connection.execute("SELECT id FROM rules WHERE workspace_id = 1 AND name = ? AND archived_at IS NULL", (name,)).fetchone()
     if existing:
         return int(existing["id"])
@@ -74,6 +88,7 @@ def _rule(connection: sqlite3.Connection, creator: int, name: str, description: 
 
 
 def _seed_rules(connection: sqlite3.Connection, creator: int) -> None:
+    refuse_production()
     from .builtin_rules import seed_builtin_rules
 
     seed_builtin_rules(connection)
@@ -161,6 +176,7 @@ def _seed_rules(connection: sqlite3.Connection, creator: int) -> None:
 
 
 def _seed_iocs(connection: sqlite3.Connection) -> None:
+    refuse_production()
     now = iso_now()
     rows = [
         ("ip", "198.51.100.20", 0.92, "Synthetic credential attack source"),
@@ -175,6 +191,7 @@ def _seed_iocs(connection: sqlite3.Connection) -> None:
 
 
 def seed_demo_data(connection: sqlite3.Connection, password: str) -> dict[str, str]:
+    refuse_production()
     connection.execute("BEGIN IMMEDIATE")
     try:
         users = {

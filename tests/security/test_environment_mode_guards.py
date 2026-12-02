@@ -21,6 +21,28 @@ def test_development_server_never_starts_in_a_normalized_production_mode(monkeyp
         run.main()
 
 
+@pytest.mark.parametrize("value", ["production", "PRODUCTION", " Production "])
+def test_demonstration_data_is_never_seeded_in_production(monkeypatch, tmp_path, value):
+    from socify.db import connect_path
+    from socify.schema import ensure_schema
+    from socify.seeding import _rule, _user, seed_demo_data
+
+    connection = connect_path(str(tmp_path / "production.db"), True)
+    try:
+        ensure_schema(connection)
+        monkeypatch.setenv("SOCIFY_ENV", value)
+        with pytest.raises(RuntimeError, match="SOCIFY_ENV=production"):
+            seed_demo_data(connection, "Synthetic-Only-Value-2026!")  # pragma: allowlist secret - never stored
+        with pytest.raises(RuntimeError, match="SOCIFY_ENV=production"):
+            _user(connection, "owner@example.test", "Owner", "admin", "SOC", "Synthetic-Only-Value-2026!")  # pragma: allowlist secret
+        with pytest.raises(RuntimeError, match="SOCIFY_ENV=production"):
+            _rule(connection, 1, "Synthetic rule", "", {}, {})
+        assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
 # A mistyped number fell back to the default in silence, and SOCIFY_LOGIN_ATTEMPTS=0 blocked every
 # sign-in while 0 turned other limits off. Now a value that is not a whole number within its bounds stops start-up, and
 # 0 means "off" only where a limit may be off.

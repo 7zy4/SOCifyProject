@@ -1,0 +1,284 @@
+<h1 align="center"><img src="docs/assets/brand-lockup.svg" width="308" alt="SOCify"></h1>
+
+<p align="center"><a href="README.md">العربية</a> | <b>English</b></p>
+
+<p align="center">
+  <a href="https://github.com/7zy4/SOCifyProject/actions/workflows/enterprise-quality.yml"><img alt="Quality gates" src="https://img.shields.io/github/actions/workflow/status/7zy4/SOCifyProject/enterprise-quality.yml?branch=final&label=quality%20gates&logo=githubactions&logoColor=white"></a>
+  <a href="https://github.com/7zy4/SOCifyProject/security/code-scanning"><img alt="CodeQL" src="https://img.shields.io/github/actions/workflow/status/7zy4/SOCifyProject/github-code-scanning%2Fcodeql?branch=final&label=CodeQL&logo=github&logoColor=white"></a>
+  <a href="https://github.com/7zy4/SOCifyProject/commits/final"><img alt="Last commit" src="https://img.shields.io/github/last-commit/7zy4/SOCifyProject/final?label=last%20commit&logo=git&logoColor=white"></a>
+  <a href="CHANGELOG.md"><img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-1E3A8A?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNMyAzaDguNkwyMSAxMi40IDEyLjQgMjEgMyAxMS42ek03LjUgOS4yYTIuMiAyLjIgMCAxIDAgMC00LjQgMi4yIDIuMiAwIDAgMCAwIDQuNHoiLz48L3N2Zz4="></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1E3A8A?logo=opensourceinitiative&logoColor=white"></a>
+  <a href="https://docs.python.org/3.12/"><img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-1E3A8A?logo=python&logoColor=white"></a>
+  <img alt="Interface: Arabic and English" src="https://img.shields.io/badge/interface-Arabic%20%7C%20English-1E3A8A?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTIiIHI9IjkiLz48cGF0aCBkPSJNMyAxMmgxOE0xMiAzYzIuNCAyLjUgMy42IDUuNSAzLjYgOXMtMS4yIDYuNS0zLjYgOWMtMi40LTIuNS0zLjYtNS41LTMuNi05UzkuNiA1LjUgMTIgM3oiLz48L3N2Zz4=">
+</p>
+
+<p align="center">
+  <a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white"></a>
+  <a href="https://flask.palletsprojects.com/"><img alt="Flask" src="https://img.shields.io/badge/Flask-3BABC3?logo=flask&logoColor=white"></a>
+  <a href="https://developer.mozilla.org/docs/Web/JavaScript"><img alt="JavaScript" src="https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black"></a>
+  <a href="https://www.sqlite.org/"><img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white"></a>
+  <a href="https://www.docker.com/"><img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white"></a>
+  <a href="https://gunicorn.org/"><img alt="Gunicorn" src="https://img.shields.io/badge/Gunicorn-499848?logo=gunicorn&logoColor=white"></a>
+  <a href="https://nginx.org/"><img alt="NGINX" src="https://img.shields.io/badge/NGINX-009639?logo=nginx&logoColor=white"></a>
+  <a href="https://weasyprint.org/"><img alt="WeasyPrint" src="https://img.shields.io/badge/WeasyPrint-14213D?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA3MC45MyA3MC42OSI%2BPHBhdGggZmlsbD0iIzFlZTQ5NCIgZD0iTTEyLjkzLDM3Ljg4LjU5LDI1LjU0QTEuNzEsMS43MSwwLDAsMSwwLDI0LjM2YTEuNjYsMS42NiwwLDAsMSwuNjYtMS4xOWwxLjUyLTEuMzJhMiwyLDAsMCwxLDEuMTItLjUzLDEuNzEsMS43MSwwLDAsMSwxLjE5LjZMMTYuMTcsMzMuNTNhMTEuMzksMTEuMzksMCwwLDEsMS43MSwyLjExLDQuMjQsNC4yNCwwLDAsMSwuNiwyLjI0LDQuMTEsNC4xMSwwLDAsMS0uNiwyLjE4LDExLjM5LDExLjM5LDAsMCwxLTEuNzEsMi4xMUw0LjQ5LDUzLjg1YTEuNjcsMS42NywwLDAsMS0xLjE5LjUzLDEuNjUsMS42NSwwLDAsMS0xLjEyLS40NkwuNjYsNTIuNTNBMS42NCwxLjY0LDAsMCwxLDAsNTEuMzRhMS4zOSwxLjM5LDAsMCwxLC41OS0xLjEyWiIvPjxyZWN0IGZpbGw9IiMxZWU0OTQiIHg9IjMzLjI1IiB3aWR0aD0iMzcuNjgiIGhlaWdodD0iNzAuNjkiIHJ4PSIyLjAyIi8%2BPC9zdmc%2B"></a>
+  <a href="https://python-docx.readthedocs.io/"><img alt="python-docx" src="https://img.shields.io/badge/python--docx-2B579A?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNNSAyaDkuNUwyMCA3LjVWMjJINXpNMTQgMy41VjhoNC41ek04IDExLjVoOVYxM0g4em0wIDNoOVYxNkg4em0wIDNoNlYxOUg4eiIvPjwvc3ZnPg=="></a>
+  <a href="https://virustotal.github.io/yara/"><img alt="YARA" src="https://img.shields.io/badge/YARA-C42A2B?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQyMyAxMDk0IDU5MiA1OTIiPjxwYXRoIGZpbGw9IiNmZmYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTg3OS40LDEzOTAuMyBjMCw5Ni44LDAuMSwyOTYsMC4xLDI5NnMtODYuNS0wLTEyNi44LDAuMWMtNC41LDAtNi45LDAuMy01LjMtNiBjMi4zLTkuNCw0LjMtMTkuMiw3LjUtMjhjMi4xLTUuOCw1LjItMTAuOSw3LjQtMTYuNWMyLjMtNS44LDYuMy0xMiwxLjctMTguOCBjLTIuMi0zLjItNC42LTUuMy04LjYtNS4yYy04LjYsMC4zLTE3LjIsMS4xLTI1LjcsMC44Yy02LjItMC4yLTEyLjctMC4xLTE4LjItNCBjLTQuNC0zLjItNi4zLTYuNS05LjEtMTIuNGMtMS43LTMuNy0yLjQtNi4xLTIuOC05LjhjLTEtOS4yLDIuMi0xMy43LDUuMy0xOS44IGM1LjgtMTEuOSwxMS42LTIyLjEsMTcuOS0zMi45YzUuNi05LjYsMTIuOC0xOC4zLDE5LjQtMjcuM2MxMS43LTE2LjIsMjMuOC0zMi4yLDMzLjktNDkuNCBjMy45LTYuNyw4LjItMTMuNiw3LjQtMjIuNGMtMC44LTguOC00LjUtMTMuNC0xMi42LTE2LjljLTcuMy0zLjEtMTQuOC01LjYtMjIuMi04IGMtOC0yLjctMTYuMS01LTI0LjEtNy45Yy03LjYtMi43LTE1LjMtNS4zLTIyLjktOC4yYy0yLTAuNy0xLjYtMC42LTMuNS0xLjIgYy0wLjYtMC4yLTMuNy0wLjktMy44LTEuM2MtMC4yLTAuOCwwLjYtMC45LDEuMi0xLjFjNi0yLjMsMTEtMy44LDE2LjUtNS43IGM2LTIuMiwxMi4yLTQuMSwxOC4zLTUuOGM0LjktMS4zLDkuNy0yLjksMTQuNi00LjNjNS43LTEuNiwxMS40LTMuNCwxNy01LjIgYzUtMS41LDEwLjEtMi45LDE1LTQuNWM4LjYtMi44LDE3LjctNS4yLDIxLjUtMTMuN2MwLjUtMS4yLDAuOC0yLjYsMC45LTQgYzEuMS0xMC44LTEuNy0yMC44LTUuNC0zMC45Yy0yLjgtNy40LTUuNi0xNC45LTcuOS0yMi42Yy0yLjQtOC01LjgtMTUuNy04LjMtMjMuNiBjLTEuNC00LjMtMi42LTguOS0zLjctMTMuMWMtMS44LTctMy4yLTEzLjgtNC42LTIwLjRjLTIuNy0xMi4xLTMuMy0yNC0zLjQtMzYuMSBjLTAuMS04LjQsMS43LTE2LjIsNy4yLTIzYzMuNS00LjIsNy4xLTYuOSwxMi44LTguNWMxMC43LTMsMjUuNS0zLjUsNDAtMi4yIGM4LjIsMC44LDE3LjcsMC45LDIwLjUtNy45YzEtMy4zLDAuNS03LjQsMC42LTExYzAuMS0xMC42LTAuNy0yMC0wLjItMzIuMSBjMC4yLTQuNSwwLjUtOS41LDAuNi0xNC4zYzAtNi45LDAtNi45LDcuMS02LjljNi4yLDAsMjQuOSwwLjEsMjQuOSwwLjEgczAsMy4yLTAsNS44Yy0wLjIsNjUuMi0wLjEsMTMwLjUtMC4xLDE5NS43VjEzOTAuM3oiLz48cGF0aCBmaWxsPSIjZmZmIiBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik03MzUuOCwxMDk0LjEgYy0xNC41LDQuNi0yNy4xLDEyLjUtMzguNywyMS44Yy05LDcuMi0xNi4xLDE2LjItMjIuMSwyNi4zYy01LjgsOS43LTkuNiwyMC0xMS41LDMwLjcgYy0xLDUuNi0xLDExLjYtMSwxNy41Yy0wLjEsOC40LTAuNiwxNywwLjYsMjUuM2MxLjMsOC43LDIuNiwxNy40LDUsMjYgYzEuNiw1LjgsMi44LDExLjgsNC40LDE3LjdjMS43LDYuMSw0LDEyLjYsNS40LDE3LjhjMSwzLjcsMi4yLDcuNSwzLjIsMTEuMiBjMi40LDguOCw0LjgsMTcuNSw3LjcsMjYuM2MxLjMsMy45LDEsMi43LDMuMSwxMC43YzEuOCw2LjktMS40LDEwLjItOC4yLDEyLjIgYy05LjEsMi43LTE4LDUuNy0yNi45LDljLTcuNSwyLjctMTUuMSw1LjItMjIuOCw3LjRjLTYuNiwxLjktMTIsOC41LTEzLjcsMTUgYy0yLjMsOS4yLTMuNSwxNy43LTQuOSwyN2MtMC42LDQuMi0xLDguOC0xLjMsMTMuM2MtMSwxNC40LDMuOSwxNS4yLDE0LjgsMTkuNyBjNy4zLDMsMTQuNyw1LjgsMjIuMSw4LjdjMy43LDEuNSw3LjcsMi44LDExLjMsNC4zYzMuMiwxLjMsNi4xLDIuNCw4LjYsNC4xIGMyLjcsMS44LDEuNiw0LjktMC4yLDcuN2MtNy41LDExLjYtMTYuMiwyMi4xLTI0LjgsMzIuOGMtMTIuNSwxNS41LTI0LjIsMzEuNS0zMy45LDQ4LjkgYy02LjEsMTEtMTAuMywyMy4yLTE0LjgsMzUuMWMtNi41LDE3LjItOC4zLDM0LjgtNS40LDUyLjFjMC45LDUuMiwyLjUsOS44LDMuOSwxNC43IGMyLjUsOC4zLDYsMTYuMywxMS40LDIzLjNjOC4zLDEwLjgsMTguOCwxOC43LDMxLjYsMjMuNWMwLjgsMC4zLDEuOSwwLjIsMS44LDEuMyBjLTAuMSwxLjItMS40LDAuOC0yLjEsMC44Yy03LjksMC4xLTE1LjgsMC4xLTIzLjgsMC4xYy0xNi45LDAtNTUuOS0wLTU1LjktMCBzMC4zLTE3Ni4xLDAuMy0yNjEuNmMwLTEwOC4zLTAuMy0zMzAuNC0wLjMtMzMwLjRzMTE1LjYtMC4xLDE3MC4zLTAuMUg3MzUuOHoiLz48L3N2Zz4="></a>
+</p>
+
+<p align="center"><em>Case-centred incident investigation for SOC teams: from raw logs to an approved report. Arabic and English interface, self-hosted with Docker.</em></p>
+
+**SOCify** brings a security operations team's incident investigation into one place, from start to finish: upload the logs, review the alerts with their evidence, record decisions and tasks, then issue a case report ready for approval. The interface is in Arabic and English, in light and dark modes, on desktop and mobile.
+
+It runs on the team's own server: evidence and reports are encrypted in its database, files are inspected in an isolated container with no network, and no file is uploaded to an outside service.
+
+<p align="center">
+  <a href="#running">Running</a> |
+  <a href="docs/features.md">Features</a> |
+  <a href="docs/analyst-guide.md">Analyst guide</a> |
+  <a href="docs/operations.md">Operations</a> |
+  <a href="SECURITY.md">Security</a> |
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/cases-ar-light.png" alt="The case list in Arabic, light mode"><p align="center">The team's cases with severity, status and owners</p></td>
+    <td width="50%"><img src="docs/images/timeline-en-dark.png" alt="A case timeline in English, dark mode"><p align="center">The attack-chain timeline inside a case</p></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/performance-ar-dark.png" alt="Team performance in Arabic, dark mode"><p align="center">A month of team performance: flow, workload, completion and deadlines</p></td>
+    <td width="50%"><img src="docs/images/alerts-en-light.png" alt="The incoming alert queue in English, light mode"><p align="center">Incoming Wazuh and EDR alerts with severity and who is triaging them</p></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/images/report-ar-light.png" width="70%" alt="The printable case report in Arabic"><p align="center">The printable case report, saved as PDF</p></td>
+  </tr>
+</table>
+
+The guides under `docs/` are written in Arabic; this page summarises them in English.
+
+## What it does
+
+| Stage | What you get |
+|---|---|
+| Data intake | File preview with field mapping and time zone; CSV, JSON, Syslog, CEF, Sysmon, EVTX, Zeek and PCAP; normalised Suricata, Snort, Falco and osquery records; push or HTTPS pull connectors |
+| Alert intake | Wazuh, Elastic Security, Splunk, Microsoft Sentinel and a generic format over an API token or HMAC signature; a searchable triage queue where an analyst claims an alert so colleagues see who holds it, and turns it into a case with its evidence, entities and detection time |
+| AI triage | Triage of alerts and cases by a local model on your network, or by a rule-based assistant with no model: a verdict and an Arabic and English summary where every claim cites case evidence, applied only when an analyst accepts it; off by default, and nothing leaves your network |
+| Detection | Local detection rules and Sigma rule checks before publication, failed Windows logons linked to a later successful one, alerts tied to their events, and recorded review decisions |
+| Investigation | One timeline, assets, indicators and relationships, hypotheses and root cause, MITRE ATT&CK mapping, and chain of custody for evidence |
+| Analysis | DNS, HTTP and TLS summaries, PCAP metadata, osquery results, isolated static file inspection, EML triage and local YARA rules |
+| Threat intelligence | Indicator packs and GeoIP data, STIX 2.1, MISP attribute and VirusTotal report imports, all stored and matched locally |
+| Governed containment | Isolate a host, disable an account and revoke its sessions, block an indicator, or quarantine a file through Wazuh, Microsoft Defender and Entra, or a signed webhook. An analyst requests it and a second manager approves it after seeing the blast radius and rollback plan; every connector starts in simulation and runs only through the `egress` service, with a recorded rollback |
+| Playbooks | Eight Arabic and English response playbooks (ransomware, phishing, compromised accounts, session hijacking, malware, data leakage, web exploitation, lateral movement) with phases, required evidence, escalation criteria and containment links, suggested for cases and incoming alerts |
+| Enrichment | Optional VirusTotal, AbuseIPDB and abuse.ch lookups for public addresses, domains and hashes only, and the CISA known exploited vulnerabilities catalogue; off by default, and internal values are never sent |
+| Saudi compliance | ECC-2:2024, CCC-2:2024 and SAMA control 3.3.15 catalogues, suggested affected controls for each case, team-defined reporting deadlines with a countdown, documented NCA and SAMA steps, and official Arabic and English reports with a verification digest |
+| Managed service (MSSP) | Isolated client teams served by one team, with role grants, instant switching, a dashboard of critical cases and deadlines per client, and per-client report branding |
+| Response | Tasks and owners, playbooks with approvals, escalation, a team deadline policy per severity using business hours and holidays applied to every new case, post-incident review and corrective actions |
+| Review and reporting | A saved report with its digest, review and approval, a closure gate, PDF, DOCX, HTML, Markdown and JSON export, a full case bundle that restores as a new case, and a quick report with ready questions escalated to a manager to approve, complete or close the case |
+| Team management | Invitations, roles and permissions, work assignment, in-app notifications for what needs action (assignment, review, escalation, deadlines and critical incoming alerts), team and personal dashboards, and an audit log |
+| Integration | An Integrations page for managers with alert intake and API tokens, APIs documented in [OpenAPI](docs/api/openapi.yaml), watchlists over the API, and an optional outbound service (`egress`, off by default) ready for signed webhooks and email; notifications are in-app only today |
+
+- Analysis works on the case's own data. The platform reaches a device or system only through a containment connector defined by the server operator and enabled by a manager, and every action needs a second manager's approval.
+- Threat intelligence, GeoIP and reputation reports are imported locally. Pulling logs over HTTPS needs an authorised source and network setup.
+- Supported formats and the scope of each service are in the [features list](docs/features.md) (Arabic).
+
+## Who it is for
+
+- **Small and mid-sized SOC and incident response teams** that document investigations in spreadsheets and Word files and want one place from the raw log to the approved report.
+- **Organisations whose data must stay in-house**, such as government and regulated sectors: it runs on the team's server, evidence is encrypted, analysis is isolated, and nothing is sent to an outside service by default.
+- **Arabic-speaking teams**: the interface and reports are Arabic first, with English alongside.
+- **Training and universities**: a ready demonstration in Codespaces with synthetic data generated at start-up.
+
+## When to use it
+
+- **Use it** to manage and investigate cases around their evidence and to issue approved Arabic and English reports when the data has to stay on your servers.
+- **It is not a SIEM or a log store**: it does not collect or monitor logs from devices continuously. It receives the logs that belong to a case: an uploaded file, a push to the case connector, or an HTTPS pull from an authorised source.
+- **Governed response, not open automation**: it does not run automatic command chains like a SOAR platform. It carries out four defined containment actions through known connectors, each with a two-person request and approval, a blast radius and a rollback plan; anything else is recorded by the team after doing it with its own tools.
+- **Alongside a SIEM or EDR**: the monitoring system sends its alerts to the incoming queue through an intake integration (Wazuh, Elastic, Splunk, Microsoft Sentinel or the generic format); the team triages them and turns the important ones into cases that carry the original alert as evidence.
+
+## Architecture
+
+```text
+browser ──► ingress ──► socify ──► analysis
+                          │
+              ┌───────────┴───────────┐
+              ▼                       ▼
+         socify-data            socify-outbox
+              ▲                       │
+              │                       ▼
+              │                    egress ──► allow-listed HTTPS, SMTP
+              │
+import-worker · autopsy-worker · backup · ai-worker ──► local model server
+```
+
+| Service | Role and isolation |
+|---|---|
+| `ingress` | NGINX entry point that publishes the port on loopback only |
+| `socify` | Serves the interface and API through Gunicorn on an internal network with no route to the internet |
+| `analysis` | Inspects files and renders documents with no network, no database and no application keys |
+| `import-worker` | Processes imports, with no network |
+| `autopsy-worker` | Runs analysis and report jobs through the analysis service, with no network |
+| `backup` | Scheduled database backups, with no network and no credential key |
+| `ai-worker` | Off by default; reaches only the model server's network |
+| `egress` | Off by default; the only service connected to the internet, delivering the outbox to allow-listed hosts |
+
+Every service runs with a read-only file system and no system privileges (`cap_drop: ALL` and `no-new-privileges`). Details are in the [operations guide](docs/operations.md#docker-compose) and the [threat model](docs/threat-model.md) (Arabic).
+
+## Running
+
+You need [Docker](https://docs.docker.com/get-docker/) with Compose: Docker Desktop on Windows and macOS, or Docker Engine on Linux. Run the commands from the project folder.
+
+**1. Create the two runtime keys** once. They are kept in a `.env` file beside `docker-compose.yml`, which is never committed. `.env.example` shows its shape and the two transport modes.
+
+PowerShell (Windows):
+
+```powershell
+$k = {
+  $b = New-Object byte[] 48
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+  [Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_')
+}
+$lines = "SOCIFY_SECRET_KEY=$(& $k)",
+         "SOCIFY_CREDENTIAL_KEY=$(& $k)",
+         "SOCIFY_ALLOW_PLAIN_HTTP=1"
+($lines -join "`n") | Out-File -Encoding ascii .env
+```
+
+Bash (Linux, macOS):
+
+```bash
+key() { openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n'; }
+{
+  printf 'SOCIFY_SECRET_KEY=%s\n' "$(key)"
+  printf 'SOCIFY_CREDENTIAL_KEY=%s\n' "$(key)"
+  printf 'SOCIFY_ALLOW_PLAIN_HTTP=1\n'
+} > .env && chmod 600 .env
+```
+
+> **Important:** keep a safe copy of `.env`. The second key encrypts evidence and reports; without it they cannot be opened.
+>
+> The third line allows plain HTTP because the platform runs on this machine only (loopback), and production does not start without one of the two transport modes. Before opening it to other users, remove that line and put it behind a TLS proxy with `SOCIFY_HTTPS=1` and `SOCIFY_TRUSTED_HOSTS`, as in [Behind a TLS proxy](docs/operations.md#خلف-وكيل-tls) (Arabic).
+
+**2. Start the platform.** The first build takes a few minutes.
+
+```bash
+docker compose up -d --build
+```
+
+**3. Create the cybersecurity manager account.** The command asks for the password.
+
+```bash
+docker compose exec socify python -m scripts.bootstrap_team --email you@example.com --name "Owner" --team "SOC"
+```
+
+**4. Open <http://127.0.0.1:5000>** and sign in. Create a case, upload its logs, then review the alerts and complete the investigation through to report approval. The manager adds the rest of the team with invitations from the Team page.
+
+| To | Run |
+|---|---|
+| Stop the platform and keep the data | `docker compose down` |
+| Update to a newer release | Make sure a recent [backup](docs/operations.md#النسخ-الاحتياطي) exists (the `backup` service takes a daily copy, or `docker compose exec backup python -m scripts.backup_scheduler --once`), then `git pull` and `docker compose up -d --build` |
+| See the services' state | `docker compose ps` |
+| Enable outbound delivery (webhooks and email) | Set the destinations and `SOCIFY_EGRESS_ENABLED=1` in `.env` ([outbound delivery](docs/operations.md#الإرسال-الخارجي)), then `docker compose --profile egress up -d` |
+
+- Do not use `docker compose down -v`: it deletes the data volume.
+- To change the port, add `SOCIFY_HTTP_PORT` to `.env`; the platform then listens on `127.0.0.1` at that port.
+- The `backup` service takes a daily copy of the database into the `socify-backups` volume and keeps the latest 14; add `SOCIFY_BACKUP_KEY` to `.env` to encrypt them, and copy the files off the host regularly.
+- Backup, restore, key rotation and HTTPS deployment are in the [operations guide](docs/operations.md).
+- To try the platform with ready data and nothing to install, open a Codespace from the repository and follow the [Codespaces guide](docs/codespaces.md#عرض-ببيانات-جاهزة).
+
+## Security
+
+- Registration is by invitation from the cybersecurity manager only, and the invitation alone decides the team and the role.
+- Permissions are checked on the server, not only in the interface.
+- Two-factor authentication with TOTP and recovery codes, CSRF protection, a strict content security policy and revocable sessions.
+- Evidence, reports, credentials and two-factor secrets are encrypted in the database, and the key can be rotated without losing evidence.
+- Files are inspected in an isolated analysis container with no network and no database access.
+- Case actions are recorded in an audit log, and evidence carries digests and a chain of custody.
+
+To report a vulnerability, follow the [security policy](SECURITY.md). Details are in the [security guide](docs/security-guide.md) and the [threat model](docs/threat-model.md) (Arabic).
+
+## Quality and tests
+
+The project has 3,697 automated tests: 1,044 browser tests that drive the interface in Arabic and English, and 2,653 without a browser, including 799 unit, 1,198 integration and 655 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
+
+- Formatting and linting (Ruff), type checking (mypy), and test coverage of at least 90%.
+- Static security analysis (Bandit and CodeQL), dependency vulnerability checks (pip-audit), secret scanning (detect-secrets) and an SBOM.
+- Browser tests across eight parallel runners, with accessibility checks (axe) and a brand audit of 136 page views in two languages, two modes and two sizes.
+- Full container acceptance, a one-million-event performance benchmark, and layout checks on a long bilingual PDF report.
+- Dependencies are locked by hash, and Dependabot follows their updates and advisories.
+
+To run the tests locally with Python 3.12:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
+
+On Windows use `.venv\Scripts\` instead of `.venv/bin/`. Browser tests run with `pytest -m e2e tests/e2e` after `python -m playwright install chromium` and `npm install --no-save axe-core@4.14.0`; some need the isolated analysis service on Linux, as in CI.
+
+Or run them on Linux in containers as CI does, from any system with Docker: the isolated analysis service in its own container and the tests in a second container with no network, using images built once and reused (Chromium, the report tools and axe-core preinstalled), removed after every run. Runs are parallel (`pytest-xdist`), and each worker opens Chromium once and gives every test its own isolated context.
+
+```bash
+# one file or test, stopping at the first failure
+scripts/run_tests_docker.sh fast tests/integration/test_containment.py -x
+scripts/run_tests_docker.sh unit      # every non-browser test, coverage >= 90 %
+scripts/run_tests_docker.sh e2e       # every browser test, 4 workers
+scripts/run_tests_docker.sh geometry  # the visual geometry gate
+```
+
+On Windows: `.\scripts\run_tests_docker.ps1 unit` with the same modes.
+
+## Guides
+
+The guides are in Arabic.
+
+| You want to | Guide |
+|---|---|
+| Know the services and formats | [Features](docs/features.md) |
+| Run an investigation and report | [Analyst guide](docs/analyst-guide.md) |
+| Distribute work and read performance | [Team management](docs/teams.md) |
+| Operate, back up and restore | [Operations guide](docs/operations.md) |
+| Try it privately on GitHub | [Codespaces](docs/codespaces.md) |
+| Fix a problem | [Troubleshooting](docs/troubleshooting.md) |
+| Integrate with other systems | [API specification](docs/api/openapi.yaml) |
+| Contribute code | [Contributing guide](CONTRIBUTING.md) |
+
+## Technologies
+
+| Technology | Used for |
+|---|---|
+| [Python](https://www.python.org/) and [Flask](https://flask.palletsprojects.com/) | The application and integration APIs |
+| [JavaScript](https://developer.mozilla.org/docs/Web/JavaScript) | The browser interface, with no external frameworks |
+| [SQLite](https://www.sqlite.org/) | Data, transactions and FTS5 full-text search |
+| [Docker](https://www.docker.com/) | Service and analysis isolation |
+| [Gunicorn](https://gunicorn.org/) and [NGINX](https://nginx.org/) | Serving the application and the deployment entry point |
+| [WeasyPrint](https://weasyprint.org/) and [python-docx](https://python-docx.readthedocs.io/) | Report output |
+| [YARA](https://virustotal.github.io/yara/) | Local file-inspection rules |
+
+## Project structure
+
+| Path | Role |
+|---|---|
+| `socify/` | The application: accounts, import, detection, investigation and reports |
+| `templates/` | Interface pages |
+| `static/` | Styles, behaviour, fonts and brand |
+| `data/` | The local MITRE ATT&CK catalogue |
+| `scripts/` | Service and operator commands: accounts, workers, backup, restore and key rotation, plus demo and Codespaces launchers for development only |
+| `deploy/` | NGINX entry point configuration |
+| `docs/` | Usage, operations and security guides and the API specification |
+| `tests/` | Unit, integration, security and browser tests, with their samples in `tests/fixtures/` |
+| `tools/` | Quality tools: brand audit, benchmarks and OpenAPI generation |
+| `.github/` | Quality gates, CodeQL, Dependabot, and issue and pull request templates |
+| `requirements*.txt` | Hash-locked dependencies |
+| `app.py` | The application service entry point (Gunicorn) |
+| `run.py` | Local development server, which refuses production mode |
+| `Dockerfile` | Service images, and the opt-in test images |
+| `docker-compose.yml` | Services, networks and volumes |
+| `.env.example` | The shape of `.env` and the two transport modes |
+| `CONTRIBUTING.md` | Contributing guide and what must pass before a pull request |
+| `SECURITY.md` | Vulnerability reporting policy |
+| `CODE_OF_CONDUCT.md` | Community code of conduct |
+
+## License
+
+The project is licensed under [MIT](LICENSE). Licences for components, fonts and data are in the [third-party notices](THIRD_PARTY_NOTICES.md).

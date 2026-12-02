@@ -26,12 +26,17 @@ WORKDIR /app
 FROM runtime-base AS app
 # Only what the services run, the most often edited last; tests, docs and tools never enter an image (and never
 # invalidate one). .dockerignore still drops bytecode and local files inside these folders.
-COPY --chown=socify:socify LICENSE THIRD_PARTY_NOTICES.md app.py run.py gunicorn.conf.py ./
+COPY --chown=socify:socify LICENSE THIRD_PARTY_NOTICES.md app.py gunicorn.conf.py ./
 COPY --chown=socify:socify data ./data
 COPY --chown=socify:socify deploy ./deploy
 COPY --chown=socify:socify templates ./templates
 COPY --chown=socify:socify static ./static
-COPY --chown=socify:socify scripts ./scripts
+# The service commands, health checks and operator tools by name: demo, Codespaces, local development and test-runner
+# scripts never enter an image (tests/unit/test_container_health.py keeps this list and the scripts folder in step).
+COPY --chown=socify:socify scripts/__init__.py scripts/environment.py scripts/healthcheck.py scripts/migrate.py \
+    scripts/run_ai_worker.py scripts/run_analysis_service.py scripts/run_autopsy_worker.py scripts/run_egress_worker.py \
+    scripts/run_import_worker.py scripts/backup.py scripts/backup_scheduler.py scripts/restore.py \
+    scripts/bootstrap_team.py scripts/mssp.py scripts/load_attack_snapshot.py scripts/rotate_credential_key.py ./scripts/
 COPY --chown=socify:socify socify ./socify
 # Byte-compile once at build time: every isolated analysis run is a fresh interpreter that would otherwise recompile
 # the SOCify modules it imports (PYTHONDONTWRITEBYTECODE stops it caching them at run time).

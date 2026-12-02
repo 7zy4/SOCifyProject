@@ -1,0 +1,49 @@
+name: اقتراح ميزة / Feature request
+description: قدرة جديدة أو تحسين لسير عمل الفريق. A new capability or an improvement to the team's workflow.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        صف المشكلة التي يواجهها الفريق قبل الحل. للتغيير الكبير نتفق على النطاق هنا قبل كتابة الكود ([دليل المساهمة](https://github.com/7zy4/SOCifyProject/blob/final/CONTRIBUTING.md)).
+
+        Describe the team's problem before the solution. Large changes are scoped here before any code is written ([contributing guide](https://github.com/7zy4/SOCifyProject/blob/final/CONTRIBUTING.md)).
+  - type: dropdown
+    id: area
+    attributes:
+      label: المجال / Area
+      options:
+        - إدخال البيانات واستقبال التنبيهات / Data and alert intake
+        - الكشف والفرز / Detection and triage
+        - التحقيق والتحليل / Investigation and analysis
+        - الاحتواء والكتيبات / Containment and playbooks
+        - التقارير والامتثال / Reports and compliance
+        - الفريق ومزود الخدمة المدارة / Team and MSSP
+        - التشغيل والنشر / Operations and deployment
+        - أخرى / Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: المشكلة / Problem
+      description: ما الذي يصعب على المحلل أو المدير أو المشغّل اليوم؟ What is hard for an analyst, manager or operator today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: الحل المقترح / Proposed solution
+      description: السلوك المطلوب، ومن يملك الصلاحية، وأين يظهر في الواجهة أو API. The behaviour, who is allowed to use it, and where it appears in the interface or API.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: البدائل / Alternatives
+      description: ما جربه الفريق أو الحلول الأخرى. What the team tried, or other approaches.
+  - type: textarea
+    id: security
+    attributes:
+      label: أثر الأمان والبيانات / Security and data impact
+      description: هل تخرج بيانات من الشبكة أو تتغير صلاحيات أو تُخزن أسرار؟ Does data leave the network, do permissions change, or are secrets stored?
