@@ -8,7 +8,7 @@ import pytest
 import socify.security
 import socify.timeutils
 from socify.config import build_config
-from tests.conftest import issue_session
+from tests.conftest import DEMO_LOGIN_VALUE, issue_session
 
 BACKGROUND = {"X-SOCify-Activity": "background"}
 
@@ -77,6 +77,33 @@ def test_background_requests_are_checked_but_do_not_extend_the_session(client, d
     clock.advance(minutes=21)
     refused = client.get("/api/auth/me", headers=BACKGROUND)
     assert refused.status_code == 401 and refused.json["error"]["details"] == {"reason": "idle"}
+
+
+def test_every_refusal_after_an_idle_end_says_why_until_the_next_sign_in(client, clock, signed_in):
+    # Background checks race to find the ended session. The first clears the cookie; the requests after it, the one that
+    # takes the person to sign in included, still give the reason.
+    clock.advance(minutes=61)
+    first = client.get("/api/notifications/unread", headers=BACKGROUND)
+    assert first.status_code == 401 and first.json["error"]["details"] == {"reason": "idle"}
+    then = client.get("/api/auth/me", headers=BACKGROUND)
+    assert then.status_code == 401 and then.json["error"]["details"] == {"reason": "idle"}
+    page = client.get("/cases")
+    assert page.status_code == 302 and "reason=idle" in page.location
+    # Signing in again starts afresh: once that session is signed out, a refusal no longer speaks of inactivity.
+    clock.offset = timedelta()
+    signed_in_again = client.post("/api/auth/login", json={"email": "analyst@socify.local", "password": DEMO_LOGIN_VALUE})
+    assert signed_in_again.status_code == 200, signed_in_again.json
+    assert client.get("/api/auth/me").status_code == 200
+    assert client.post("/api/auth/logout", json={}).status_code in (200, 204)
+    refused = client.get("/api/auth/me")
+    assert refused.status_code == 401 and "details" not in refused.json["error"]
+
+
+def test_a_request_that_never_had_a_session_gives_no_reason(client):
+    refused = client.get("/api/notifications/unread", headers=BACKGROUND)
+    assert refused.status_code == 401 and "details" not in refused.json["error"]
+    page = client.get("/cases")
+    assert page.status_code == 302 and "reason=idle" not in page.location
 
 
 def test_the_absolute_lifetime_still_applies_to_an_active_session(client, database, clock, signed_in):

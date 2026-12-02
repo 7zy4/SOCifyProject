@@ -198,7 +198,7 @@ To report a vulnerability, follow the [security policy](SECURITY.md). Details ar
 
 ## Quality and tests
 
-The project has 3,697 automated tests: 1,044 browser tests that drive the interface in Arabic and English, and 2,653 without a browser, including 799 unit, 1,198 integration and 655 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
+The project has 3,699 automated tests: 1,044 browser tests that drive the interface in Arabic and English, and 2,655 without a browser, including 799 unit, 1,198 integration and 657 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
 
 - Formatting and linting (Ruff), type checking (mypy), and test coverage of at least 90%.
 - Static security analysis (Bandit and CodeQL), dependency vulnerability checks (pip-audit), secret scanning (detect-secrets) and an SBOM.
