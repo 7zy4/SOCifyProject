@@ -80,7 +80,7 @@ The guides under `docs/` are written in Arabic; this page summarises them in Eng
 | Response | Tasks and owners, playbooks with approvals, escalation, a team deadline policy per severity using business hours and holidays applied to every new case, post-incident review and corrective actions |
 | Review and reporting | A saved report with its digest, review and approval, a closure gate, PDF, DOCX, HTML, Markdown and JSON export, a full case bundle that restores as a new case, and a quick report with ready questions escalated to a manager to approve, complete or close the case |
 | Team management | Invitations, roles and permissions, work assignment, in-app notifications for what needs action (assignment, review, escalation, deadlines and critical incoming alerts), team and personal dashboards, and an audit log |
-| Integration | An Integrations page for managers with alert intake and API tokens, APIs documented in [OpenAPI](docs/api/openapi.yaml), watchlists over the API, and an optional outbound service (`egress`, off by default) ready for signed webhooks and email; notifications are in-app only today |
+| Integration | An Integrations page for managers with alert intake and API tokens, APIs documented in [OpenAPI](docs/api/openapi.yaml), an indicator watchlist with its own panel on the Indicators page (including a scan of a case's existing logs against it) and over the API, structured and saved hunt queries over the API only, and an optional outbound service (`egress`, off by default) ready for signed webhooks and email; notifications are in-app only today |
 
 - Analysis works on the case's own data. The platform reaches a device or system only through a containment connector defined by the server operator and enabled by a manager, and every action needs a second manager's approval.
 - Threat intelligence, GeoIP and reputation reports are imported locally. Pulling logs over HTTPS needs an authorised source and network setup.
@@ -210,7 +210,7 @@ To report a vulnerability, follow the [security policy](SECURITY.md). Details ar
 
 ## Quality and tests
 
-The project has 3,859 automated tests: 1,046 browser tests that drive the interface in Arabic and English, and 2,813 without a browser, including 903 unit, 1,235 integration and 675 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
+The project has 3,864 automated tests: 1,046 browser tests that drive the interface in Arabic and English, and 2,818 without a browser, including 903 unit, 1,237 integration and 678 security tests. The [quality gates](.github/workflows/enterprise-quality.yml) run on every code change:
 
 - Formatting and linting (Ruff), type checking (mypy), and test coverage of at least 90%.
 - Static security analysis (Bandit in the gates, and CodeQL through GitHub code scanning), dependency vulnerability checks (pip-audit), secret scanning (detect-secrets) and an SBOM.

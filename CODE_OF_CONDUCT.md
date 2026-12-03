@@ -81,3 +81,15 @@ For answers to common questions about this code of conduct, see the FAQ at [http
 [Mozilla CoC]: https://github.com/mozilla/diversity
 [FAQ]: https://www.contributor-covenant.org/faq
 [translations]: https://www.contributor-covenant.org/translations
+
+<div dir="rtl">
+
+## ملخص بالعربية
+
+نلتزم، أعضاءً ومساهمين وقائمين على المشروع، بأن تكون المشاركة فيه خالية من التحرش للجميع، وبالتعامل باحترام ولطف وتقبّل للملاحظات البنّاءة. لا يُقبل التحرش ولا الإهانة ولا الهجوم الشخصي ولا نشر معلومات خاصة لشخص دون إذنه. تسري المدونة في مساحات المشروع كلها وحين يمثّله شخص علنًا.
+
+أبلغ عن أي سلوك مسيء إلى مشرف المشروع عبر وسائل التواصل في [صفحته على GitHub](https://github.com/7zy4)، أو إلى GitHub عبر [الإبلاغ عن إساءة](https://github.com/contact/report-abuse)، ويُحترم فيه خصوصية المبلّغ. أما الثغرات الأمنية فتتبع [سياسة الأمان](SECURITY.md).
+
+النص الإنجليزي أعلاه هو النص المعتمد لهذه المدونة، والترجمة العربية الرسمية لميثاق المساهمين بإصداره 2.1 في [موقع Contributor Covenant](https://www.contributor-covenant.org/ar/version/2/1/code_of_conduct/).
+
+</div>

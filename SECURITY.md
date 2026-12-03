@@ -34,6 +34,22 @@
 
 ## Reporting a vulnerability (English)
 
-Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/7zy4/SOCifyProject/security/advisories/new), never in a public issue. Include the expected and actual behaviour, the impact, safe steps to reproduce, and the affected commit or image, with real passwords, tokens and logs removed. Supported versions: 1.0.x. Test only systems you own or are authorized to test.
+### Supported versions
+
+| Version | Security updates |
+|---|---|
+| 1.0.x | Supported |
+
+### How to report
+
+Do not post credentials, sensitive evidence or exploit details in a public issue. Report through [GitHub private vulnerability reporting](https://github.com/7zy4/SOCifyProject/security/advisories/new): the report reaches the maintainer only and is never visible to the public. Include the expected and actual behaviour, the impact, safe steps to reproduce, and the affected commit or container image. Remove passwords, tokens and real logs from attachments.
+
+### Testing scope
+
+Test only an environment you own or are explicitly authorized to test, with isolated data. That authorization never covers third-party systems, accounts or credentials. Preserve evidence of the issue without disrupting service for other users.
+
+### Handling
+
+The maintainer reviews the report, confirms the impact, and prepares the fix with a regression test. Publication of the details is coordinated with the reporter once a fix is available. There is no guaranteed response time, and no deployment should be assumed free of vulnerabilities; follow the repository's advisories and fixes. Deployment hardening and data protection are covered in the [security guide](docs/security-guide.md), and trust boundaries in the [threat model](docs/threat-model.md); both are in Arabic.
 
 </div>
