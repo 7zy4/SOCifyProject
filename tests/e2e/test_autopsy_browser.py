@@ -1,22 +1,18 @@
 import hashlib
 import json
-import threading
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from scripts.local_services import local_worker_services
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 def test_case_first_operational_browser_with_csrf_and_mobile_layout(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -55,15 +51,12 @@ def test_case_first_operational_browser_with_csrf_and_mobile_layout(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_manager_procedure_library_and_report_worker_browser(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with local_worker_services(app.config), shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -106,7 +99,6 @@ def test_manager_procedure_library_and_report_worker_browser(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
@@ -118,9 +110,7 @@ def test_local_sample_manual_reputation_and_team_assignment_browser(app):
         get_db().execute(
             "INSERT INTO users(email, password_hash, name, role, workspace_id, is_active) SELECT 'browser-l2@example.test', password_hash, 'L2 Browser Responder', 'l2_responder', 1, 1 FROM users WHERE role = 'analyst' LIMIT 1"
         )
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with local_worker_services(app.config), shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -241,15 +231,12 @@ def test_local_sample_manual_reputation_and_team_assignment_browser(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_case_import_preview_commit_and_export_browser(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -290,4 +277,3 @@ def test_case_import_preview_commit_and_export_browser(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

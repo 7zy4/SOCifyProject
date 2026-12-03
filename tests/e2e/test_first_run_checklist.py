@@ -1,23 +1,19 @@
 """A new team's manager sees the set-up checklist on the case list, marks a step, and hides it."""
 
 import re
-import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 @pytest.mark.parametrize("language", ["ar", "en"])
 def test_manager_marks_a_set_up_step_and_hides_the_checklist(app, language):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -63,4 +59,3 @@ def test_manager_marks_a_set_up_step_and_hides_the_checklist(app, language):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

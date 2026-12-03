@@ -1,17 +1,15 @@
 """Exercise the actual case-selection policy and seeded workflows with CSRF and real isolated analysis."""
 
 import json
-import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from scripts.prepare_demo import provision
 from socify import create_app
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
@@ -31,9 +29,7 @@ def test_real_demo_scope_review_roles_and_visual_matrix(tmp_path):
             "CREDENTIAL_KEY": keys["SOCIFY_CREDENTIAL_KEY"],
         }
     )
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     output = tmp_path / "screenshots"
     output.mkdir()
     primary, related, pending = [manifest[key] for key in ("primary_case", "related_case", "pending_case")]
@@ -150,4 +146,3 @@ def test_real_demo_scope_review_roles_and_visual_matrix(tmp_path):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

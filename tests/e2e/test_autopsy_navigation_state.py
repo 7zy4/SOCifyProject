@@ -1,20 +1,16 @@
-import threading
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 
 @pytest.fixture
 def operational_browser(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -31,7 +27,6 @@ def operational_browser(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e

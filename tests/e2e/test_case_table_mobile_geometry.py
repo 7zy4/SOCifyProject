@@ -7,14 +7,12 @@ labelled. On a desktop the same lists stay ordinary tables.
 """
 
 import json
-import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 TITLES = (
     ("Suspicious invoice message INV-042 with a deliberately long title that wraps onto a second line", "critical", True),
@@ -102,9 +100,7 @@ def _seed(client, login_as, user_ids, database):
 def test_case_lists_are_unclipped_cards_on_a_phone_and_tables_on_a_desktop(app, client, login_as, user_ids, database, language):
     _seed(client, login_as, user_ids, database)
     app.config.update(WTF_CSRF_ENABLED=True, REQUIRE_INVESTIGATION_SELECTION=False)
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     errors: list[str] = []
     try:
         with shared_playwright() as playwright:
@@ -145,4 +141,3 @@ def test_case_lists_are_unclipped_cards_on_a_phone_and_tables_on_a_desktop(app, 
                 browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

@@ -1,25 +1,21 @@
 """The page warns before an idle session ends, keeps it on request, and returns to sign-in when the server has ended it."""
 
 import sqlite3
-import threading
 from datetime import timedelta
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from socify.timeutils import utc_now
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 @pytest.mark.parametrize("language", ["ar", "en"])
 def test_idle_warning_keeps_the_session_and_an_ended_session_returns_to_sign_in(app, language):
     app.config.update(WTF_CSRF_ENABLED=True, SESSION_IDLE_SECONDS=300)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -68,4 +64,3 @@ def test_idle_warning_keeps_the_session_and_an_ended_session_returns_to_sign_in(
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

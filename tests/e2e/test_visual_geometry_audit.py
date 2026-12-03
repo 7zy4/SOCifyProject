@@ -24,19 +24,17 @@ import json
 import os
 import re
 import sqlite3
-import threading
 from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
 from scripts.bootstrap_team import create_manager
 from socify import mssp
 from socify.containment import connectors
 from socify.db import get_db
 from socify.security import ROLE_PERMISSIONS
-from tests.e2e.browser_helpers import assert_accessible, keep_request_interception, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, keep_request_interception, launch_browser, serve_app, shared_playwright
 
 PROVIDER_PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
 FEED_NAME = "Geometry partner feed"
@@ -463,9 +461,7 @@ def test_every_screen_passes_the_geometry_and_bidi_audit(app, client, login_as, 
     cases = _seed(app, client, login_as, user_ids, database)
     # The production setting: the case list is the card chooser, and a case opens once chosen into the investigation.
     app.config.update(WTF_CSRF_ENABLED=True, REQUIRE_INVESTIGATION_SELECTION=True)
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     problems: list[str] = []
     where = ["/login"]
 
@@ -545,7 +541,6 @@ def test_every_screen_passes_the_geometry_and_bidi_audit(app, client, login_as, 
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
     assert not problems, "\n".join(problems)
 
 

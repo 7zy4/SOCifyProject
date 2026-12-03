@@ -1,22 +1,18 @@
 import base64
 import json
-import threading
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from socify.security import totp_code
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 def test_local_intelligence_sigma_library_case_workflow_capsule_and_mfa_browser(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -195,7 +191,6 @@ def test_local_intelligence_sigma_library_case_workflow_capsule_and_mfa_browser(
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
@@ -212,9 +207,7 @@ def test_restricted_batch_browser_retains_case_navigation_without_indirect_discl
         == 200
     )
     app.config["WTF_CSRF_ENABLED"] = True
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -238,4 +231,3 @@ def test_restricted_batch_browser_retains_case_navigation_without_indirect_discl
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

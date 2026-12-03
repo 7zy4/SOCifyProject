@@ -1,22 +1,18 @@
 """Exercise theme preferences and operational surfaces using synthetic data."""
 
-import threading
 from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, keep_request_interception, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, assert_accessible, keep_request_interception, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 def test_theme_system_persistence_languages_and_operational_surfaces(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     screenshots = Path("artifacts/e2e/interface-theme")
     screenshots.mkdir(parents=True, exist_ok=True)
     try:
@@ -98,16 +94,13 @@ def test_theme_system_persistence_languages_and_operational_surfaces(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 @pytest.mark.parametrize("language", ["ar", "en"])
 def test_mobile_operational_navigation_opens_inside_viewport(app, language):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -138,14 +131,11 @@ def test_mobile_operational_navigation_opens_inside_viewport(app, language):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_theme_control_works_when_browser_storage_is_unavailable(app):
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -164,15 +154,12 @@ def test_theme_control_works_when_browser_storage_is_unavailable(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_theme_change_swaps_every_colour_at_once(app):
     """Text never fades in the old theme's colour against the new background, which axe reads as low contrast."""
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -199,14 +186,11 @@ def test_theme_change_swaps_every_colour_at_once(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_public_pages_theme_typography_and_responsive_layout(app):
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     screenshots = Path("artifacts/e2e/interface-theme")
     screenshots.mkdir(parents=True, exist_ok=True)
     try:
@@ -233,15 +217,12 @@ def test_public_pages_theme_typography_and_responsive_layout(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_operational_governance_routes_render_their_authorized_content(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -284,4 +265,3 @@ def test_operational_governance_routes_render_their_authorized_content(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

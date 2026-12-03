@@ -1,13 +1,10 @@
 """An analyst sees a new assignment under the bell, opens it to reach the case, and the count clears."""
 
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
@@ -20,9 +17,7 @@ def test_an_assignment_reaches_the_bell_and_opens_the_case(app, client, login_as
     assert made.status_code == 201, made.json
     case = made.json
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -65,4 +60,3 @@ def test_an_assignment_reaches_the_bell_and_opens_the_case(app, client, login_as
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

@@ -1,13 +1,10 @@
 """An analyst records the NCA notification for a high-severity case; the countdown, the step and the controls show."""
 
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
@@ -19,9 +16,7 @@ def test_record_a_regulatory_step_and_read_the_deadlines(app, client, login_as, 
     database.execute("UPDATE incident_cases SET severity = 'high' WHERE id = ?", (autopsy_case,))
     database.commit()
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -60,4 +55,3 @@ def test_record_a_regulatory_step_and_read_the_deadlines(app, client, login_as, 
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

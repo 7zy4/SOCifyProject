@@ -1,18 +1,14 @@
-import threading
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 def test_language_toggle_persists_and_preserves_case_content(app, tmp_path):
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     output = tmp_path / "language-screenshots"
     output.mkdir(exist_ok=True)
     try:
@@ -74,4 +70,3 @@ def test_language_toggle_persists_and_preserves_case_content(app, tmp_path):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

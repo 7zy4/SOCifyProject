@@ -1,11 +1,9 @@
-import threading
 from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 def toggle_first_alert(page):
@@ -19,9 +17,7 @@ def toggle_first_alert(page):
 @pytest.mark.parametrize("language,theme,width", [("ar", "dark", 1440), ("en", "light", 1440), ("ar", "light", 390), ("en", "dark", 390)])
 def test_uploaded_case_dashboard_dossier_and_explicit_report_answers(app, language, theme, width):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     output = Path("artifacts/soc-insights")
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -176,4 +172,3 @@ def test_uploaded_case_dashboard_dossier_and_explicit_report_answers(app, langua
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

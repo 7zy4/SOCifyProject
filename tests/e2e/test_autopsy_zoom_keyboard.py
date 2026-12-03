@@ -2,12 +2,10 @@ import json
 import math
 import os
 import shutil
-import threading
 
 import pytest
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
@@ -15,9 +13,7 @@ from tests.e2e.browser_helpers import launch_browser, shared_playwright
 @pytest.mark.parametrize("analysis_view", ["files", "observables"])
 def test_200_percent_zoom_keyboard_modal_and_searchable_choices(app, tmp_path, zoom_mode, analysis_view):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             if zoom_mode == "native":
@@ -87,4 +83,3 @@ def test_200_percent_zoom_keyboard_modal_and_searchable_choices(app, tmp_path, z
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

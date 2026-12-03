@@ -1,13 +1,10 @@
 """A manager sets the team's response-time policy on the Team page; an analyst reads it; new cases follow it."""
 
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 def _login(page, base, email):
@@ -22,9 +19,7 @@ def _login(page, base, email):
 @pytest.mark.parametrize("language", ["ar", "en"])
 def test_manager_sets_the_team_sla_policy_and_an_analyst_reads_it(app, database, language):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -71,4 +66,3 @@ def test_manager_sets_the_team_sla_policy_and_an_analyst_reads_it(app, database,
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

@@ -1,17 +1,15 @@
 """The second sign-in step opens the code field and keeps what the user already typed."""
 
 import sqlite3
-import threading
 import time
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from socify.security import encrypt_secret, generate_totp_secret, totp_code
 from socify.timeutils import iso_now
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
@@ -28,9 +26,7 @@ def test_mfa_challenge_opens_and_focuses_the_code_field_without_losing_the_passw
             (user_ids["analyst"], ciphertext, iso_now(), iso_now()),
         )
     connection.close()
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -69,4 +65,3 @@ def test_mfa_challenge_opens_and_focuses_the_code_field_without_losing_the_passw
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

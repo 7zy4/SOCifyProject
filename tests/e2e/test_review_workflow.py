@@ -3,7 +3,6 @@
 import json
 import re
 import sys
-import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,10 +11,9 @@ from urllib.parse import urlsplit
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from scripts.local_services import local_worker_services
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 from tests.e2e.document_requests import DocumentRequests
 from tests.waiting import playwright_pause, wait_until
 
@@ -153,9 +151,7 @@ class ReviewJourney:
 @contextmanager
 def review_session(app, language, name, *, create_case=True):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     result = {"scenario": name, "language": language, "kind": "simulated interface journey", "status": "failed", "steps": [], "browser_errors": []}
     try:
@@ -193,7 +189,6 @@ def review_session(app, language, name, *, create_case=True):
                 browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 def open_manager_review(manager):

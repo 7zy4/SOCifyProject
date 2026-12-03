@@ -1,21 +1,17 @@
-import threading
 from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import account_menu, assert_accessible, launch_browser, serve_app, shared_playwright
 from tests.integration.test_soc_workbench import alert, message
 
 
 @pytest.mark.e2e
 def test_soc_triage_case_tools_email_and_immediate_report_permissions(app, database, user_ids):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     output = Path("work/soc-console/previews")
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -126,4 +122,3 @@ def test_soc_triage_case_tools_email_and_immediate_report_permissions(app, datab
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

@@ -1,15 +1,13 @@
 """An analyst follows a suggested pack playbook, opens its containment step, and reads the enrichment of the case indicators."""
 
 import json
-import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from socify.containment import connectors
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 SHA = "c" * 64
 
@@ -44,9 +42,7 @@ def test_follow_a_suggested_playbook_and_read_indicator_enrichment(app, client, 
         )
         assert created.status_code == 201, created.json
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -100,4 +96,3 @@ def test_follow_a_suggested_playbook_and_read_indicator_enrichment(app, client, 
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

@@ -4,15 +4,13 @@ import hashlib
 import hmac
 import json
 import re
-import threading
 import time
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 def _receive(app, login_as, client):
@@ -43,9 +41,7 @@ def _receive(app, login_as, client):
 def test_analyst_dismisses_noise_and_opens_a_case_from_an_incoming_alert(app, client, login_as, language):
     _receive(app, login_as, client)
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -104,7 +100,6 @@ def test_analyst_dismisses_noise_and_opens_a_case_from_an_incoming_alert(app, cl
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
@@ -112,9 +107,7 @@ def test_the_intake_channel_opens_before_any_investigation_is_selected(app, clie
     # The production default asks for a selected investigation on case pages; incoming alerts come before any case.
     _receive(app, login_as, client)
     app.config.update(WTF_CSRF_ENABLED=True, REQUIRE_INVESTIGATION_SELECTION=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -133,4 +126,3 @@ def test_the_intake_channel_opens_before_any_investigation_is_selected(app, clie
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

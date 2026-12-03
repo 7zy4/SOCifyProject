@@ -1,4 +1,4 @@
-"""Browser launch and accessibility helpers shared by the browser journeys.
+"""App server, browser launch and accessibility helpers shared by the browser journeys.
 
 One Playwright driver and one Chromium per test process (per pytest-xdist worker), started on first use: a journey
 opens its own browser contexts in it, never another browser. A context has its own cookies, storage, cache and
@@ -9,13 +9,49 @@ exactly the contexts that journey opened. Before this, every journey started its
 import contextlib
 import os
 import shutil
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from playwright.sync_api import Browser, Playwright, sync_playwright
+from werkzeug.serving import make_server
 
 _SHARED: dict[str, Any] = {}
+
+# A threaded server stops within one poll interval (half a second); this leaves room for a loaded machine.
+SERVER_STOP_TIMEOUT = 15.0
+
+
+class AppServer:
+    """The app on a free local port for one journey, every connection served in a thread of its own.
+
+    A single-threaded server reads one connection at a time with no timeout, so a connection Chromium opens ahead of need
+    and never sends a request on (more likely under load) stalls every later request, and ``shutdown()`` then waits for
+    ever. ``shutdown()`` here waits at most ``SERVER_STOP_TIMEOUT``, then fails the test instead of hanging the suite.
+    """
+
+    def __init__(self, app: Any):
+        self._server = make_server("127.0.0.1", 0, app, threaded=True)
+        self.server_port: int = self._server.server_port
+        self._thread = threading.Thread(target=self._server.serve_forever, name=f"app-server-{self.server_port}", daemon=True)
+        self._thread.start()
+
+    def shutdown(self, timeout: float = SERVER_STOP_TIMEOUT) -> None:
+        # BaseServer.shutdown() blocks until the serving loop notices; ask from a thread so the wait has a bound.
+        deadline = time.monotonic() + timeout
+        stopper = threading.Thread(target=self._server.shutdown, name=f"app-server-{self.server_port}-stop", daemon=True)
+        stopper.start()
+        stopper.join(timeout)
+        self._thread.join(max(deadline - time.monotonic(), 0))
+        if stopper.is_alive() or self._thread.is_alive():
+            raise AssertionError(f"the app server on port {self.server_port} did not stop within {timeout:g} s; its serving thread is left behind")
+
+
+def serve_app(app: Any) -> AppServer:
+    """Start the app on a free local port; stop it with ``shutdown()`` in the journey's ``finally``."""
+    return AppServer(app)
 
 
 @contextlib.contextmanager

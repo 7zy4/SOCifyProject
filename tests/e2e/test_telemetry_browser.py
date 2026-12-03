@@ -1,12 +1,10 @@
-import threading
 from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 from tests.integration.test_telemetry_workflow import eve, osquery
 from tests.unit.test_telemetry import zeek
 
@@ -15,9 +13,7 @@ from tests.unit.test_telemetry import zeek
 @pytest.mark.parametrize("language,theme,width", [("ar", "dark", 1440), ("en", "light", 1440), ("ar", "light", 390), ("en", "dark", 390)])
 def test_telemetry_investigation_and_evidence_navigation(app, language, theme, width):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     output = Path("artifacts/reference-review/screenshots")
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -85,4 +81,3 @@ def test_telemetry_investigation_and_evidence_navigation(app, language, theme, w
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

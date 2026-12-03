@@ -4,13 +4,10 @@ The earlier rule cleared "leaving" after three seconds, so a next page slower th
 requests into "Unable to connect" errors (seen as an intermittent console error on /cases under load).
 """
 
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 PROBE = """async () => {
   const outcome = (request) => {
@@ -62,9 +59,7 @@ PROBE = """async () => {
 
 @pytest.mark.e2e
 def test_dropped_requests_wait_for_the_page_to_stay(app):
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -89,7 +84,6 @@ def test_dropped_requests_wait_for_the_page_to_stay(app):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
     assert results == {
         "whileLeaving": "pending",
         "afterStaying": "Error",

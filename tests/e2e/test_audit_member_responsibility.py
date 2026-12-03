@@ -1,13 +1,11 @@
 """The audit log names a case member's responsibility in words, never by its internal key."""
 
 import json
-import threading
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 RESPONSIBILITIES = ("monitoring", "l1", "l2", "investigator", "reviewer", "owner")
 
@@ -24,9 +22,7 @@ def test_member_responsibilities_in_the_audit_log_read_as_words(app, client, log
         assigned = client.post(f"/api/cases/{created.json['id']}/members", json={"user_id": user_ids["analyst"], "responsibility": responsibility})
         assert assigned.status_code in (200, 201), assigned.json
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     errors: list[str] = []
     try:
         with shared_playwright() as playwright:
@@ -69,4 +65,3 @@ def test_member_responsibilities_in_the_audit_log_read_as_words(app, client, log
                 browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

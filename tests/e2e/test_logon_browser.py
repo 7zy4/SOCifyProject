@@ -1,11 +1,9 @@
-import threading
 from pathlib import Path
 
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, new_page, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, new_page, serve_app, shared_playwright
 from tests.unit.test_windows_logon import logon_xml
 
 
@@ -13,9 +11,7 @@ from tests.unit.test_windows_logon import logon_xml
 @pytest.mark.parametrize("language,width", [("ar", 1440), ("en", 390)])
 def test_logon_investigation_and_report_layout(app, language, width):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     output = Path("artifacts/logon/screenshots")
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -73,4 +69,3 @@ def test_logon_investigation_and_report_layout(app, language, width):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

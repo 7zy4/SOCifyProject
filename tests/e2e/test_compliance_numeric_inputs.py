@@ -1,14 +1,11 @@
 """Numeric compliance fields are read strictly in the browser: "abc", "1,500" or "4h" stop the save with the field marked
 and a message, and the saved figures and deadlines stay exactly as they were; Arabic-Indic digits are accepted."""
 
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 
 def _sign_in(page, base, email):
@@ -30,9 +27,7 @@ def test_invalid_numbers_never_replace_saved_compliance_values(app, client, logi
     saved = client.put(f"/api/cases/{autopsy_case}/compliance", json={"version": state["version"], "regulators": ["sama"], "figures": figures})
     assert saved.status_code == 200, saved.json
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -81,4 +76,3 @@ def test_invalid_numbers_never_replace_saved_compliance_values(app, client, logi
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

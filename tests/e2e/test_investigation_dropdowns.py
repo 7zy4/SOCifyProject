@@ -1,17 +1,12 @@
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
-from werkzeug.serving import make_server
 
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 
 @pytest.mark.e2e
 def test_branded_choices_and_documented_why_answers(app, tmp_path):
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -55,4 +50,3 @@ def test_branded_choices_and_documented_why_answers(app, tmp_path):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

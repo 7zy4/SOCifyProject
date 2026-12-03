@@ -4,28 +4,23 @@ operator values (team names, model, host) sit in their own isolates inside Arabi
 
 import json
 import sqlite3
-import threading
 
 import bcrypt
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from scripts.bootstrap_team import create_manager
 from socify import mssp
 from socify.db import get_db
-from tests.e2e.browser_helpers import launch_browser, shared_playwright
+from tests.e2e.browser_helpers import launch_browser, serve_app, shared_playwright
 
 PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
 
 
 def _serve(app):
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, thread
+    return serve_app(app)
 
 
 def _page(browser, language):
@@ -46,7 +41,7 @@ def _sign_in(page, base, email, password):
 @pytest.mark.e2e
 @pytest.mark.parametrize("language", ["ar", "en"])
 def test_a_failed_deadline_read_marks_the_case_header(app, autopsy_case, database, language):
-    server, thread = _serve(app)
+    server = _serve(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -66,7 +61,6 @@ def test_a_failed_deadline_read_marks_the_case_header(app, autopsy_case, databas
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 def _provider(app, role="l2_responder"):
@@ -100,7 +94,7 @@ def _provider(app, role="l2_responder"):
 def test_a_revoke_that_leaves_open_client_work_says_so(app, autopsy_case, database, language):
     setup = _provider(app)
     database.execute("UPDATE incident_cases SET assignee = ? WHERE id = ?", (setup["delegate"], autopsy_case))
-    server, thread = _serve(app)
+    server = _serve(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -120,7 +114,6 @@ def test_a_revoke_that_leaves_open_client_work_says_so(app, autopsy_case, databa
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
@@ -130,7 +123,7 @@ def test_a_delegate_role_without_case_access_reads_as_such_and_team_names_are_is
         "INSERT INTO team_role_permissions(workspace_id, role, permissions) VALUES (1, 'l1_analyst', ?) ON CONFLICT(workspace_id, role) DO UPDATE SET permissions = excluded.permissions",
         (json.dumps(["intake.read"]),),
     )
-    server, thread = _serve(app)
+    server = _serve(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -153,13 +146,12 @@ def test_a_delegate_role_without_case_access_reads_as_such_and_team_names_are_is
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
 def test_the_model_and_host_are_isolated_in_the_ai_provider_line(app, client, login_as):
     app.config.update(AI_PROVIDER="local", AI_MODEL="llama3.1:8b", AI_ENDPOINT="http://ollama:11434")
-    server, thread = _serve(app)
+    server = _serve(app)
     try:
         with shared_playwright() as playwright:
             browser = launch_browser(playwright)
@@ -173,4 +165,3 @@ def test_the_model_and_host_are_isolated_in_the_ai_provider_line(app, client, lo
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

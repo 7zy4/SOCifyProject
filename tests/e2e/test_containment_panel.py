@@ -1,14 +1,11 @@
 """An analyst requests isolation of a case asset, a manager approves it from the case list, sees the simulation and rolls it back."""
 
-import threading
-
 import pytest
 from conftest import DEMO_LOGIN_VALUE
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from socify.containment import connectors
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 
 def _login(browser, base, email, language):
@@ -34,9 +31,7 @@ def test_request_approve_and_roll_back_a_simulated_isolation(app, client, login_
     created = client.post(f"/api/cases/{autopsy_case}/records/asset", json={"name": "web-01", "type": "web_server", "role": "affected", "importance": "medium"})
     assert created.status_code == 201, created.json
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -84,7 +79,6 @@ def test_request_approve_and_roll_back_a_simulated_isolation(app, client, login_
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
 
 
 @pytest.mark.e2e
@@ -102,9 +96,7 @@ def test_request_containment_from_an_indicator_and_an_asset_card(app, client, lo
     asset = client.post(f"/api/cases/{autopsy_case}/records/asset", json={"name": "web-01", "type": "web_server", "role": "affected", "importance": "medium"})
     assert indicator.status_code == 201 and asset.status_code == 201
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -133,4 +125,3 @@ def test_request_containment_from_an_indicator_and_an_asset_card(app, client, lo
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)

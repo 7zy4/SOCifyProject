@@ -1,17 +1,15 @@
 """A provider analyst opens the Clients page, works for the client with the banner shown, and returns to the provider team."""
 
 import sqlite3
-import threading
 
 import bcrypt
 import pytest
 from playwright.sync_api import expect
-from werkzeug.serving import make_server
 
 from scripts.bootstrap_team import create_manager
 from socify import mssp
 from socify.db import get_db
-from tests.e2e.browser_helpers import assert_accessible, launch_browser, shared_playwright
+from tests.e2e.browser_helpers import assert_accessible, launch_browser, serve_app, shared_playwright
 
 PASSWORD = "A-long-unique-pass-2026!"  # noqa: S105  # pragma: allowlist secret - synthetic test credential
 
@@ -41,9 +39,7 @@ def test_switch_to_a_client_and_back(app, client, autopsy_case, language):
         )
         get_db().commit()
     app.config.update(WTF_CSRF_ENABLED=True)
-    server = make_server("127.0.0.1", 0, app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = serve_app(app)
 
     def text(ar, en):
         return ar if language == "ar" else en
@@ -86,4 +82,3 @@ def test_switch_to_a_client_and_back(app, client, autopsy_case, language):
             browser.close()
     finally:
         server.shutdown()
-        thread.join(timeout=5)
