@@ -30,7 +30,9 @@ def test_browser_forms_redirect_and_register_without_privilege_escalation(client
     assert created.status_code == 302
     assert created.headers["Location"].endswith("/login")
     assert database.execute("SELECT role FROM users WHERE email = ?", (payload["email"],)).fetchone()[0] == "analyst"
-    assert client.post("/register", json=payload).status_code == 409
+    # The invitation is used now, so a second attempt is refused for it before any account is looked up.
+    repeated = client.post("/register", json=payload)
+    assert (repeated.status_code, repeated.json["error"]["code"]) == (422, "INVALID_INVITATION")
     assert client.post("/login", data={}).headers["Location"].endswith("/login")
     signed_in = client.post("/login", data=payload)
     assert signed_in.status_code == 302
@@ -51,6 +53,24 @@ def test_registration_disable_and_password_policy(app, client):
     # Without an invitation nothing else about the request is examined.
     assert client.post("/api/auth/register", json=account).status_code == 403
     assert client.post("/api/auth/register", json={}).status_code == 403
+
+
+def test_registration_checks_the_invitation_before_any_existing_account(client, invite, monkeypatch):
+    import bcrypt
+
+    hashed: list[bytes] = []
+    hashpw = bcrypt.hashpw
+    monkeypatch.setattr(bcrypt, "hashpw", lambda secret, salt: hashed.append(secret) or hashpw(secret, salt))
+    probe = {"name": "Probe", "password": DEMO_LOGIN_VALUE}
+    # A made-up token of a valid length says nothing about whether an address has an account, and costs no hashing.
+    for address in ("analyst@socify.local", "Analyst@SOCify.Local", "nobody@example.test"):
+        refused = client.post("/api/auth/register", json={**probe, "email": address, "invitation_token": "z" * 32})
+        assert (refused.status_code, refused.json["error"]["code"]) == (422, "INVALID_INVITATION")
+    # A real invitation for another address cannot be used to probe one either.
+    token = invite("invitee@example.test")
+    refused = client.post("/api/auth/register", json={**probe, "email": "analyst@socify.local", "invitation_token": token})
+    assert (refused.status_code, refused.json["error"]["code"]) == (422, "INVALID_INVITATION")
+    assert hashed == []
 
 
 def test_session_revocation_is_immediate(client):

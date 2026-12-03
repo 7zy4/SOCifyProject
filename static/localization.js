@@ -2830,6 +2830,7 @@
   "المورد المطلوب غير موجود": "The requested resource was not found",
   "طريقة الطلب غير مسموحة لهذا المورد": "This request method is not allowed for this resource",
   "حجم الطلب يتجاوز الحد المسموح": "The request exceeds the allowed size",
+  "تعذر قراءة الطلب": "The request could not be read",
   "أعد فتح القضية قبل تعديلها": "Reopen the case before changing it",
   "سحب جميع رموز الحساب": "Revoke all of an account's tokens",
   "الرموز": "Tokens",

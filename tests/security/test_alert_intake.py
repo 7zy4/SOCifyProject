@@ -493,6 +493,36 @@ def test_copies_of_one_signed_batch_arriving_together_store_it_once(app, client,
     assert database.execute("SELECT COUNT(*) FROM intake_alerts").fetchone()[0] == 1
 
 
+def test_a_deactivated_team_receives_no_signed_alerts(client, database, integration):
+    created = integration()
+    body = _fixture("generic")
+    database.execute("UPDATE workspaces SET is_active = 0 WHERE id = (SELECT workspace_id FROM intake_integrations WHERE id = ?)", (created["item"]["id"],))
+    refused = _post(client, created, body, _signed(created["hmac_secret"], body))
+    assert (refused.status_code, refused.json["error"]["code"]) == (401, "INTAKE_AUTHENTICATION_FAILED")
+    assert database.execute("SELECT COUNT(*) FROM intake_alerts").fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM intake_replay").fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM notifications").fetchone()[0] == 0
+
+
+def test_a_team_deactivated_while_a_batch_is_checked_stores_nothing(client, database, integration, monkeypatch):
+    from socify import intake
+
+    created = integration()
+    body = _fixture("generic")
+    checked = intake._signature_refusal
+
+    def deactivate_after_the_check(row, raw):
+        refusal = checked(row, raw)
+        database.execute("UPDATE workspaces SET is_active = 0 WHERE id = ?", (row["workspace_id"],))
+        return refusal
+
+    monkeypatch.setattr(intake, "_signature_refusal", deactivate_after_the_check)
+    refused = _post(client, created, body, _signed(created["hmac_secret"], body))
+    assert (refused.status_code, refused.json["error"]["code"]) == (401, "INTAKE_AUTHENTICATION_FAILED")
+    assert database.execute("SELECT COUNT(*) FROM intake_alerts").fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM intake_replay").fetchone()[0] == 0
+
+
 def test_queue_filters_read_ascii_digits_only(client, login_as):
     login_as("analyst")
     assert client.get("/api/intake/alerts?integration_id=²").json["error"]["code"] == "INVALID_INTAKE_FILTER"

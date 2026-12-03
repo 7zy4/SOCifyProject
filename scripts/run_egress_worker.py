@@ -10,6 +10,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import io
 import json
 import logging
 import re
@@ -23,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from socify.config import EgressSettings, egress_settings
-from socify.outbound import ResolutionError, policy_address, send_https
+from socify.outbound import DeadlineReader, ResolutionError, policy_address, send_https
 from socify.outbox import claim, connect_outbox, finish
 from socify.timeutils import iso_now
 from socify.validation import ValidationError
@@ -291,14 +292,22 @@ def relay(settings: EgressSettings, request: dict) -> dict:
 def relay_handler(settings: EgressSettings):
     class Handler(BaseHTTPRequestHandler):
         server_version = "SOCify-egress"
-        # A bounded socket timeout for the whole request (headers and body): a client that opens a connection and then
-        # sends nothing, or less than its Content-Length, cannot hold a relay thread open for ever.
         timeout = RELAY_READ_TIMEOUT
+
+        def setup(self):
+            super().setup()
+            # One deadline for the whole request, headers and body, counted from the moment the connection was accepted.
+            # A socket timeout starts again with every byte received, so a client sending a byte just inside it could hold
+            # a relay slot for ever; this way one that sends nothing, less than its Content-Length, or a byte at a time,
+            # loses the connection when the deadline passes. Answers are written with the ordinary socket timeout.
+            self.rfile.close()
+            self.rfile = io.BufferedReader(DeadlineReader(self.connection, time.monotonic() + RELAY_READ_TIMEOUT))
 
         def log_message(self, *_args):
             return
 
         def _answer(self, status: int, body: dict) -> None:
+            self.connection.settimeout(RELAY_READ_TIMEOUT)
             encoded = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")

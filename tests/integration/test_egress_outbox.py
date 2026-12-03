@@ -7,6 +7,7 @@ import hmac
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -309,3 +310,54 @@ def test_the_relay_refuses_a_missing_empty_or_bad_content_length(settings, sent,
         assert answer.split(b" ", 2)[1] == status, answer
     finally:
         server.shutdown()
+
+
+@pytest.mark.parametrize("phase", ["headers", "body"])
+def test_a_request_sent_a_byte_at_a_time_is_cut_off_at_one_deadline(settings, sent, monkeypatch, phase):
+    calls, _ = sent
+    monkeypatch.setattr(egress, "RELAY_READ_TIMEOUT", 1.0)
+    server = egress.RelayServer(("127.0.0.1", 0), egress.relay_handler(settings), workers=1)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    head = b"POST /relay HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + b"r" * 40 + b"\r\nContent-Length: 64\r\n\r\n"
+    connection = socket.create_connection(("127.0.0.1", server.server_port), timeout=10)
+    if phase == "body":
+        connection.sendall(head)
+    # Every byte comes well inside the one-second socket timeout, so only a deadline for the whole request ends this.
+    drip, stop = head if phase == "headers" else b"{" + b" " * 63, threading.Event()
+
+    def send_slowly():
+        for byte in drip:
+            if stop.wait(0.2):
+                return
+            try:
+                connection.sendall(bytes([byte]))
+            except OSError:
+                return
+
+    started = time.monotonic()
+    threading.Thread(target=send_slowly, daemon=True).start()
+    try:
+        try:
+            answer = connection.recv(200)
+        except ConnectionResetError:
+            answer = b""
+        elapsed = time.monotonic() - started
+        assert answer == b"" and elapsed < 0.2 * len(drip) / 2, (answer, elapsed)
+        assert calls == []
+        # The slot is free again (its thread releases it just after closing): the single-worker relay answers the next request.
+        for _ in range(50):
+            with socket.create_connection(("127.0.0.1", server.server_port), timeout=10) as follow:
+                try:
+                    follow.sendall(b"POST /relay HTTP/1.1\r\nHost: x\r\n\r\n")
+                    reply = follow.recv(200)
+                except ConnectionResetError:
+                    reply = b""
+            if reply:
+                break
+            time.sleep(0.05)
+        assert reply.split(b" ", 2)[1] == b"401", reply
+    finally:
+        stop.set()
+        connection.close()
+        server.shutdown()
+        server.server_close()

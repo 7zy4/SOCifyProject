@@ -590,28 +590,27 @@ def _register_account(data: dict[str, Any]):
     problem = password_error(password)
     if problem:
         return error_response("WEAK_PASSWORD", problem, 422)
+    address = email.strip().lower()
+    # The invitation is checked before anything about existing accounts: a request without a valid one for this address
+    # learns nothing about who has an account, and costs no password hashing.
+    if _open_invitation(token, address) is None:
+        return _invalid_invitation()
     password_hash = bcrypt.hashpw(str(password).encode(), bcrypt.gensalt(rounds=12)).decode()
     try:
         with transaction():
-            if get_db().execute("SELECT 1 FROM users WHERE lower(email)=?", (email.strip().lower(),)).fetchone():
-                return error_response("ACCOUNT_EXISTS", "تعذر إنشاء الحساب بهذه البيانات", 409)
+            # Read again where the account is written: an invitation used, withdrawn or expired meanwhile opens nothing.
             # The invitation alone decides the team and the role; a new team is created with scripts/bootstrap_team.py.
-            invite_row = (
-                get_db()
-                .execute(
-                    "SELECT i.*, w.name AS team_name FROM team_invitations i JOIN workspaces w ON w.id = i.workspace_id WHERE token_hash = ? AND consumed_at IS NULL AND expires_at > ? AND w.is_active = 1",
-                    (hashlib.sha256(token.encode()).hexdigest(), iso_now()),
-                )
-                .fetchone()
-            )
-            if not invite_row or invite_row["email"] != email.strip().lower():
-                return error_response("INVALID_INVITATION", "الدعوة غير صالحة أو منتهية أو لبريد آخر", 422)
+            invite_row = _open_invitation(token, address)
+            if invite_row is None:
+                return _invalid_invitation()
+            if get_db().execute("SELECT 1 FROM users WHERE lower(email)=?", (address,)).fetchone():
+                return error_response("ACCOUNT_EXISTS", "تعذر إنشاء الحساب بهذه البيانات", 409)
             target_workspace, target_role, target_team = invite_row["workspace_id"], invite_row["role"], invite_row["team_name"]
             cursor = get_db().execute(
                 """INSERT INTO users
                 (email, password_hash, name, role, team, workspace_id, created_at, password_changed_at, is_active)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
-                (email.strip().lower(), password_hash, name.strip(), target_role, target_team, target_workspace, iso_now(), iso_now()),
+                (address, password_hash, name.strip(), target_role, target_team, target_workspace, iso_now(), iso_now()),
             )
             user_id = inserted_id(cursor)
             get_db().execute(
@@ -625,6 +624,23 @@ def _register_account(data: dict[str, Any]):
             return error_response("ACCOUNT_EXISTS", "تعذر إنشاء الحساب بهذه البيانات", 409)
         raise
     return jsonify({"message": "تم إنشاء الحساب"}), 201
+
+
+def _open_invitation(token: str, address: str) -> sqlite3.Row | None:
+    """The unused, unexpired invitation of an active team that ``token`` opens for ``address``; None for anything else."""
+    row = (
+        get_db()
+        .execute(
+            "SELECT i.*, w.name AS team_name FROM team_invitations i JOIN workspaces w ON w.id = i.workspace_id WHERE token_hash = ? AND consumed_at IS NULL AND expires_at > ? AND w.is_active = 1",
+            (hashlib.sha256(token.encode()).hexdigest(), iso_now()),
+        )
+        .fetchone()
+    )
+    return row if row is not None and row["email"] == address else None
+
+
+def _invalid_invitation():
+    return error_response("INVALID_INVITATION", "الدعوة غير صالحة أو منتهية أو لبريد آخر", 422)
 
 
 def re_email(value: str) -> bool:

@@ -32,8 +32,9 @@ def _remaining_time(deadline: float) -> float:
     return remaining
 
 
-class _DeadlineReader(io.RawIOBase):
-    """Bound each underlying receive, including buffered header/chunk line reads."""
+class DeadlineReader(io.RawIOBase):
+    """A connection's incoming bytes until one deadline: each underlying receive, buffered header and chunk line reads
+    included, waits only for what is left of it, so a peer sending a byte at a time cannot stretch a read for ever."""
 
     def __init__(self, connection: socket.socket, deadline: float):
         super().__init__()
@@ -154,7 +155,7 @@ class _ApprovedAddresses:
             def __init__(self, sock, debuglevel=0, method=None, url=None):
                 super().__init__(sock, debuglevel=debuglevel, method=method, url=url)
                 original = self.fp
-                self.fp = io.BufferedReader(_DeadlineReader(sock, deadline))
+                self.fp = io.BufferedReader(DeadlineReader(sock, deadline))
                 if original is not None:
                     original.close()
 

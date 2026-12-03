@@ -97,13 +97,17 @@ def test_nginx_admits_the_two_large_uploads_only_on_their_own_paths():
 
 def test_nginx_answers_its_own_errors_as_json_with_the_application_headers():
     conf = (ROOT / "deploy" / "nginx.conf").read_text(encoding="utf-8")
-    assert "error_page 413 /__ingress/413;" in conf and "error_page 502 503 504 /__ingress/unavailable;" in conf
-    for name, status, code in (("/__ingress/413", 413, "UPLOAD_TOO_LARGE"), ("/__ingress/unavailable", 503, "SERVICE_UNAVAILABLE")):
+    assert "error_page 413 /__ingress/413;" in conf and "error_page 500 502 503 504 /__ingress/unavailable;" in conf
+    # A request NGINX cannot read (malformed, timed out, a URI or headers too long) is answered the same way, never with
+    # NGINX's own HTML page.
+    assert "error_page 400 408 414 431 494 /__ingress/400;" in conf
+    answers = (("/__ingress/400", 400, "BAD_REQUEST"), ("/__ingress/413", 413, "UPLOAD_TOO_LARGE"), ("/__ingress/unavailable", 503, "SERVICE_UNAVAILABLE"))
+    for name, status, code in answers:
         block = _nginx_location(conf, f"= {name}")
         assert "internal;" in block and "default_type application/json;" in block
         assert f'return {status} \'{{"error":{{"code":"{code}"' in block
     isolation = ("Cross-Origin-Opener-Policy same-origin", "Cross-Origin-Resource-Policy same-origin", "Cross-Origin-Embedder-Policy require-corp")
-    for location in ("= /__ingress/413", "= /__ingress/unavailable", "^~ /health/metrics"):
+    for location in ("= /__ingress/400", "= /__ingress/413", "= /__ingress/unavailable", "^~ /health/metrics"):
         block = _nginx_location(conf, location)
         for header in ("X-Content-Type-Options nosniff", "X-Frame-Options DENY", "Referrer-Policy no-referrer", "Cache-Control no-store", *isolation):
             assert f"add_header {header} always;" in block

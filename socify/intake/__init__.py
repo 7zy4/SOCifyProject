@@ -266,6 +266,10 @@ def update_integration(integration_id: int):
 # Receiving alerts -------------------------------------------------------------------------------------------------
 
 
+# An enabled integration whose team is active; anything else receives nothing.
+ACTIVE_INTEGRATION = "SELECT i.* FROM intake_integrations i JOIN workspaces w ON w.id = i.workspace_id WHERE i.id = ? AND i.enabled = 1 AND w.is_active = 1"
+
+
 def _signature_refusal(integration: sqlite3.Row, raw: bytes):
     """Check X-SOCify-Timestamp and X-SOCify-Signature; None when valid, else the refusal (the caller counts a 401 toward
     the integration's failed-attempt limit, never the 503 a server-side key fault gives). Both headers are read as strict
@@ -369,7 +373,8 @@ def receive_alerts(integration_id: int):
     limiter = f"intake:{integration_id}"
     if attempts_exhausted(limiter, "RATE_LIMIT_SOURCE_KEY_ATTEMPTS"):
         return error_response("INTAKE_RATE_LIMITED", "محاولات مصادقة خاطئة كثيرة لهذا التكامل. حاول لاحقًا", 429)
-    integration = get_db().execute("SELECT * FROM intake_integrations WHERE id = ? AND enabled = 1", (integration_id,)).fetchone()
+    # An integration of a deactivated team is as unknown as a disabled one: nothing reaches a team switched off.
+    integration = get_db().execute(ACTIVE_INTEGRATION, (integration_id,)).fetchone()
     raw = request.get_data(cache=True)
     if len(raw) > MAX_BODY:
         return error_response("INTAKE_TOO_LARGE", "حجم دفعة التنبيهات يتجاوز 1 MiB", 413)
@@ -398,6 +403,11 @@ def receive_alerts(integration_id: int):
         return error_response("INVALID_INTAKE_PAYLOAD", "أرسل من 1 إلى 100 تنبيه، كل تنبيه كائن JSON", 422)
     results: list[dict[str, Any]] = []
     with transaction():
+        # Read again where the batch is written: an integration or team switched off meanwhile stores nothing.
+        if get_db().execute(ACTIVE_INTEGRATION, (integration_id,)).fetchone() is None:
+            if principal is not None:
+                return error_response("INTEGRATION_NOT_FOUND", "التكامل غير موجود", 404)
+            return error_response("INTAKE_AUTHENTICATION_FAILED", "مصادقة التكامل غير صالحة", 401)
         if principal is None and not _first_use(integration):
             return error_response("INTAKE_REPLAYED", "هذا الطلب الموقّع وصل من قبل", 409)
         for item in items:
